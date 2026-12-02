@@ -518,3 +518,35 @@ def test_an_anchor_without_words_is_refused() -> None:
         _transcribe(transport, anchor=_anchor())
 
     assert seen == []
+
+
+def test_a_chunk_that_stops_early_with_stop_is_asked_once_more_for_its_tail() -> None:
+    tail = [
+        "alpha",
+        "bravo",
+        "charlie",
+        "delta",
+        "echo",
+        "foxtrot",
+        "golf",
+        "hotel",
+        "india",
+        "juliet",
+        "kilo",
+        "lima",
+    ]
+    anchor = _anchor(
+        ("Hello", 1.0), ("there", 1.5), *((word, 40.0 + 4.0 * i) for i, word in enumerate(tail))
+    )
+    transport, seen = _serve(_reply("Hello, there."), _reply(" ".join(tail)))
+    calls: list[list[str]] = []
+
+    transcript = _transcribe(transport, anchor=anchor, run=_runner(calls=calls))
+
+    assert len(seen) == 2
+    assert transcript.text == " ".join(["hello", "there", *tail])
+    # The tail is cut from the first anchor word past the reply to the chunk's end.
+    assert calls[-1][calls[-1].index("-ss") : calls[-1].index("-i")] == [
+        *["-ss", "40.000", "-t", "60.000"]
+    ]
+    assert transcript.engine.params["cost_usd"] == round(2 * REPLY_USD, 4)
