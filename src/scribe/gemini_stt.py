@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -54,6 +55,8 @@ _INPUT_BOUND_TOKENS = 25_000
 # Spacing for a token past the first or last one aligned in its chunk.
 _SECONDS_PER_UNALIGNED_TOKEN = 0.3
 _EXCERPT_CHARS = 300
+# A reply that ends this many anchor words before its chunk's end is asked again for the rest.
+TAIL_MIN_WORDS = 10
 
 PROMPT = """This audio is a {dur:.0f}-second excerpt of a recorded business meeting (mono; several people, sometimes talking over each other).
 
@@ -336,15 +339,19 @@ def probe_duration(audio: Path, run: Runner) -> float:
     return seconds
 
 
+def _cut_one(audio: Path, offset: float, seconds: float, path: Path, run: Runner) -> None:
+    source = ["-ss", f"{offset:.3f}", "-t", f"{seconds:.3f}", "-i"]
+    encoding = ["-ac", "1", "-ar", "16000", "-b:a", "64k"]
+    # Absolute, so a colon in a relative name is not read as a protocol.
+    argv = ["ffmpeg", "-nostdin", "-v", "error", "-y", *source, str(audio.absolute())]
+    _tool(run, [*argv, *encoding, str(path)])
+
+
 def _cut(audio: Path, chunks: Sequence[Chunk], directory: Path, run: Runner) -> list[Path]:
     paths: list[Path] = []
     for index, chunk in enumerate(chunks):
         path = directory / f"{index}.mp3"
-        source = ["-ss", f"{chunk.offset:.3f}", "-t", f"{CHUNK_SECONDS:.3f}", "-i"]
-        encoding = ["-ac", "1", "-ar", "16000", "-b:a", "64k"]
-        # Absolute, so a colon in a relative name is not read as a protocol.
-        argv = ["ffmpeg", "-nostdin", "-v", "error", "-y", *source, str(audio.absolute())]
-        _tool(run, [*argv, *encoding, str(path)])
+        _cut_one(audio, chunk.offset, CHUNK_SECONDS, path, run)
         paths.append(path)
     return paths
 
@@ -381,7 +388,12 @@ class _Gemini:
     def _redact(self, text: str) -> str:
         return text.replace(self._api_key, "[redacted]")
 
-    def transcribe(self, paths: Sequence[Path], chunks: Sequence[Chunk]) -> list[list[str]]:
+    def transcribe(
+        self,
+        paths: Sequence[Path],
+        chunks: Sequence[Chunk],
+        tail_for: Callable[[int, Sequence[str]], tuple[Path, Chunk] | None],
+    ) -> list[list[str]]:
         replies: list[list[str]] = []
         try:
             with httpx.Client(
@@ -393,7 +405,9 @@ class _Gemini:
             ) as client:
                 for index, (path, chunk) in enumerate(zip(paths, chunks, strict=True)):
                     label = f"chunk {index + 1} of {len(chunks)}"
-                    replies.append(self._chunk(client, path.read_bytes(), chunk, label))
+                    texts = self._chunk(client, path.read_bytes(), chunk, label)
+                    texts += self._tail(client, tail_for(index, texts), label)
+                    replies.append(texts)
                     _logger().debug(
                         "gemini.chunk",
                         chunk=index + 1,
@@ -411,6 +425,17 @@ class _Gemini:
         except OSError as exc:
             raise ExternalServiceError(f"cannot read a cut chunk: {exc}") from exc
         return replies
+
+    def _tail(self, client: httpx.Client, cut: tuple[Path, Chunk] | None, label: str) -> list[str]:
+        if cut is None:
+            return []
+        path, tail = cut
+        try:
+            return self._chunk(client, path.read_bytes(), tail, f"the tail of {label}")
+        except SpendCapError as exc:
+            # The run keeps what it has: the tail is extra.
+            _logger().warning("gemini.tail_skipped", label=label, reason=str(exc))
+            return []
 
     def _chunk(self, client: httpx.Client, audio: bytes, chunk: Chunk, label: str) -> list[str]:
         audio_part = {"mime_type": "audio/mpeg", "data": base64.b64encode(audio).decode()}
@@ -478,6 +503,36 @@ class _Gemini:
             return reply
         finally:
             self._spend.charge(cost)
+
+
+def _cut_tail(
+    audio: Path,
+    anchor: Sequence[Word],
+    chunks: Sequence[Chunk],
+    directory: Path,
+    run: Runner,
+    index: int,
+    texts: Sequence[str],
+) -> tuple[Path, Chunk] | None:
+    """Cut the part of chunk `index` its reply stopped short of, or None when it reached the end.
+
+    A reply that ended with finish STOP is short when TAIL_MIN_WORDS or more anchor
+    words start after its last re-timed word and before the chunk's end. The cut
+    begins at the first of them. A reply with no words is not asked again.
+    """
+    chunk = chunks[index]
+    words = retime([chunk], [texts], anchor)
+    if not words:
+        return None
+    end = chunk.offset + chunk.duration
+    last = words[-1].start
+    after = [word.start for word in anchor if last < word.start < end]
+    if len(after) < TAIL_MIN_WORDS:
+        return None
+    tail = Chunk(after[0], end - after[0])
+    path = directory / f"{index}-tail.mp3"
+    _cut_one(audio, tail.offset, tail.duration, path, run)
+    return path, tail
 
 
 def preflight(audio: Path, max_usd: float, run: Runner = subprocess.run) -> Preflight:
@@ -553,8 +608,9 @@ def transcribe(
             chunks=len(planned.chunks),
             expected_usd=round(planned.expected_usd, 4),
         )
+        tails = partial(_cut_tail, audio, anchor.words, planned.chunks, Path(workdir), run)
         try:
-            replies = _Gemini(api_key, spend, transport).transcribe(paths, planned.chunks)
+            replies = _Gemini(api_key, spend, transport).transcribe(paths, planned.chunks, tails)
         except AppError as exc:
             raise type(exc)(f"{exc}; ${spend.committed_usd:.4f} spent") from exc
     words = retime(planned.chunks, replies, anchor.words)
