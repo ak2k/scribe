@@ -91,7 +91,7 @@ def transcribe_voted(
         run: Process runner for ffprobe and ffmpeg; tests inject a fake.
         which: PATH lookup. Default: `shutil.which`.
         transport: httpx transport for Gemini; tests inject `httpx.MockTransport`.
-        fill: Fill the voted words' holes from Parakeet's, as `coverage.fill_holes` does.
+        fill: Fill the xAI backbone's holes from Parakeet's, as `coverage.fill_holes` does.
 
     Returns:
         The path the voted transcript was written to.
@@ -140,7 +140,7 @@ def transcribe_voted(
         report(f"Gemini: {done} for ${gemini.engine.params['cost_usd']} (expected ${expected})")
         voted = vote_transcripts(backbone, anchor, gemini)
         params = voted.engine.params
-        filled = fill_holes(voted, anchor) if fill else None
+        filled = fill_holes(voted, anchor, backbone) if fill else None
         _write(voted if filled is None else filled[0], plan[_OUT])
     except AppError as exc:
         if not kept:

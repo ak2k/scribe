@@ -19,7 +19,7 @@ import json
 import math
 from collections import Counter
 from dataclasses import asdict, dataclass
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from typing import TYPE_CHECKING
 
 from scribe.gaps import MIN_DROP_SECONDS, MIN_DROP_WORDS, clock, find_holes
@@ -424,7 +424,9 @@ def _uncovered(
     return kept
 
 
-def fill_holes(transcript: Transcript, reference: Transcript) -> tuple[Transcript, Fill]:
+def fill_holes(
+    transcript: Transcript, reference: Transcript, backbone: Transcript | None = None
+) -> tuple[Transcript, Fill]:
     """Insert `reference`'s words into the holes of `transcript`'s words.
 
     First, unless the transcript was filled before (its params hold
@@ -447,6 +449,11 @@ def fill_holes(transcript: Transcript, reference: Transcript) -> tuple[Transcrip
     unmatched to the last, with the reference's text and times and no
     speaker, just before the transcript word whose start closes the hole, in
     list order; the first hole's words go first, the last's last.
+    With a `backbone`, whose words the transcript holds among words a vote
+    added, the holes are those of the transcript's words that came from the
+    backbone, as moved, so an added word neither opens nor closes one. A hole
+    then takes only its unmatched words, each just before the first
+    transcript word that starts after it.
     In a hole within MATCH_S of a run's span before or after its move, whose
     walk the move changes, a matched word among them goes in only as
     `_uncovered` says: a move can uncover speech next to words the
@@ -482,11 +489,31 @@ def fill_holes(transcript: Transcript, reference: Transcript) -> tuple[Transcrip
     first = min(range(len(words)), key=lambda index: words[index].start, default=None)
     placed: dict[int, list[Word]] = {}
     filled: list[Span] = []
-    for hole in find_holes(words, audio_end, MIN_DROP_SECONDS):
+    backed = {(word.start, word.end) for word in (() if backbone is None else backbone.words)}
+    shaped = (
+        words
+        if backbone is None
+        else [now for old, now in versions if (old.start, old.end) in backed]
+    )
+    # The first word starting after x is the first whose running maximum start passes x.
+    peaks = list(accumulate((word.start for word in words), max))
+    for hole in find_holes(shaped, audio_end, MIN_DROP_SECONDS):
         interior = heard.between(hole.start + GUARD_S, hole.end - GUARD_S)
         near = [*still.between(hole.start - MATCH_S, hole.end + MATCH_S), *_counted(moves, hole)]
         missing = _unmatched(interior, near)
         if len(missing) < MIN_DROP_WORDS:
+            continue
+        if backbone is not None:
+            # A range would copy the words a vote added between the unmatched ones.
+            span = [
+                Word(
+                    text=interior[index].text, start=interior[index].start, end=interior[index].end
+                )
+                for index in missing
+            ]
+            for word in span:
+                placed.setdefault(bisect.bisect_right(peaks, word.start), []).append(word)
+            filled.append(Span(span[0].start, max(word.end for word in span), len(span)))
             continue
         chosen = range(missing[0], missing[-1] + 1)
         if any(low <= hole.end and hole.start <= high for low, high in reached):
