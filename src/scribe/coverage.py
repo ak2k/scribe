@@ -168,18 +168,18 @@ def _stood_for(words: Sequence[Word], heard: Sequence[Word], among: range) -> se
     """Return where in `heard`, within `among`, the words `words` stand for are.
 
     A word stands for one word whose tokens hold all of its own, as a vote
-    can insert part of a word. Pairs are made best first: same key, then
-    nearest in start, then in end; each word is in one pair at most.
+    can insert part of a word. Pairs are made nearest first, in start, then
+    in end, then by same key; each word is in one pair at most.
     """
     held = {index: set(norm_tokens(heard[index].text)) for index in among}
-    pairs: list[tuple[bool, float, float, int, int]] = []
+    pairs: list[tuple[float, float, bool, int, int]] = []
     for at, word in enumerate(words):
         tokens = set(norm_tokens(word.text))
         pairs += [
             (
-                word_key(word.text) != word_key(heard[index].text),
                 abs(heard[index].start - word.start),
                 abs(heard[index].end - word.end),
+                word_key(word.text) != word_key(heard[index].text),
                 at,
                 index,
             )

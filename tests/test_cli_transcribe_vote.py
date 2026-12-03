@@ -311,8 +311,9 @@ def test_a_word_the_vote_inserted_in_an_xai_hole_is_not_filled_again(
     assert said == sorted([(1.8, 2.0), second, (2.6, 2.8)])
 
 
+@pytest.mark.parametrize("later", [[], [(" follow", 6.0, 6.4)]], ids=["alone", "a_later_whole_word"])
 def test_a_part_of_a_word_the_vote_inserted_is_not_filled_again_whole(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, later: list[tuple[str, float, float]]
 ) -> None:
     # Gemini hears "follow" where Parakeet hears "follow-up", so the vote inserts
     # part of that word; the fill adds the words around it, not the word again.
@@ -323,6 +324,7 @@ def test_a_part_of_a_word_the_vote_inserted_is_not_filled_again_whole(
         (" this", 2.6, 2.8),
         (" here", 3.0, 3.2),
         (" now", 3.4, 3.6),
+        *later,
     ]
     _engines(monkeypatch, heard=heard, gemini=_gemini_reply("The hat sat follow now."))
 
@@ -330,7 +332,8 @@ def test_a_part_of_a_word_the_vote_inserted_is_not_filled_again_whole(
 
     assert result.exit_code == 0, result.output
     voted = Transcript.load(tmp_path / "clip.transcript.json")
-    assert [word.text for word in voted.words][3:] == ["we", "follow", "this", "here", "now"]
+    written = [word.text for word in voted.words][3:]
+    assert written == ["we", "follow", "this", "here", "now", *(text.strip() for text, *_ in later)]
 
 
 def test_a_word_xai_has_before_its_hole_leaves_a_later_one_in_it_to_fill(
