@@ -646,8 +646,8 @@ def sessions_plist(home: Path) -> Path:
     return home / "Library" / "Application Support" / "Audio Hijack 4" / "Sessions.plist"
 
 
-# Audio Hijack publishes no schema for its session list, and devices, folders and
-# positions sit beside the keys read here, so every model ignores the keys it does not name.
+# DIVERGE: extra="ignore", not "forbid": Audio Hijack publishes no schema for its session
+# list, and devices, folders and positions sit beside the keys read here.
 _PLIST_MODEL = ConfigDict(extra="ignore", frozen=True, strict=True)
 
 
