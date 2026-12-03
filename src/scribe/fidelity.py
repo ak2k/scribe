@@ -247,7 +247,11 @@ def _joined(words: Sequence[_Word]) -> str:
 
 
 class _Findings:
-    """Running counts, with the first `_SPANS_KEPT` spans of each kind."""
+    """Running counts, with the first `_SPANS_KEPT` spans of each kind.
+
+    A content span that only deletes input words is always kept: a dropped
+    phrase can be a negation, and a report that stops at the cap hides it.
+    """
 
     def __init__(self) -> None:
         self.moved = 0
@@ -264,7 +268,7 @@ class _Findings:
 
     def edit(self, turn: int, removed: list[_Word], added: list[_Word]) -> None:
         self.edited += max(len(removed), len(added))
-        if len(self.content_spans) < _SPANS_KEPT:
+        if not added or len(self.content_spans) < _SPANS_KEPT:
             self.content_spans.append(
                 ContentSpan(turn=turn, before=_joined(removed), after=_joined(added))
             )
@@ -405,7 +409,8 @@ def check_fidelity(
             was sent under.
 
     Returns:
-        Counts and capped spans of moved and content-edited words.
+        Counts and spans of moved and content-edited words; spans are capped,
+        except a content span that only deletes words.
 
     """
     glossary = [
