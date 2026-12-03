@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import hashlib
+import inspect
 import io
 import json
 import math
@@ -18,10 +19,11 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, NamedTuple, NoReturn, cast
 
 import typer
 from pydantic import ValidationError
+from typer.models import ParameterInfo
 
 from scribe import attribution, ensemble, gemini_stt, session_terms, third_ear
 from scribe.attendees import looks_like_label, name_speakers, parse_attendees
@@ -118,7 +120,7 @@ from scribe.xai_stt import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping, Sequence
+    from collections.abc import Callable, Generator, Mapping, Sequence
 
     from scribe.attendees import SpeakerNames
     from scribe.attribution import Naming
@@ -2464,6 +2466,66 @@ def call_publish_command(
         _fail(exc)
     for path in paths:
         typer.echo(str(path))
+
+
+def _call_with_defaults(command: Callable[..., None], **given: object) -> None:
+    """Call a command function as typer would: each parameter not given takes its declared default.
+
+    Called as a plain function, a command receives its typer.Option or
+    typer.Argument placeholder, not the value behind it.
+    """
+    kwargs: dict[str, object] = {}
+    for name, parameter in inspect.signature(command).parameters.items():
+        default = cast("object", parameter.default)
+        if name in given:
+            kwargs[name] = given[name]
+        elif isinstance(default, ParameterInfo):
+            kwargs[name] = default.default
+    command(**kwargs)
+
+
+@app.command(name="call-finish")
+def call_finish_command(
+    mic_path: Path = typer.Argument(..., metavar="MIC", help="The call's microphone stem."),
+    app_path: Path = typer.Argument(..., metavar="APP", help="The call's app stem."),
+    to: Path | None = typer.Option(
+        None,
+        "--to",
+        metavar="DIR",
+        help="The folder to move both stems into. Default: leave them where they are.",
+    ),
+) -> None:
+    """Finish a call: publish its stems, transcribe both, merge them and write the turns.
+
+    Publishes the pair as call-publish does, then transcribes the mic stem with
+    --no-diarize and the app stem with the defaults, merges the two transcripts
+    and runs turns on the merged file. Exits 0 when every step succeeds, or at
+    once when "<mic stem>.merged.json" is newer than the mic stem. Exits 3, with
+    nothing done, when another publish holds the lock. A publish that fails
+    otherwise is logged, and the steps go on with the stems where they are. A
+    failing step stops the chain and the command exits with that step's code.
+    """
+    # Imported here so no other command pays for what it loads.
+    from scribe import call_publish  # noqa: PLC0415  # see above
+
+    configure()
+    try:
+        mic_path, app_path = call_publish.publish(mic_path, app_path, to)
+    except PublishBusyError as exc:
+        typer.echo(f"scribe: {' '.join(str(exc).split())}", err=True)
+        raise typer.Exit(_EXIT_BUSY) from exc
+    except AppError as exc:
+        typer.echo(f"scribe: publish failed: {' '.join(str(exc).split())}", err=True)
+    merged = mic_path.with_suffix(".merged.json")
+    if merged.exists() and merged.stat().st_mtime > mic_path.stat().st_mtime:
+        typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
+        return
+    _call_with_defaults(transcribe, audio_path=mic_path, diarize=False)
+    _call_with_defaults(transcribe, audio_path=app_path)
+    mic_transcript = mic_path.with_suffix(".transcript.json")
+    app_transcript = app_path.with_suffix(".transcript.json")
+    _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
+    _call_with_defaults(turns, input_path=merged)
 
 
 @app.command(name="serve")

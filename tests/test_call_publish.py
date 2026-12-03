@@ -1009,7 +1009,7 @@ def _steps(monkeypatch: pytest.MonkeyPatch, *names: str) -> list[tuple[str, dict
     """Stand in for the named scribe.cli commands; return each call's arguments, bound."""
     calls: list[tuple[str, dict[str, object]]] = []
     for name in names:
-        signature = inspect.signature(getattr(scribe_cli, name))
+        signature = inspect.signature(cast("Callable[..., object]", getattr(scribe_cli, name)))
 
         def step(
             *args: object, _name: str = name, _sig: inspect.Signature = signature, **kwargs: object
@@ -1017,9 +1017,10 @@ def _steps(monkeypatch: pytest.MonkeyPatch, *names: str) -> list[tuple[str, dict
             bound = _sig.bind(*args, **kwargs)
             bound.apply_defaults()
             # A typer placeholder here would reach the real command as a value.
-            unset = [k for k, v in bound.arguments.items() if isinstance(v, ParameterInfo)]
+            arguments: dict[str, object] = dict(bound.arguments)
+            unset = [k for k, v in arguments.items() if isinstance(v, ParameterInfo)]
             assert unset == [], f"{_name} called with {unset} unset"
-            calls.append((_name, dict(bound.arguments)))
+            calls.append((_name, arguments))
 
         # Seen as the real command, so a caller that reads its parameters still can.
         setattr(step, "__signature__", signature)  # noqa: B010  # see above
