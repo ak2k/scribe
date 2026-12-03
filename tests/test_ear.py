@@ -252,6 +252,11 @@ _MODEL_FILE_MISS = "processor_config.json was not found in the cache"
             f"cohere-transcribe exited 1: OSError: {_MODEL_FILE_MISS}",
         ),
         (
+            # Stopped after its traceback and before its own line.
+            FakeWorker(answer, returncode=-15, stderr=f"Traceback:\nOSError: {_MODEL_FILE_MISS}\n"),
+            f"cohere-transcribe exited -15: Traceback: OSError: {_MODEL_FILE_MISS}",
+        ),
+        (
             FakeWorker(answer, returncode=2, stderr="error: Network connectivity is disabled"),
             "cohere-transcribe exited 2: error: Network connectivity is disabled",
         ),
@@ -275,6 +280,7 @@ _MODEL_FILE_MISS = "processor_config.json was not found in the cache"
     ids=[
         "worker-line",
         "worker-line-naming-the-cache",
+        "traceback-naming-the-cache",
         "uvx",
         "stdout",
         "no-answer",

@@ -51,6 +51,8 @@ _OFFLINE = {"UV_OFFLINE": "1", "HF_HUB_OFFLINE": "1"}
 # uv's text when an offline resolution needs a package its cache lacks, as after a uv
 # upgrade that starts a new index cache bucket.
 _CACHE_MISS = "was not found in the cache"
+# Heads uv's report of a failed resolution, which comes before any worker starts.
+_UNSOLVED = "No solution found when resolving"
 # EarError joins each whitespace run into one space; in the fill command, a run that is not
 # a single space is written as $'\xHH' bytes, which bash and zsh read back unchanged.
 _ALTERED = re.compile(r"\s{2,}|[^\S ]")
@@ -253,9 +255,8 @@ class LocalEars:
         except OSError as exc:
             raise EarError(f"cannot run {argv[0]}: {exc}") from exc
         if completed.returncode != 0:
-            # The worker's own line means uv had already resolved and started it.
-            own = any(line.startswith(FAILED) for line in completed.stderr.splitlines())
-            if fill and not own and _CACHE_MISS in completed.stderr:
+            # A worker's report can hold the phrase too; only uv's report has it after the heading.
+            if fill and _CACHE_MISS in completed.stderr.partition(_UNSOLVED)[2]:
                 # Nothing is fetched here: the operator fills the cache once, then reruns.
                 raise EarError(
                     f"{what} exited {completed.returncode}: uv's cache lacks a package this "
