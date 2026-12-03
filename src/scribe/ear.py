@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -46,6 +47,9 @@ FAILED = "scribe-ear: "
 # What `resolve` finds in each pinned snapshot before anything is spawned.
 _WEIGHTS = ("config.json", "model.safetensors")
 _OFFLINE = {"UV_OFFLINE": "1", "HF_HUB_OFFLINE": "1"}
+# uv's text when an offline resolution needs a package its cache lacks, as after a uv
+# upgrade that starts a new index cache bucket.
+_CACHE_MISS = "was not found in the cache"
 _RATE = "16000"
 # Kept from each end of a long report: uvx names the package first and ends with the cause.
 _EXCERPT_CHARS = 150
@@ -231,7 +235,7 @@ class LocalEars:
         return Tools(uvx, ffmpeg)
 
     def _spawn(
-        self, argv: list[str], what: str, env: dict[str, str]
+        self, argv: list[str], what: str, env: dict[str, str], fill: list[str] | None = None
     ) -> subprocess.CompletedProcess[str]:
         try:
             completed = self._run(argv, env=env, timeout=self.timeout_s)
@@ -240,6 +244,13 @@ class LocalEars:
         except OSError as exc:
             raise EarError(f"cannot run {argv[0]}: {exc}") from exc
         if completed.returncode != 0:
+            if fill and _CACHE_MISS in completed.stderr:
+                # Nothing is fetched here: the operator fills the cache once, then reruns.
+                raise EarError(
+                    f"{what} exited {completed.returncode}: uv's cache lacks a package this "
+                    f"offline run needs; fill it once with downloads allowed (UV_OFFLINE unset): "
+                    f"{shlex.join(fill)}"
+                )
             raise EarError(f"{what} exited {completed.returncode}{_excerpt(completed)}")
         return completed
 
@@ -318,7 +329,8 @@ class LocalEars:
         with resources.as_file(resources.files("scribe") / "ear_worker.py") as worker:
             # -P keeps the worker's own directory, which holds scribe's modules, off its path.
             argv = [*pins, "python", "-P", str(worker), str(path), str(out)]
-            completed = self._spawn(argv, spec.name, env)
+            fill = [*pins, "python", "-c", "pass"]
+            completed = self._spawn(argv, spec.name, env, fill)
         try:
             raw = out.read_bytes()
         except OSError:
