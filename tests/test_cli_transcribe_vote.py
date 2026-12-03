@@ -310,6 +310,28 @@ def test_a_word_the_vote_inserted_in_an_xai_hole_is_not_filled_again(
     assert said == sorted([(1.8, 2.0), second, (2.6, 2.8)])
 
 
+def test_a_part_of_a_word_the_vote_inserted_is_not_filled_again_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gemini hears "follow" where Parakeet hears "follow-up", so the vote inserts
+    # part of that word; the fill adds the words around it, not the word again.
+    heard = [
+        *HEARD[:3],
+        (" we", 1.8, 2.0),
+        (" follow-up", 2.2, 2.4),
+        (" this", 2.6, 2.8),
+        (" here", 3.0, 3.2),
+        (" now", 3.4, 3.6),
+    ]
+    _engines(monkeypatch, heard=heard, gemini=_gemini_reply("The hat sat follow now."))
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    assert [word.text for word in voted.words][3:] == ["we", "follow", "this", "here", "now"]
+
+
 def test_vote_reports_each_run_the_fill_moved_after_its_progress_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

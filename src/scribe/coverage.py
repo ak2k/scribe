@@ -167,24 +167,31 @@ def _unmatched(heard: Sequence[Word], near: Sequence[Word]) -> list[int]:
 def _stood_for(added: Sequence[Word], heard: Sequence[Word], among: range) -> set[int]:
     """Return where in `heard`, within `among`, the words `added` stand for are.
 
-    Each added word stands for the word of its key nearest it in start, then
-    in end, that no added word before it took, if there is one.
+    An added word stands for one word whose tokens hold all of its own, as a
+    vote can insert part of a word. Pairs are made best first: same key, then
+    nearest in start, then in end; each word is in one pair at most.
     """
-    spots: dict[str, list[int]] = {}
-    for index in among:
-        spots.setdefault(word_key(heard[index].text), []).append(index)
-    taken: set[int] = set()
-    for word in added:
-        if free := spots.get(word_key(word.text)):
-            nearest = min(
-                free,
-                key=lambda index: (
-                    abs(heard[index].start - word.start),
-                    abs(heard[index].end - word.end),
-                ),
+    held = {index: set(norm_tokens(heard[index].text)) for index in among}
+    pairs: list[tuple[bool, float, float, int, int]] = []
+    for at, word in enumerate(added):
+        tokens = set(norm_tokens(word.text))
+        pairs += [
+            (
+                word_key(word.text) != word_key(heard[index].text),
+                abs(heard[index].start - word.start),
+                abs(heard[index].end - word.end),
+                at,
+                index,
             )
-            free.remove(nearest)
-            taken.add(nearest)
+            for index in among
+            if tokens and tokens <= held[index]
+        ]
+    paired: set[int] = set()
+    taken: set[int] = set()
+    for *_, at, index in sorted(pairs):
+        if at not in paired and index not in taken:
+            paired.add(at)
+            taken.add(index)
     return taken
 
 
