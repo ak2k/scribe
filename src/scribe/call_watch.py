@@ -734,12 +734,16 @@ def session_drift(data: bytes, session: str) -> list[str]:
         ValueError: `data` is no Sessions.plist, or its session is no Audio Hijack 4 session.
 
     """
+    # Every failure becomes ValueError: plistlib documents no closed set of errors for bad
+    # bytes, and a value nested past the recursion limit breaks even the drift line's repr.
     try:
-        listed = _SessionList.model_validate(plistlib.loads(data))
-    # Not only ValueError: on bad bytes plistlib also raises ExpatError, IndexError,
-    # AttributeError and RecursionError, and documents no closed set.
+        return _session_drift(data, session)
     except Exception as exc:
         raise ValueError(f"not a Sessions.plist: {exc}") from exc
+
+
+def _session_drift(data: bytes, session: str) -> list[str]:
+    listed = _SessionList.model_validate(plistlib.loads(data))
     found = next((item for item in listed.items if item.get("sessionName") == session), None)
     if found is None:
         return [f"session {session!r}: no session of that name"]

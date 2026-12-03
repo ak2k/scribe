@@ -1261,6 +1261,25 @@ def _pinned_session() -> dict[str, Any]:
     return pinned
 
 
+def _set_at(session: dict[str, Any], path: tuple[str | int, ...], value: object) -> None:
+    parent: Any = session
+    for key in path[:-1]:
+        parent = parent[key]
+    parent[path[-1]] = value
+
+
+def _nested_at(*path: str | int) -> bytes:
+    """Return a Sessions.plist whose Call holds an array nested past the recursion limit."""
+    session = _pinned_session()
+    _set_at(session, path, "NESTED")
+    # plistlib cannot write this depth, so the XML is spliced in.
+    nested = b"<array>" * 100_000 + b"</array>" * 100_000
+    return _sessions_plist(session).replace(b"<string>NESTED</string>", nested)
+
+
+_FILE_NAME = ("sessionData", "geBlocks", 1, "geNodeProperties", "fileName")
+
+
 def test_session_drift_names_a_call_session_that_lost_its_shape() -> None:
     drift = getattr(call_watch, "session_drift", None)
     assert callable(drift), "call_watch.session_drift(data, session) is missing"
@@ -1350,14 +1369,29 @@ def test_session_drift_raises_nothing_but_value_error(
     path: tuple[str | int, ...], value: object, kept: float
 ) -> None:
     session = _pinned_session()
-    parent: Any = session
-    for key in path[:-1]:
-        parent = parent[key]
-    parent[path[-1]] = value
+    _set_at(session, path, value)
     data = _sessions_plist(session)
     for prefix in (data, data[: int(len(data) * kept)]):
         with contextlib.suppress(ValueError):
             call_watch.session_drift(prefix, "Call")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("sessionName",),
+        ("sessionData", "geBlocks", 1, "geObjectInfo"),
+        _FILE_NAME,
+        ("sessionData", "geBlocks", 1, "geBlockOutputUUIDs", 0),
+        ("automations", "modelItems", 0, "eventType"),
+        ("automations", "modelItems", 0, "enabled"),
+    ],
+)
+def test_session_drift_raises_only_value_error_on_a_deeply_nested_value(
+    path: tuple[str | int, ...],
+) -> None:
+    with contextlib.suppress(ValueError):
+        call_watch.session_drift(_nested_at(*path), "Call")
 
 
 def _drifted_plist(tmp_path: Path) -> Path:
@@ -1391,7 +1425,9 @@ def test_the_loop_warns_at_start_and_before_each_start_and_notifies_once(tmp_pat
     assert len(shown) == 1
 
 
-@pytest.mark.parametrize("content", [None, b"not a plist"])
+@pytest.mark.parametrize(
+    "content", [None, b"not a plist", pytest.param(_nested_at(*_FILE_NAME), id="nested")]
+)
 def test_a_missing_plist_is_one_warning_and_the_loop_runs_on(
     tmp_path: Path, content: bytes | None
 ) -> None:
