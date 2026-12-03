@@ -1128,6 +1128,20 @@ def test_call_finish_without_a_mic_stem_exits_2_from_the_mic_transcribe(
     assert calls == []
 
 
+def test_call_finish_refuses_stems_with_one_transcript_path_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec", "meeting.wav", "meeting.m4a")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert "is the same file as the mic transcript" in result.output
+    assert calls == []
+
+
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

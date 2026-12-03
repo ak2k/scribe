@@ -2528,6 +2528,17 @@ def call_finish_command(
     if skip:
         typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
         return
+    # Planned before the transcribes, which are paid for. A stem with no name
+    # has no outputs: the mic transcribe reports it.
+    if mic_path.name and app_path.name:
+        outputs = {
+            "the mic transcript": mic_path.with_suffix(".transcript.json"),
+            "the app transcript": app_path.with_suffix(".transcript.json"),
+        }
+        try:
+            plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})
+        except AppError as exc:
+            _fail(exc)
     _call_with_defaults(transcribe, audio_path=mic_path, diarize=False)
     _call_with_defaults(transcribe, audio_path=app_path)
     mic_transcript = mic_path.with_suffix(".transcript.json")
