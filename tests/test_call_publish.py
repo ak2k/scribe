@@ -1112,6 +1112,14 @@ def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
     assert result.exit_code == 0, result.output
     assert calls == []
 
+    # A merged file only as new as the stem may be an earlier call's under a reused name.
+    os.utime(merged, ns=(MIC_MTIME_NS, MIC_MTIME_NS))
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
 
 def test_call_finish_stops_the_chain_and_exits_with_the_failing_steps_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
