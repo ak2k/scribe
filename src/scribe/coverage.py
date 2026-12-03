@@ -190,6 +190,20 @@ def _stood_for(words: Sequence[tuple[Word, bool]], heard: Sequence[Word], among:
     return taken
 
 
+def _runs(words: Sequence[Word], peaks: Sequence[float]) -> dict[int, list[Word]]:
+    """Copy `words` with no speaker into runs, each by the index it goes at.
+
+    A word goes just before the first transcript word that starts after it,
+    the first whose start's running maximum, in `peaks`, passes its start.
+    """
+    runs: dict[int, list[Word]] = {}
+    for word in words:
+        runs.setdefault(bisect.bisect_right(peaks, word.start), []).append(
+            Word(text=word.text, start=word.start, end=word.end)
+        )
+    return runs
+
+
 def _unresolved(heard: _Timeline, words: Sequence[Word], audio_end: float) -> tuple[Span, ...]:
     own = _Timeline(words)
     # Each span's start and end, and where in `heard` its unmatched words are.
@@ -524,7 +538,6 @@ def fill_holes(
         else [now for old, now in versions if (old.start, old.end) in backed]
     )
     ours = {(word.start, word.end) for word in shaped}
-    # The first word starting after x is the first whose running maximum start passes x.
     peaks = list(accumulate((word.start for word in words), max))
     for hole in find_holes(shaped, audio_end, MIN_DROP_SECONDS):
         interior = heard.between(hole.start + GUARD_S, hole.end - GUARD_S)
@@ -543,12 +556,7 @@ def fill_holes(
             continue
         if backbone is not None:
             # A range would copy the words a vote added between the unmatched ones.
-            runs: dict[int, list[Word]] = {}
-            for index in missing:
-                word = interior[index]
-                runs.setdefault(bisect.bisect_right(peaks, word.start), []).append(
-                    Word(text=word.text, start=word.start, end=word.end)
-                )
+            runs = _runs([interior[index] for index in missing], peaks)
             # A span's reader quotes its count of words from its first.
             for slot, run in runs.items():
                 placed.setdefault(slot, []).extend(run)
