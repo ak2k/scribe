@@ -200,6 +200,26 @@ def test_spans_are_capped_and_short() -> None:
     )
 
 
+def test_every_dropped_phrase_is_listed_past_the_cap() -> None:
+    swaps: list[Spec] = [
+        (f"Speaker {1 + index % 2}", f"kept{index} alpha beta gamma") for index in range(25)
+    ]
+    drops: list[Spec] = [
+        (f"Speaker {1 + index % 2}", f"kept{index} we will not ship it") for index in range(25, 30)
+    ]
+    text = "\n\n".join(
+        [f"{speaker}: kept{index} rewritten." for index, (speaker, _) in enumerate(swaps)]
+        + [f"{speaker}: kept{25 + index}." for index, (speaker, _) in enumerate(drops)]
+    )
+
+    result = check_fidelity(_request(swaps + drops), text)
+
+    dropped = [span for span in result.content_spans if not span.after]
+    assert [span.turn for span in dropped] == [26, 27, 28, 29, 30]
+    assert {span.before for span in dropped} == {"we will not ship it"}
+    assert len(result.content_spans) == 25
+
+
 def test_an_empty_input_checks_nothing() -> None:
     result = check_fidelity(_request([]), "")
 
