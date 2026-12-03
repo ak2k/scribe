@@ -167,8 +167,8 @@ def _unmatched(heard: Sequence[Word], near: Sequence[Word]) -> list[int]:
 def _stood_for(added: Sequence[Word], heard: Sequence[Word], among: range) -> set[int]:
     """Return where in `heard`, within `among`, the words `added` stand for are.
 
-    Each added word stands for the word of its key nearest it in start that no
-    added word before it took, if there is one.
+    Each added word stands for the word of its key nearest it in start, then
+    in end, that no added word before it took, if there is one.
     """
     spots: dict[str, list[int]] = {}
     for index in among:
@@ -176,7 +176,13 @@ def _stood_for(added: Sequence[Word], heard: Sequence[Word], among: range) -> se
     taken: set[int] = set()
     for word in added:
         if free := spots.get(word_key(word.text)):
-            nearest = min(free, key=lambda index: abs(heard[index].start - word.start))
+            nearest = min(
+                free,
+                key=lambda index: (
+                    abs(heard[index].start - word.start),
+                    abs(heard[index].end - word.end),
+                ),
+            )
             free.remove(nearest)
             taken.add(nearest)
     return taken
