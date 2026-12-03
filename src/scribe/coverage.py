@@ -193,12 +193,13 @@ def _stood_for(words: Sequence[tuple[Word, bool]], heard: Sequence[Word], among:
 def _runs(words: Sequence[Word], peaks: Sequence[float]) -> dict[int, list[Word]]:
     """Copy `words` with no speaker into runs, each by the index it goes at.
 
-    A word goes just before the first transcript word that starts after it,
-    the first whose start's running maximum, in `peaks`, passes its start.
+    A word goes just before the first transcript word that does not start
+    before it, the first whose start's running maximum, in `peaks`, reaches
+    its start: a span's reader quotes from the first word starting at it.
     """
     runs: dict[int, list[Word]] = {}
     for word in words:
-        runs.setdefault(bisect.bisect_right(peaks, word.start), []).append(
+        runs.setdefault(bisect.bisect_left(peaks, word.start), []).append(
             Word(text=word.text, start=word.start, end=word.end)
         )
     return runs
@@ -495,7 +496,7 @@ def fill_holes(
     word the walk would count as a copy instead takes the reference word
     `_stood_for` says out of the walk. A hole then takes only
     its unmatched words, each just before the first transcript word that
-    starts after it, and each run of them is one span.
+    does not start before it, and each run of them is one span.
     In a hole within MATCH_S of a run's span before or after its move, whose
     walk the move changes, a matched word among them goes in only as
     `_uncovered` says: a move can uncover speech next to words the

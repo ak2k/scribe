@@ -381,21 +381,43 @@ def test_an_xai_word_by_its_hole_stands_for_a_parakeet_word_with_its_key(
     assert [word.text for word in voted.words][3:] == [*filled, "saves", "time", "here"]
 
 
+@pytest.mark.parametrize(
+    ("heard", "quoted"),
+    [
+        (
+            [
+                *HEARD[:3],
+                (" we", 1.8, 2.0),
+                (" lost", 2.2, 2.4),
+                (" it", 2.6, 2.8),
+                (" on", 3.0, 3.3),
+                (" here", 3.6, 3.8),
+                (" too", 4.0, 4.2),
+                (" now", 4.4, 4.6),
+            ],
+            "we lost it here too",
+        ),
+        (
+            [
+                *HEARD[:3],
+                (" on", 2.0, 2.3),
+                (" we", 2.0, 2.2),
+                (" lost", 2.5, 2.8),
+                (" it", 3.5, 3.8),
+            ],
+            "we lost it",
+        ),
+    ],
+    ids=["apart", "same_start"],
+)
 def test_disputes_quote_each_run_the_fill_put_between_voted_words(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    heard: list[tuple[str, float, float]],
+    quoted: str,
 ) -> None:
     # The vote inserts "on" between words only Parakeet hears ("now" is at the
     # hole's edge); a fill entry quotes the words the fill put in, never "on".
-    heard = [
-        *HEARD[:3],
-        (" we", 1.8, 2.0),
-        (" lost", 2.2, 2.4),
-        (" it", 2.6, 2.8),
-        (" on", 3.0, 3.3),
-        (" here", 3.6, 3.8),
-        (" too", 4.0, 4.2),
-        (" now", 4.4, 4.6),
-    ]
     _engines(monkeypatch, heard=heard, gemini=_gemini_reply("The hat sat on."))
     clip = _clip(tmp_path)
 
@@ -407,7 +429,7 @@ def test_disputes_quote_each_run_the_fill_put_between_voted_words(
     params = voted.engine.params | {"pick_record": "[]", "pick_reference": "parakeet-mlx"}
     picked = voted.model_copy(update={"engine": voted.engine.model_copy(update={"params": params})})
     fills = [entry for entry in find_disputes(picked, path).entries if entry.kind == "fill"]
-    assert [entry.delivered for entry in fills] == ["we lost it", "here too"]
+    assert " ".join(entry.delivered for entry in fills) == quoted
 
 
 def test_vote_reports_each_run_the_fill_moved_after_its_progress_line(
