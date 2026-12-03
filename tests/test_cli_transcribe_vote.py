@@ -83,13 +83,14 @@ def _engines(
     gemini: httpx.Response | None = None,
     host: tuple[str, str] = ("Darwin", "arm64"),
     missing: str | None = None,
+    duration: float = 3.0,
 ) -> Engines:
     """Swap in all three backends and set both keys; return what they record."""
     calls = Engines()
     payload: dict[str, object] = {
         "text": " ".join(text for text, _, _ in SAID),
         "language": "English",
-        "duration": 3.0,
+        "duration": duration,
         "words": [
             {"text": text, "start": start, "end": end, "speaker": 0} for text, start, end in SAID
         ],
@@ -118,7 +119,7 @@ def _engines(
         calls.tools.append(argv)
         if argv[0] == "ffmpeg":
             Path(argv[-1]).write_bytes(b"mp3 bytes")
-        return subprocess.CompletedProcess(argv, 0, stdout="3.0\n", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{duration}\n", stderr="")
 
     def answer(request: httpx.Request) -> httpx.Response:
         calls.gemini.append(request)
@@ -271,12 +272,13 @@ def test_parakeet_words_in_an_xai_hole_the_vote_cut_short_are_still_filled(
         (" now", 4.4, 4.6),
         (" mats.", 5.0, 5.3),
     ]
-    _engines(monkeypatch, heard=heard)
+    _engines(monkeypatch, heard=heard, duration=5.3)
 
     result = _vote(_clip(tmp_path))
 
     assert result.exit_code == 0, result.output
     voted = Transcript.load(tmp_path / "clip.transcript.json")
+    assert voted.engine.params["words_inserted"] == 2
     texts = [word.text for word in voted.words]
     assert [text for text in texts if text in only_parakeet] == only_parakeet
     assert texts.count("on") == 1
