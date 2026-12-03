@@ -258,9 +258,13 @@ class LocalEars:
             # A worker's report can hold the phrase too; only uv's report has it after the heading.
             if fill and _CACHE_MISS in completed.stderr.partition(_UNSOLVED)[2]:
                 # Nothing is fetched here: the operator fills the cache once, then reruns.
+                unset = "UV_OFFLINE unset"
+                # UV_NO_CACHE gives each run a temporary cache, which no fill outlasts.
+                if "UV_NO_CACHE" in env:
+                    unset += "; UV_NO_CACHE unset for this and every later run"
                 raise EarError(
                     f"{what} exited {completed.returncode}: uv's cache lacks a package this "
-                    f"offline run needs; fill it once with downloads allowed (UV_OFFLINE unset): "
+                    f"offline run needs; fill it once with downloads allowed ({unset}): "
                     f"{_ALTERED.sub(_escaped, shlex.join(fill))}"
                 )
             raise EarError(f"{what} exited {completed.returncode}{_excerpt(completed)}")

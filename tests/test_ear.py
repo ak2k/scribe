@@ -169,6 +169,20 @@ def test_an_offline_cache_miss_ends_with_the_whole_fill_command_quoted_for_a_she
     assert str(caught.value).endswith(f": {shlex.join(fill)}")
 
 
+def test_an_offline_cache_miss_with_uvs_cache_disabled_says_to_unset_uv_no_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # uv then uses a temporary cache for each run, so a fill would not outlast it.
+    monkeypatch.setenv("UV_NO_CACHE", "1")
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+    with pytest.raises(EarError) as caught:
+        _ears(fake).hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,))
+
+    assert fake.envs[1]["UV_NO_CACHE"] == "1"
+    advice = "(UV_OFFLINE unset; UV_NO_CACHE unset for this and every later run): "
+    assert advice in str(caught.value)
+
+
 def _as_bash_reads(line: str) -> list[str]:
     # bash and zsh read $'\xHH...' as the bytes it names.
     def quoted(escaped: re.Match[str]) -> str:
