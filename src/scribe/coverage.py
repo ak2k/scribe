@@ -486,7 +486,7 @@ def fill_holes(
     word the walk would count as a copy instead takes the reference word
     `_stood_for` says out of the walk. A hole then takes only
     its unmatched words, each just before the first transcript word that
-    starts after it.
+    starts after it, and each run of them is one span.
     In a hole within MATCH_S of a run's span before or after its move, whose
     walk the move changes, a matched word among them goes in only as
     `_uncovered` says: a move can uncover speech next to words the
@@ -546,15 +546,16 @@ def fill_holes(
             continue
         if backbone is not None:
             # A range would copy the words a vote added between the unmatched ones.
-            span = [
-                Word(
-                    text=interior[index].text, start=interior[index].start, end=interior[index].end
+            runs: dict[int, list[Word]] = {}
+            for index in missing:
+                word = interior[index]
+                runs.setdefault(bisect.bisect_right(peaks, word.start), []).append(
+                    Word(text=word.text, start=word.start, end=word.end)
                 )
-                for index in missing
-            ]
-            for word in span:
-                placed.setdefault(bisect.bisect_right(peaks, word.start), []).append(word)
-            filled.append(Span(span[0].start, max(word.end for word in span), len(span)))
+            # A span's reader quotes its count of words from its first.
+            for slot, run in runs.items():
+                placed.setdefault(slot, []).extend(run)
+                filled.append(Span(run[0].start, max(word.end for word in run), len(run)))
             continue
         chosen = range(missing[0], missing[-1] + 1)
         if any(low <= hole.end and hole.start <= high for low, high in reached):

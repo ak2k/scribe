@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 
 from scribe import ensemble, gemini_stt
 from scribe.cli import app
+from scribe.disputes import find_disputes
 from scribe.errors import ExternalServiceError
 from scribe.parakeet import ParakeetMlx
 from scribe.schema import Source, Transcript
@@ -351,6 +352,35 @@ def test_a_word_xai_has_before_its_hole_leaves_a_later_one_in_it_to_fill(
     assert result.exit_code == 0, result.output
     voted = Transcript.load(tmp_path / "clip.transcript.json")
     assert [word.text for word in voted.words][3:] == ["on", "mats.", "sat", "here", "again"]
+
+
+def test_disputes_quote_each_run_the_fill_put_between_voted_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The vote inserts "on" between words only Parakeet hears ("now" is at the
+    # hole's edge); a fill entry quotes the words the fill put in, never "on".
+    heard = [
+        *HEARD[:3],
+        (" we", 1.8, 2.0),
+        (" lost", 2.2, 2.4),
+        (" it", 2.6, 2.8),
+        (" on", 3.0, 3.3),
+        (" here", 3.6, 3.8),
+        (" too", 4.0, 4.2),
+        (" now", 4.4, 4.6),
+    ]
+    _engines(monkeypatch, heard=heard, gemini=_gemini_reply("The hat sat on."))
+    clip = _clip(tmp_path)
+
+    result = _vote(clip)
+
+    assert result.exit_code == 0, result.output
+    path = tmp_path / "clip.transcript.json"
+    voted = Transcript.load(path)
+    params = voted.engine.params | {"pick_record": "[]", "pick_reference": "parakeet-mlx"}
+    picked = voted.model_copy(update={"engine": voted.engine.model_copy(update={"params": params})})
+    fills = [entry for entry in find_disputes(picked, path).entries if entry.kind == "fill"]
+    assert [entry.delivered for entry in fills] == ["we lost it", "here too"]
 
 
 def test_vote_reports_each_run_the_fill_moved_after_its_progress_line(
