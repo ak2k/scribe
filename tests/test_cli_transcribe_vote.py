@@ -254,6 +254,20 @@ def test_the_voted_words_are_filled_from_parakeet_unless_the_cross_check_is_off(
         assert line == "vote: 2 words inserted (0 with no speaker), 1 substituted"
 
 
+# Words only Parakeet hears around "on" and "mats.", which the vote inserts.
+CUT_SHORT = [
+    *HEARD[:3],
+    (" we", 1.8, 2.0),
+    (" lost", 2.2, 2.4),
+    (" it", 2.6, 2.8),
+    (" on", 3.0, 3.3),
+    (" here", 3.6, 3.8),
+    (" too", 4.0, 4.2),
+    (" now", 4.4, 4.6),
+    (" mats.", 5.0, 5.3),
+]
+
+
 def test_parakeet_words_in_an_xai_hole_the_vote_cut_short_are_still_filled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -261,18 +275,7 @@ def test_parakeet_words_in_an_xai_hole_the_vote_cut_short_are_still_filled(
     # Gemini agree), which cuts that hole into pauses under 2 s; the words only
     # Parakeet hears around them must still be filled.
     only_parakeet = ["we", "lost", "it", "here", "too", "now"]
-    heard = [
-        *HEARD[:3],
-        (" we", 1.8, 2.0),
-        (" lost", 2.2, 2.4),
-        (" it", 2.6, 2.8),
-        (" on", 3.0, 3.3),
-        (" here", 3.6, 3.8),
-        (" too", 4.0, 4.2),
-        (" now", 4.4, 4.6),
-        (" mats.", 5.0, 5.3),
-    ]
-    _engines(monkeypatch, heard=heard, duration=5.3)
+    _engines(monkeypatch, heard=CUT_SHORT, duration=5.3)
 
     result = _vote(_clip(tmp_path))
 
@@ -284,6 +287,19 @@ def test_parakeet_words_in_an_xai_hole_the_vote_cut_short_are_still_filled(
     assert texts.count("on") == 1
     starts = [word.start for word in voted.words]
     assert starts == sorted(starts), texts
+
+
+def test_vote_counts_a_hole_filled_on_both_sides_of_a_voted_word_as_one_span(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engines(monkeypatch, heard=CUT_SHORT, duration=5.3)
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines()[-1].endswith(
+        "; 1 span filled with 6 words from Parakeet, 0 unresolved"
+    )
 
 
 @pytest.mark.parametrize("second", [(2.2, 2.4), (1.8, 2.1)], ids=["apart", "same_start"])

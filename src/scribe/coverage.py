@@ -496,7 +496,8 @@ def fill_holes(
     word the walk would count as a copy instead takes the reference word
     `_stood_for` says out of the walk. A hole then takes only
     its unmatched words, each just before the first transcript word that
-    does not start before it, and each run of them is one span.
+    does not start before it; the hole is one span of the fill, and each run
+    of its words one of `fill_ranges` and `fill_counts`.
     In a hole within MATCH_S of a run's span before or after its move, whose
     walk the move changes, a matched word among them goes in only as
     `_uncovered` says: a move can uncover speech next to words the
@@ -532,6 +533,8 @@ def fill_holes(
     first = min(range(len(words)), key=lambda index: words[index].start, default=None)
     placed: dict[int, list[Word]] = {}
     filled: list[Span] = []
+    # With a backbone, a hole's words can lie in runs between voted words.
+    holes: list[Span] = []
     backed = {(word.start, word.end) for word in (() if backbone is None else backbone.words)}
     shaped = (
         words
@@ -547,21 +550,29 @@ def fill_holes(
             # Each word near the hole is one reference word; as a copy in the walk
             # it would use up the first of its key, which may be another.
             around = heard.positions(hole.start - MATCH_S, hole.end + MATCH_S)
-            marked = [(word, (word.start, word.end) not in ours) for word in near]
-            taken = _stood_for(marked, heard.words, around)
+            taken = _stood_for(
+                [(word, (word.start, word.end) not in ours) for word in near], heard.words, around
+            )
+            near = []
             inside = heard.positions(hole.start + GUARD_S, hole.end - GUARD_S)
             interior = [heard.words[index] for index in inside if index not in taken]
-            near = []
         missing = _unmatched(interior, near)
         if len(missing) < MIN_DROP_WORDS:
             continue
         if backbone is not None:
             # A range would copy the words a vote added between the unmatched ones.
             runs = _runs([interior[index] for index in missing], peaks)
-            # A span's reader quotes its count of words from its first.
+            # A range's reader quotes its count of words from its first.
             for slot, run in runs.items():
                 placed.setdefault(slot, []).extend(run)
                 filled.append(Span(run[0].start, max(word.end for word in run), len(run)))
+            holes.append(
+                Span(
+                    interior[missing[0]].start,
+                    max(interior[index].end for index in missing),
+                    len(missing),
+                )
+            )
             continue
         chosen = range(missing[0], missing[-1] + 1)
         if any(low <= hole.end and hole.start <= high for low, high in reached):
@@ -578,17 +589,19 @@ def fill_holes(
     for index, word in enumerate(words):
         result += [*placed.get(index, []), word]
     result += placed.get(len(words), [])
-    fill = Fill(tuple(filled), _unresolved(heard, result, audio_end), retimed)
+    fill = Fill(
+        tuple(filled if backbone is None else holes), _unresolved(heard, result, audio_end), retimed
+    )
     engine = reference.engine
     params = transcript.engine.params | {
         "fill_reference": engine.name if engine.model is None else f"{engine.name} {engine.model}",
         "fill_spans": len(fill.filled),
         "fill_words": fill.words,
         "fill_unresolved": len(fill.unresolved),
-        "fill_ranges": json.dumps([[span.start, span.end] for span in fill.filled]),
+        "fill_ranges": json.dumps([[span.start, span.end] for span in filled]),
         # Beside the ranges, not in them, so their readers parse them as before:
         # a range's times cannot tell its words from the word that closed the hole.
-        "fill_counts": json.dumps([span.words for span in fill.filled]),
+        "fill_counts": json.dumps([span.words for span in filled]),
         "fill_unresolved_ranges": json.dumps([[span.start, span.end] for span in fill.unresolved]),
         "fill_retimed_words": fill.retimed_words,
         "fill_retimed_runs": json.dumps([asdict(run) for run in fill.retimed]),
