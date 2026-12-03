@@ -164,16 +164,16 @@ def _unmatched(heard: Sequence[Word], near: Sequence[Word]) -> list[int]:
     return missing
 
 
-def _stood_for(added: Sequence[Word], heard: Sequence[Word], among: range) -> set[int]:
-    """Return where in `heard`, within `among`, the words `added` stand for are.
+def _stood_for(words: Sequence[Word], heard: Sequence[Word], among: range) -> set[int]:
+    """Return where in `heard`, within `among`, the words `words` stand for are.
 
-    An added word stands for one word whose tokens hold all of its own, as a
-    vote can insert part of a word. Pairs are made best first: same key, then
+    A word stands for one word whose tokens hold all of its own, as a vote
+    can insert part of a word. Pairs are made best first: same key, then
     nearest in start, then in end; each word is in one pair at most.
     """
     held = {index: set(norm_tokens(heard[index].text)) for index in among}
     pairs: list[tuple[bool, float, float, int, int]] = []
-    for at, word in enumerate(added):
+    for at, word in enumerate(words):
         tokens = set(norm_tokens(word.text))
         pairs += [
             (
@@ -482,9 +482,9 @@ def fill_holes(
     list order; the first hole's words go first, the last's last.
     With a `backbone`, whose words the transcript holds among words a vote
     added, the holes are those of the transcript's words that came from the
-    backbone, as moved, so an added word neither opens nor closes one. An
-    added word within MATCH_S of a hole is no copy in its walk; it takes the
-    reference word `_stood_for` says out of the walk. A hole then takes only
+    backbone, as moved, so an added word neither opens nor closes one. Each
+    word the walk would count as a copy instead takes the reference word
+    `_stood_for` says out of the walk. A hole then takes only
     its unmatched words, each just before the first transcript word that
     starts after it.
     In a hole within MATCH_S of a run's span before or after its move, whose
@@ -528,21 +528,19 @@ def fill_holes(
         if backbone is None
         else [now for old, now in versions if (old.start, old.end) in backed]
     )
-    ours = {(word.start, word.end) for word in shaped}
     # The first word starting after x is the first whose running maximum start passes x.
     peaks = list(accumulate((word.start for word in words), max))
     for hole in find_holes(shaped, audio_end, MIN_DROP_SECONDS):
         interior = heard.between(hole.start + GUARD_S, hole.end - GUARD_S)
         near = [*still.between(hole.start - MATCH_S, hole.end + MATCH_S), *_counted(moves, hole)]
         if backbone is not None:
-            # A word the vote added is one reference word; as a copy in the walk
+            # Each word near the hole is one reference word; as a copy in the walk
             # it would use up the first of its key, which may be another.
             around = heard.positions(hole.start - MATCH_S, hole.end + MATCH_S)
-            added = [word for word in near if (word.start, word.end) not in ours]
-            taken = _stood_for(added, heard.words, around)
+            taken = _stood_for(near, heard.words, around)
             inside = heard.positions(hole.start + GUARD_S, hole.end - GUARD_S)
             interior = [heard.words[index] for index in inside if index not in taken]
-            near = [word for word in near if (word.start, word.end) in ours]
+            near = []
         missing = _unmatched(interior, near)
         if len(missing) < MIN_DROP_WORDS:
             continue

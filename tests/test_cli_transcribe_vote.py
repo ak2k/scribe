@@ -332,6 +332,27 @@ def test_a_part_of_a_word_the_vote_inserted_is_not_filled_again_whole(
     assert [word.text for word in voted.words][3:] == ["we", "follow", "this", "here", "now"]
 
 
+def test_a_word_xai_has_before_its_hole_leaves_a_later_one_in_it_to_fill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # xAI's "sat." is Parakeet's at 1.0 s, not the "sat" Parakeet hears in xAI's hole.
+    heard = [
+        *HEARD[:3],
+        (" on", 12.0, 12.3),
+        (" mats.", 12.5, 12.9),
+        (" sat", 16.0, 16.3),
+        (" here", 16.5, 16.8),
+        (" again", 17.0, 17.3),
+    ]
+    _engines(monkeypatch, heard=heard)
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    assert [word.text for word in voted.words][3:] == ["on", "mats.", "sat", "here", "again"]
+
+
 def test_vote_reports_each_run_the_fill_moved_after_its_progress_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
