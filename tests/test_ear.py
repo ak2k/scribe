@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -166,6 +167,32 @@ def test_an_offline_cache_miss_ends_with_the_whole_fill_command_quoted_for_a_she
     assert worker[0] == uvx
     fill = [*worker[: worker.index("python")], "python", "-c", "pass"]
     assert str(caught.value).endswith(f": {shlex.join(fill)}")
+
+
+def _as_bash_reads(line: str) -> list[str]:
+    # bash and zsh read $'\xHH...' as the bytes it names.
+    def quoted(escaped: re.Match[str]) -> str:
+        return shlex.quote(bytes.fromhex(escaped.group(1).replace("\\x", "")).decode())
+
+    return shlex.split(re.sub(r"\$'((?:\\x[0-9a-f]{2})+)'", quoted, line))
+
+
+# Each is a gap EarError would join into one space.
+@pytest.mark.parametrize("gap", ["  ", "\t", "\n", " \u2028 "], ids=["spaces", "tab", "lf", "ls"])
+def test_an_offline_cache_miss_fill_command_keeps_each_whitespace_of_uvxs_path(
+    tmp_path: Path, gap: str
+) -> None:
+    uvx = f"/opt/no{gap}where/bin/uvx"
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+    ears = _ears(fake, which={"uvx": uvx, "ffmpeg": FFMPEG}.get)
+    with pytest.raises(EarError) as caught:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,))
+
+    worker = fake.calls[1]
+    assert worker[0] == uvx
+    fill = [*worker[: worker.index("python")], "python", "-c", "pass"]
+    # The command is all that follows the advice's second colon.
+    assert _as_bash_reads(str(caught.value).split(": ", 2)[2]) == fill
 
 
 # Given to the decode, Cohere's worker, Qwen's worker: the token only where the gated model is

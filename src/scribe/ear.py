@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -50,6 +51,9 @@ _OFFLINE = {"UV_OFFLINE": "1", "HF_HUB_OFFLINE": "1"}
 # uv's text when an offline resolution needs a package its cache lacks, as after a uv
 # upgrade that starts a new index cache bucket.
 _CACHE_MISS = "was not found in the cache"
+# EarError joins each whitespace run into one space; in the fill command, a run that is not
+# a single space is written as $'\xHH' bytes, which bash and zsh read back unchanged.
+_ALTERED = re.compile(r"\s{2,}|[^\S ]")
 _RATE = "16000"
 # Kept from each end of a long report: uvx names the package first and ends with the cause.
 _EXCERPT_CHARS = 150
@@ -165,6 +169,11 @@ def _excerpt(completed: subprocess.CompletedProcess[str]) -> str:
     return f": {excerpt}" if excerpt else ""
 
 
+def _escaped(run: re.Match[str]) -> str:
+    # shlex quotes every word holding whitespace, so the run is closed out of those quotes.
+    return "'$'" + "".join(f"\\x{byte:02x}" for byte in run.group().encode()) + "''"
+
+
 class LocalEars:
     """Readings by each of RECOGNIZERS on this machine, nothing uploaded."""
 
@@ -251,7 +260,7 @@ class LocalEars:
                 raise EarError(
                     f"{what} exited {completed.returncode}: uv's cache lacks a package this "
                     f"offline run needs; fill it once with downloads allowed (UV_OFFLINE unset): "
-                    f"{shlex.join(fill)}"
+                    f"{_ALTERED.sub(_escaped, shlex.join(fill))}"
                 )
             raise EarError(f"{what} exited {completed.returncode}{_excerpt(completed)}")
         return completed
