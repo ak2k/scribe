@@ -19,7 +19,7 @@ import json
 import math
 from collections import Counter
 from dataclasses import asdict, dataclass
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from typing import TYPE_CHECKING
 
 from scribe.gaps import MIN_DROP_SECONDS, MIN_DROP_WORDS, clock, find_holes
@@ -162,6 +162,47 @@ def _unmatched(heard: Sequence[Word], near: Sequence[Word]) -> list[int]:
         else:
             missing.append(index)
     return missing
+
+
+def _stood_for(words: Sequence[tuple[Word, bool]], heard: Sequence[Word], among: range) -> set[int]:
+    """Return where in `heard`, within `among`, the words `words` stand for are.
+
+    A word stands for one word with its key or, if marked True as added by a
+    vote, which can insert part of a word, one whose tokens hold all of its
+    own. Pairs are made nearest first, in start, then in end, then by same
+    key; each word is in one pair at most.
+    """
+    held = {index: set(norm_tokens(heard[index].text)) for index in among}
+    pairs: list[tuple[float, float, bool, int, int]] = []
+    for at, (word, added) in enumerate(words):
+        key, tokens = word_key(word.text), set(norm_tokens(word.text))
+        for index in among:
+            same = key == word_key(heard[index].text)
+            if key and (same or (added and tokens <= held[index])):
+                start, end = abs(heard[index].start - word.start), abs(heard[index].end - word.end)
+                pairs.append((start, end, not same, at, index))
+    paired: set[int] = set()
+    taken: set[int] = set()
+    for *_, at, index in sorted(pairs):
+        if at not in paired and index not in taken:
+            paired.add(at)
+            taken.add(index)
+    return taken
+
+
+def _runs(words: Sequence[Word], peaks: Sequence[float]) -> dict[int, list[Word]]:
+    """Copy `words` with no speaker into runs, each by the index it goes at.
+
+    A word goes just before the first transcript word that does not start
+    before it, the first whose start's running maximum, in `peaks`, reaches
+    its start: a span's reader quotes from the first word starting at it.
+    """
+    runs: dict[int, list[Word]] = {}
+    for word in words:
+        runs.setdefault(bisect.bisect_left(peaks, word.start), []).append(
+            Word(text=word.text, start=word.start, end=word.end)
+        )
+    return runs
 
 
 def _unresolved(heard: _Timeline, words: Sequence[Word], audio_end: float) -> tuple[Span, ...]:
@@ -424,7 +465,9 @@ def _uncovered(
     return kept
 
 
-def fill_holes(transcript: Transcript, reference: Transcript) -> tuple[Transcript, Fill]:
+def fill_holes(
+    transcript: Transcript, reference: Transcript, backbone: Transcript | None = None
+) -> tuple[Transcript, Fill]:
     """Insert `reference`'s words into the holes of `transcript`'s words.
 
     First, unless the transcript was filled before (its params hold
@@ -447,6 +490,14 @@ def fill_holes(transcript: Transcript, reference: Transcript) -> tuple[Transcrip
     unmatched to the last, with the reference's text and times and no
     speaker, just before the transcript word whose start closes the hole, in
     list order; the first hole's words go first, the last's last.
+    With a `backbone`, whose words the transcript holds among words a vote
+    added, the holes are those of the transcript's words that came from the
+    backbone, as moved, so an added word neither opens nor closes one. Each
+    word the walk would count as a copy instead takes the reference word
+    `_stood_for` says out of the walk. A hole then takes only
+    its unmatched words, each just before the first transcript word that
+    does not start before it; the hole is one span of the fill, and each run
+    of its words one of `fill_ranges` and `fill_counts`.
     In a hole within MATCH_S of a run's span before or after its move, whose
     walk the move changes, a matched word among them goes in only as
     `_uncovered` says: a move can uncover speech next to words the
@@ -482,11 +533,46 @@ def fill_holes(transcript: Transcript, reference: Transcript) -> tuple[Transcrip
     first = min(range(len(words)), key=lambda index: words[index].start, default=None)
     placed: dict[int, list[Word]] = {}
     filled: list[Span] = []
-    for hole in find_holes(words, audio_end, MIN_DROP_SECONDS):
+    # With a backbone, a hole's words can lie in runs between voted words.
+    holes: list[Span] = []
+    backed = {(word.start, word.end) for word in (() if backbone is None else backbone.words)}
+    shaped = (
+        words
+        if backbone is None
+        else [now for old, now in versions if (old.start, old.end) in backed]
+    )
+    ours = {(word.start, word.end) for word in shaped}
+    peaks = list(accumulate((word.start for word in words), max))
+    for hole in find_holes(shaped, audio_end, MIN_DROP_SECONDS):
         interior = heard.between(hole.start + GUARD_S, hole.end - GUARD_S)
         near = [*still.between(hole.start - MATCH_S, hole.end + MATCH_S), *_counted(moves, hole)]
+        if backbone is not None:
+            # Each word near the hole is one reference word; as a copy in the walk
+            # it would use up the first of its key, which may be another.
+            around = heard.positions(hole.start - MATCH_S, hole.end + MATCH_S)
+            taken = _stood_for(
+                [(word, (word.start, word.end) not in ours) for word in near], heard.words, around
+            )
+            near = []
+            inside = heard.positions(hole.start + GUARD_S, hole.end - GUARD_S)
+            interior = [heard.words[index] for index in inside if index not in taken]
         missing = _unmatched(interior, near)
         if len(missing) < MIN_DROP_WORDS:
+            continue
+        if backbone is not None:
+            # A range would copy the words a vote added between the unmatched ones.
+            runs = _runs([interior[index] for index in missing], peaks)
+            # A range's reader quotes its count of words from its first.
+            for slot, run in runs.items():
+                placed.setdefault(slot, []).extend(run)
+                filled.append(Span(run[0].start, max(word.end for word in run), len(run)))
+            holes.append(
+                Span(
+                    interior[missing[0]].start,
+                    max(interior[index].end for index in missing),
+                    len(missing),
+                )
+            )
             continue
         chosen = range(missing[0], missing[-1] + 1)
         if any(low <= hole.end and hole.start <= high for low, high in reached):
@@ -503,17 +589,19 @@ def fill_holes(transcript: Transcript, reference: Transcript) -> tuple[Transcrip
     for index, word in enumerate(words):
         result += [*placed.get(index, []), word]
     result += placed.get(len(words), [])
-    fill = Fill(tuple(filled), _unresolved(heard, result, audio_end), retimed)
+    fill = Fill(
+        tuple(filled if backbone is None else holes), _unresolved(heard, result, audio_end), retimed
+    )
     engine = reference.engine
     params = transcript.engine.params | {
         "fill_reference": engine.name if engine.model is None else f"{engine.name} {engine.model}",
         "fill_spans": len(fill.filled),
         "fill_words": fill.words,
         "fill_unresolved": len(fill.unresolved),
-        "fill_ranges": json.dumps([[span.start, span.end] for span in fill.filled]),
+        "fill_ranges": json.dumps([[span.start, span.end] for span in filled]),
         # Beside the ranges, not in them, so their readers parse them as before:
         # a range's times cannot tell its words from the word that closed the hole.
-        "fill_counts": json.dumps([span.words for span in fill.filled]),
+        "fill_counts": json.dumps([span.words for span in filled]),
         "fill_unresolved_ranges": json.dumps([[span.start, span.end] for span in fill.unresolved]),
         "fill_retimed_words": fill.retimed_words,
         "fill_retimed_runs": json.dumps([asdict(run) for run in fill.retimed]),
