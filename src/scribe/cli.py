@@ -2518,7 +2518,7 @@ def call_finish_command(
         typer.echo(f"scribe: publish failed: {' '.join(str(exc).split())}", err=True)
     try:
         merged = mic_path.with_suffix(".merged.json")
-        skip = merged.stat().st_mtime > mic_path.stat().st_mtime
+        skip = merged.stat().st_mtime_ns > mic_path.stat().st_mtime_ns
     # A stem with no name, or a missing file, is not merged: the mic transcribe
     # reports what is wrong with it.
     except (OSError, ValueError):

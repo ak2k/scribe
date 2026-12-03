@@ -1125,7 +1125,8 @@ def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
     mic, far = recorded(tmp_path / "rec")
     merged = mic.with_suffix(".merged.json")
     merged.write_text("{}")
-    os.utime(merged, ns=(MIC_MTIME_NS + 10**9, MIC_MTIME_NS + 10**9))
+    # Newer by 1 ns, which two float st_mtime values cannot tell apart.
+    os.utime(merged, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
     calls = _steps(monkeypatch, "transcribe", "merge", "turns")
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far)])
