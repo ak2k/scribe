@@ -2516,8 +2516,14 @@ def call_finish_command(
         raise typer.Exit(_EXIT_BUSY) from exc
     except AppError as exc:
         typer.echo(f"scribe: publish failed: {' '.join(str(exc).split())}", err=True)
-    merged = mic_path.with_suffix(".merged.json")
-    if merged.exists() and merged.stat().st_mtime > mic_path.stat().st_mtime:
+    try:
+        merged = mic_path.with_suffix(".merged.json")
+        skip = merged.stat().st_mtime > mic_path.stat().st_mtime
+    # A stem with no name, or a missing file, is not merged: the mic transcribe
+    # reports what is wrong with it.
+    except (OSError, ValueError):
+        skip = False
+    if skip:
         typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
         return
     _call_with_defaults(transcribe, audio_path=mic_path, diarize=False)
@@ -2525,7 +2531,7 @@ def call_finish_command(
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
-    _call_with_defaults(turns, input_path=merged)
+    _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
 
 
 @app.command(name="serve")

@@ -1097,6 +1097,27 @@ def test_call_finish_goes_on_with_the_stems_in_place_after_another_publish_failu
     assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
 
 
+@pytest.mark.parametrize("dot", [False, True], ids=["mic-gone-merged-left", "mic-is-dot"])
+def test_call_finish_without_a_mic_stem_exits_2_from_the_mic_transcribe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dot: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    # Set, so the real transcribe gets as far as its input check.
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.chdir(tmp_path)
+    mic, far = recorded(tmp_path / "rec")
+    mic.with_suffix(".merged.json").write_text("{}")
+    mic.unlink()
+    calls = _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", "." if dot else str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: publish failed: " in result.output
+    assert ("not an audio file: ." if dot else f"cannot read audio file {mic}") in result.output
+    assert calls == []
+
+
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
