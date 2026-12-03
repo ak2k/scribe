@@ -283,6 +283,35 @@ def test_parakeet_words_in_an_xai_hole_the_vote_cut_short_are_still_filled(
     assert starts == sorted(starts), texts
 
 
+def test_a_word_the_vote_inserted_in_an_xai_hole_is_not_filled_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Parakeet hears "no" three times where xAI is silent and Gemini hears it once,
+    # so the vote inserts the middle one; the fill adds the other two, not it again.
+    heard = [
+        *HEARD[:3],
+        (" no", 1.8, 2.0),
+        (" no", 2.2, 2.4),
+        (" no", 2.6, 2.8),
+        (" we", 3.0, 3.2),
+        (" lost", 3.4, 3.6),
+        (" it", 3.8, 4.0),
+        (" here", 4.2, 4.4),
+        (" too", 4.6, 4.8),
+    ]
+    _engines(monkeypatch, heard=heard, gemini=_gemini_reply("The hat sat no we lost it."))
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    assert [(word.text, word.start, word.end) for word in voted.words if word.text == "no"] == [
+        ("no", 1.8, 2.0),
+        ("no", 2.2, 2.4),
+        ("no", 2.6, 2.8),
+    ]
+
+
 def test_vote_reports_each_run_the_fill_moved_after_its_progress_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
