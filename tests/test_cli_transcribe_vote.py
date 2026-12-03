@@ -311,7 +311,9 @@ def test_a_word_the_vote_inserted_in_an_xai_hole_is_not_filled_again(
     assert said == sorted([(1.8, 2.0), second, (2.6, 2.8)])
 
 
-@pytest.mark.parametrize("later", [[], [(" follow", 6.0, 6.4)]], ids=["alone", "a_later_whole_word"])
+@pytest.mark.parametrize(
+    "later", [[], [(" follow", 6.0, 6.4)]], ids=["alone", "a_later_whole_word"]
+)
 def test_a_part_of_a_word_the_vote_inserted_is_not_filled_again_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, later: list[tuple[str, float, float]]
 ) -> None:
@@ -355,6 +357,28 @@ def test_a_word_xai_has_before_its_hole_leaves_a_later_one_in_it_to_fill(
     assert result.exit_code == 0, result.output
     voted = Transcript.load(tmp_path / "clip.transcript.json")
     assert [word.text for word in voted.words][3:] == ["on", "mats.", "sat", "here", "again"]
+
+
+@pytest.mark.parametrize(
+    ("first", "filled"),
+    [((" sat-nav", 5.0, 5.4), ["sat-nav"]), ((" S-A-T", 1.9, 2.2), [])],
+    ids=["a_longer_word", "a_respelling"],
+)
+def test_an_xai_word_by_its_hole_stands_for_a_parakeet_word_with_its_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first: tuple[str, float, float],
+    filled: list[str],
+) -> None:
+    # xAI's "sat." is Parakeet's "S-A-T", not part of its "sat-nav".
+    heard = [*HEARD[:2], first, (" saves", 6.0, 6.4), (" time", 7.0, 7.4), (" here", 8.0, 8.4)]
+    _engines(monkeypatch, heard=heard)
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    assert [word.text for word in voted.words][3:] == [*filled, "saves", "time", "here"]
 
 
 def test_disputes_quote_each_run_the_fill_put_between_voted_words(

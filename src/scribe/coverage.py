@@ -164,28 +164,23 @@ def _unmatched(heard: Sequence[Word], near: Sequence[Word]) -> list[int]:
     return missing
 
 
-def _stood_for(words: Sequence[Word], heard: Sequence[Word], among: range) -> set[int]:
+def _stood_for(words: Sequence[tuple[Word, bool]], heard: Sequence[Word], among: range) -> set[int]:
     """Return where in `heard`, within `among`, the words `words` stand for are.
 
-    A word stands for one word whose tokens hold all of its own, as a vote
-    can insert part of a word. Pairs are made nearest first, in start, then
-    in end, then by same key; each word is in one pair at most.
+    A word stands for one word with its key or, if marked True as added by a
+    vote, which can insert part of a word, one whose tokens hold all of its
+    own. Pairs are made nearest first, in start, then in end, then by same
+    key; each word is in one pair at most.
     """
     held = {index: set(norm_tokens(heard[index].text)) for index in among}
     pairs: list[tuple[float, float, bool, int, int]] = []
-    for at, word in enumerate(words):
-        tokens = set(norm_tokens(word.text))
-        pairs += [
-            (
-                abs(heard[index].start - word.start),
-                abs(heard[index].end - word.end),
-                word_key(word.text) != word_key(heard[index].text),
-                at,
-                index,
-            )
-            for index in among
-            if tokens and tokens <= held[index]
-        ]
+    for at, (word, added) in enumerate(words):
+        key, tokens = word_key(word.text), set(norm_tokens(word.text))
+        for index in among:
+            same = key == word_key(heard[index].text)
+            if key and (same or (added and tokens <= held[index])):
+                start, end = abs(heard[index].start - word.start), abs(heard[index].end - word.end)
+                pairs.append((start, end, not same, at, index))
     paired: set[int] = set()
     taken: set[int] = set()
     for *_, at, index in sorted(pairs):
@@ -528,6 +523,7 @@ def fill_holes(
         if backbone is None
         else [now for old, now in versions if (old.start, old.end) in backed]
     )
+    ours = {(word.start, word.end) for word in shaped}
     # The first word starting after x is the first whose running maximum start passes x.
     peaks = list(accumulate((word.start for word in words), max))
     for hole in find_holes(shaped, audio_end, MIN_DROP_SECONDS):
@@ -537,7 +533,8 @@ def fill_holes(
             # Each word near the hole is one reference word; as a copy in the walk
             # it would use up the first of its key, which may be another.
             around = heard.positions(hole.start - MATCH_S, hole.end + MATCH_S)
-            taken = _stood_for(near, heard.words, around)
+            marked = [(word, (word.start, word.end) not in ours) for word in near]
+            taken = _stood_for(marked, heard.words, around)
             inside = heard.positions(hole.start + GUARD_S, hole.end - GUARD_S)
             interior = [heard.words[index] for index in inside if index not in taken]
             near = []
