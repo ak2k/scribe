@@ -2500,8 +2500,10 @@ def call_finish_command(
     Publishes the pair as call-publish does, then transcribes the mic stem with
     --no-diarize and the app stem with the defaults, merges the two transcripts
     and runs turns on the merged file. Exits 0 when every step succeeds, or at
-    once when "<mic stem>.merged.json" is newer than the mic stem. Exits 3, with
-    nothing done, when another publish holds the lock. A publish that fails
+    once when "<mic stem>.merged.json" is a file newer than the mic stem. Exits 3,
+    with nothing done, when another publish holds the lock. Exits 2 before any
+    step when a transcript or the merged file it would write is a directory, a
+    stem, or the other's path. A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
     """
@@ -2520,7 +2522,9 @@ def call_finish_command(
         typer.echo(f"scribe: publish failed: {' '.join(str(exc).split())}", err=True)
     try:
         merged = mic_path.with_suffix(".merged.json")
-        skip = merged.stat().st_mtime_ns > mic_path.stat().st_mtime_ns
+        found = merged.stat()
+        # Only a file is a merge's output; anything else there is refused below.
+        skip = stat.S_ISREG(found.st_mode) and found.st_mtime_ns > mic_path.stat().st_mtime_ns
     # A stem with no name, or a missing file, is not merged: the mic transcribe
     # reports what is wrong with it.
     except (OSError, ValueError):
@@ -2534,6 +2538,7 @@ def call_finish_command(
         outputs = {
             "the mic transcript": mic_path.with_suffix(".transcript.json"),
             "the app transcript": app_path.with_suffix(".transcript.json"),
+            "the merged transcript": mic_path.with_suffix(".merged.json"),
         }
         try:
             plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})

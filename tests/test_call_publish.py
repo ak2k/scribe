@@ -1142,6 +1142,23 @@ def test_call_finish_refuses_stems_with_one_transcript_path_before_any_step(
     assert calls == []
 
 
+def test_call_finish_refuses_a_directory_at_the_merged_path_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    merged = mic.with_suffix(".merged.json")
+    merged.mkdir()
+    os.utime(merged, ns=(MIC_MTIME_NS + 10**9, MIC_MTIME_NS + 10**9))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the merged transcript {merged} is a directory" in result.output
+    assert calls == []
+
+
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

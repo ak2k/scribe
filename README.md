@@ -271,9 +271,11 @@ start or stop take effect, so it may warn and resend.
 script, runs `scribe call-finish MIC APP` (with `--to PUBLISH_TO` when that is
 set), which publishes the call's two files as `call-publish` does, transcribes
 and merges them, and writes its turns. It exits 0 when every step succeeds or
-the pair is already merged (its mic file's `.merged.json` is newer than the mic
-file), 3 when another publish holds the lock (nothing done), and otherwise with
-the exit code of the step that failed. A publish that fails for another reason
+the pair is already merged (its mic file's `.merged.json` is a file newer than
+the mic file), 3 when another publish holds the lock (nothing done), 2 before
+any step when a transcript or merged path it would write is a directory, a
+recording or the other's path, and otherwise with the exit code of the step
+that failed. A publish that fails for another reason
 is logged, and the steps go on with the files where they are.
 Point the Recorders at a local folder and name the synced one (Google Drive,
 say) in the script's `PUBLISH_TO`: a sync client watching the folder a
