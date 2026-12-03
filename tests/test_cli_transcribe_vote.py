@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 
 from scribe import ensemble, gemini_stt
 from scribe.cli import app
+from scribe.disputes import find_disputes
 from scribe.errors import ExternalServiceError
 from scribe.parakeet import ParakeetMlx
 from scribe.schema import Source, Transcript
@@ -82,13 +83,14 @@ def _engines(
     gemini: httpx.Response | None = None,
     host: tuple[str, str] = ("Darwin", "arm64"),
     missing: str | None = None,
+    duration: float = 3.0,
 ) -> Engines:
     """Swap in all three backends and set both keys; return what they record."""
     calls = Engines()
     payload: dict[str, object] = {
         "text": " ".join(text for text, _, _ in SAID),
         "language": "English",
-        "duration": 3.0,
+        "duration": duration,
         "words": [
             {"text": text, "start": start, "end": end, "speaker": 0} for text, start, end in SAID
         ],
@@ -117,7 +119,7 @@ def _engines(
         calls.tools.append(argv)
         if argv[0] == "ffmpeg":
             Path(argv[-1]).write_bytes(b"mp3 bytes")
-        return subprocess.CompletedProcess(argv, 0, stdout="3.0\n", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{duration}\n", stderr="")
 
     def answer(request: httpx.Request) -> httpx.Response:
         calls.gemini.append(request)
@@ -250,6 +252,202 @@ def test_the_voted_words_are_filled_from_parakeet_unless_the_cross_check_is_off(
     else:
         assert len(voted.words) == len(SAID) + 2
         assert line == "vote: 2 words inserted (0 with no speaker), 1 substituted"
+
+
+# Words only Parakeet hears around "on" and "mats.", which the vote inserts.
+CUT_SHORT = [
+    *HEARD[:3],
+    (" we", 1.8, 2.0),
+    (" lost", 2.2, 2.4),
+    (" it", 2.6, 2.8),
+    (" on", 3.0, 3.3),
+    (" here", 3.6, 3.8),
+    (" too", 4.0, 4.2),
+    (" now", 4.4, 4.6),
+    (" mats.", 5.0, 5.3),
+]
+
+
+def test_parakeet_words_in_an_xai_hole_the_vote_cut_short_are_still_filled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # xAI is silent from 1.4 s on. The vote inserts "on" and "mats." (Parakeet and
+    # Gemini agree), which cuts that hole into pauses under 2 s; the words only
+    # Parakeet hears around them must still be filled.
+    only_parakeet = ["we", "lost", "it", "here", "too", "now"]
+    _engines(monkeypatch, heard=CUT_SHORT, duration=5.3)
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    assert voted.engine.params["words_inserted"] == 2
+    texts = [word.text for word in voted.words]
+    assert [text for text in texts if text in only_parakeet] == only_parakeet
+    assert texts.count("on") == 1
+    starts = [word.start for word in voted.words]
+    assert starts == sorted(starts), texts
+
+
+def test_vote_counts_a_hole_filled_on_both_sides_of_a_voted_word_as_one_span(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engines(monkeypatch, heard=CUT_SHORT, duration=5.3)
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines()[-1].endswith(
+        "; 1 span filled with 6 words from Parakeet, 0 unresolved"
+    )
+
+
+@pytest.mark.parametrize("second", [(2.2, 2.4), (1.8, 2.1)], ids=["apart", "same_start"])
+def test_a_word_the_vote_inserted_in_an_xai_hole_is_not_filled_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: tuple[float, float]
+) -> None:
+    # Parakeet hears "no" three times where xAI is silent and Gemini hears it once,
+    # so the vote inserts the second one; the fill adds the other two, not it again.
+    heard = [
+        *HEARD[:3],
+        (" no", 1.8, 2.0),
+        (" no", *second),
+        (" no", 2.6, 2.8),
+        (" we", 3.0, 3.2),
+        (" lost", 3.4, 3.6),
+        (" it", 3.8, 4.0),
+        (" here", 4.2, 4.4),
+        (" too", 4.6, 4.8),
+    ]
+    _engines(monkeypatch, heard=heard, gemini=_gemini_reply("The hat sat no we lost it."))
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    said = sorted((word.start, word.end) for word in voted.words if word.text == "no")
+    assert said == sorted([(1.8, 2.0), second, (2.6, 2.8)])
+
+
+@pytest.mark.parametrize(
+    "later", [[], [(" follow", 6.0, 6.4)]], ids=["alone", "a_later_whole_word"]
+)
+def test_a_part_of_a_word_the_vote_inserted_is_not_filled_again_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, later: list[tuple[str, float, float]]
+) -> None:
+    # Gemini hears "follow" where Parakeet hears "follow-up", so the vote inserts
+    # part of that word; the fill adds the words around it, not the word again.
+    heard = [
+        *HEARD[:3],
+        (" we", 1.8, 2.0),
+        (" follow-up", 2.2, 2.4),
+        (" this", 2.6, 2.8),
+        (" here", 3.0, 3.2),
+        (" now", 3.4, 3.6),
+        *later,
+    ]
+    _engines(monkeypatch, heard=heard, gemini=_gemini_reply("The hat sat follow now."))
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    written = [word.text for word in voted.words][3:]
+    assert written == ["we", "follow", "this", "here", "now", *(text.strip() for text, *_ in later)]
+
+
+def test_a_word_xai_has_before_its_hole_leaves_a_later_one_in_it_to_fill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # xAI's "sat." is Parakeet's at 1.0 s, not the "sat" Parakeet hears in xAI's hole.
+    heard = [
+        *HEARD[:3],
+        (" on", 12.0, 12.3),
+        (" mats.", 12.5, 12.9),
+        (" sat", 16.0, 16.3),
+        (" here", 16.5, 16.8),
+        (" again", 17.0, 17.3),
+    ]
+    _engines(monkeypatch, heard=heard)
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    assert [word.text for word in voted.words][3:] == ["on", "mats.", "sat", "here", "again"]
+
+
+@pytest.mark.parametrize(
+    ("first", "filled"),
+    [((" sat-nav", 5.0, 5.4), ["sat-nav"]), ((" S-A-T", 1.9, 2.2), [])],
+    ids=["a_longer_word", "a_respelling"],
+)
+def test_an_xai_word_by_its_hole_stands_for_a_parakeet_word_with_its_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first: tuple[str, float, float],
+    filled: list[str],
+) -> None:
+    # xAI's "sat." is Parakeet's "S-A-T", not part of its "sat-nav".
+    heard = [*HEARD[:2], first, (" saves", 6.0, 6.4), (" time", 7.0, 7.4), (" here", 8.0, 8.4)]
+    _engines(monkeypatch, heard=heard)
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    assert [word.text for word in voted.words][3:] == [*filled, "saves", "time", "here"]
+
+
+@pytest.mark.parametrize(
+    ("heard", "quoted"),
+    [
+        (
+            [
+                *HEARD[:3],
+                (" we", 1.8, 2.0),
+                (" lost", 2.2, 2.4),
+                (" it", 2.6, 2.8),
+                (" on", 3.0, 3.3),
+                (" here", 3.6, 3.8),
+                (" too", 4.0, 4.2),
+                (" now", 4.4, 4.6),
+            ],
+            "we lost it here too",
+        ),
+        (
+            [
+                *HEARD[:3],
+                (" on", 2.0, 2.3),
+                (" we", 2.0, 2.2),
+                (" lost", 2.5, 2.8),
+                (" it", 3.5, 3.8),
+            ],
+            "we lost it",
+        ),
+    ],
+    ids=["apart", "same_start"],
+)
+def test_disputes_quote_each_run_the_fill_put_between_voted_words(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    heard: list[tuple[str, float, float]],
+    quoted: str,
+) -> None:
+    # The vote inserts "on" between words only Parakeet hears ("now" is at the
+    # hole's edge); a fill entry quotes the words the fill put in, never "on".
+    _engines(monkeypatch, heard=heard, gemini=_gemini_reply("The hat sat on."))
+    clip = _clip(tmp_path)
+
+    result = _vote(clip)
+
+    assert result.exit_code == 0, result.output
+    path = tmp_path / "clip.transcript.json"
+    voted = Transcript.load(path)
+    params = voted.engine.params | {"pick_record": "[]", "pick_reference": "parakeet-mlx"}
+    picked = voted.model_copy(update={"engine": voted.engine.model_copy(update={"params": params})})
+    fills = [entry for entry in find_disputes(picked, path).entries if entry.kind == "fill"]
+    assert " ".join(entry.delivered for entry in fills) == quoted
 
 
 def test_vote_reports_each_run_the_fill_moved_after_its_progress_line(
