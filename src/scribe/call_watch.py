@@ -754,13 +754,17 @@ def _session_drift(data: bytes, session: str) -> list[str]:
         return [f"session {session!r}: no session of that name"]
     live = session_shape(found)["blocks"]
     shipped = _shipped_shape()
+    # A block of another kind under a shipped UUID is the shipped block lost and an extra one.
+    same = {
+        uuid for uuid, have in live.items() if shipped.get(uuid, {}).get("kind") == have["kind"]
+    }
     lines: list[str] = []
     for uuid, want in shipped.items():
         name = f"{want['kind']} {uuid[:8]}"
-        have = live.get(uuid)
-        if have is None:
+        if uuid not in same:
             lines.append(f"{name} is missing")
             continue
+        have = live[uuid]
         if have["file_name"] != want["file_name"]:
             lines.append(f"{name} has fileName {have['file_name']!r}, not {want['file_name']!r}")
         if have["outputs"] != want["outputs"]:
@@ -768,7 +772,7 @@ def _session_drift(data: bytes, session: str) -> list[str]:
     lines.extend(
         f"{have['kind']} {uuid[:8]} is not in the shape"
         for uuid, have in live.items()
-        if uuid not in shipped
+        if uuid not in same
     )
     if not _has_stop_automation(found):
         lines.append("no enabled Stop automation")

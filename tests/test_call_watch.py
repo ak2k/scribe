@@ -1479,3 +1479,14 @@ def test_session_drift_refuses_a_session_where_two_blocks_share_a_uuid() -> None
     blocks.insert(0, copied)
     with pytest.raises(ValueError, match="geNodeUuid"):
         call_watch.session_drift(_sessions_plist(session), "Call")
+
+
+def test_session_drift_names_a_block_whose_kind_changed() -> None:
+    session = _pinned_session()
+    blocks = session["sessionData"]["geBlocks"]
+    microphone = next(b for b in blocks if b["geObjectInfo"] == "AudioDeviceInputBlock")
+    microphone["geObjectInfo"] = "SystemAudioBlock"
+    assert call_watch.session_drift(_sessions_plist(session), "Call") == [
+        "session 'Call': AudioDeviceInputBlock 788702FB is missing",
+        "session 'Call': SystemAudioBlock 788702FB is not in the shape",
+    ]
