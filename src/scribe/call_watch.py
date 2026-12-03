@@ -10,20 +10,23 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import plistlib
 import struct
 import time
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import cache
-from typing import TYPE_CHECKING, Literal, NoReturn, Protocol
+from importlib import resources
+from typing import TYPE_CHECKING, Literal, NoReturn, Protocol, assert_never, cast
 
 import structlog
+from pydantic import BaseModel, ConfigDict, Field
 
 from scribe.errors import ExternalServiceError, UnsupportedPlatformError
 from scribe.session_sources import run_program
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
     from structlog.stdlib import BoundLogger
@@ -638,6 +641,131 @@ def marker_path(directory: Path, session: str) -> Path:
     return directory / f"{_session_key(session)}.marker"
 
 
+def sessions_plist(home: Path) -> Path:
+    """Return Audio Hijack 4's session list under a home directory."""
+    return home / "Library" / "Application Support" / "Audio Hijack 4" / "Sessions.plist"
+
+
+# Audio Hijack publishes no schema for its session list, and devices, folders and
+# positions sit beside the keys read here, so every model ignores the keys it does not name.
+_PLIST_MODEL = ConfigDict(extra="ignore", frozen=True, strict=True)
+
+
+class _Block(BaseModel):
+    model_config = _PLIST_MODEL
+
+    uuid: str = Field(alias="geNodeUuid")
+    kind: str = Field(alias="geObjectInfo")
+    properties: dict[str, object] = Field(alias="geNodeProperties")
+    outputs: list[str] = Field(alias="geBlockOutputUUIDs")
+
+
+class _SessionData(BaseModel):
+    model_config = _PLIST_MODEL
+
+    blocks: list[_Block] = Field(alias="geBlocks")
+
+
+class _Automations(BaseModel):
+    model_config = _PLIST_MODEL
+
+    items: list[dict[str, object]] = Field(alias="modelItems")
+
+
+class _Session(BaseModel):
+    model_config = _PLIST_MODEL
+
+    data: _SessionData = Field(alias="sessionData")
+    automations: _Automations
+
+
+class _SessionList(BaseModel):
+    model_config = _PLIST_MODEL
+
+    items: list[dict[str, object]] = Field(alias="modelItems")
+
+
+def session_shape(session: Mapping[str, object]) -> dict[str, dict[str, dict[str, object]]]:
+    """Return the block graph of one session: kind, recorder fileName and outputs per block.
+
+    Devices, folders and positions are left out: they differ per host.
+
+    Raises:
+        ValueError: `session` is no Audio Hijack 4 session.
+
+    """
+    blocks = _Session.model_validate(session).data.blocks
+    return {
+        "blocks": {
+            block.uuid: {
+                "kind": block.kind,
+                "file_name": block.properties.get("fileName"),
+                "outputs": sorted(block.outputs),
+            }
+            for block in blocks
+        }
+    }
+
+
+@cache
+def _shipped_shape() -> dict[str, dict[str, object]]:
+    text = resources.files("scribe").joinpath("data/call_shape.json").read_text(encoding="utf-8")
+    return cast("dict[str, dict[str, dict[str, object]]]", json.loads(text))["blocks"]
+
+
+def _has_stop_automation(session: Mapping[str, object]) -> bool:
+    items = _Session.model_validate(session).automations.items
+    return any(
+        item.get("eventType") == "sessionDidStop" and item.get("enabled") is True for item in items
+    )
+
+
+def session_drift(data: bytes, session: str) -> list[str]:
+    """Return one line per way a session of a Sessions.plist differs from the shipped Call shape.
+
+    Args:
+        data: The bytes of a Sessions.plist.
+        session: The name of the session to compare.
+
+    Returns:
+        The drift lines, empty for a matching session whatever its devices and folders.
+
+    Raises:
+        ValueError: `data` is no Sessions.plist, or its session is no Audio Hijack 4 session.
+
+    """
+    try:
+        listed = _SessionList.model_validate(plistlib.loads(data))
+    # Not only ValueError: on bad bytes plistlib also raises ExpatError, IndexError,
+    # AttributeError and RecursionError, and documents no closed set.
+    except Exception as exc:
+        raise ValueError(f"not a Sessions.plist: {exc}") from exc
+    found = next((item for item in listed.items if item.get("sessionName") == session), None)
+    if found is None:
+        return [f"session {session!r}: no session of that name"]
+    live = session_shape(found)["blocks"]
+    shipped = _shipped_shape()
+    lines: list[str] = []
+    for uuid, want in shipped.items():
+        name = f"{want['kind']} {uuid[:8]}"
+        have = live.get(uuid)
+        if have is None:
+            lines.append(f"{name} is missing")
+            continue
+        if have["file_name"] != want["file_name"]:
+            lines.append(f"{name} has fileName {have['file_name']!r}, not {want['file_name']!r}")
+        if have["outputs"] != want["outputs"]:
+            lines.append(f"{name} feeds {have['outputs']!r}, not {want['outputs']!r}")
+    lines.extend(
+        f"{have['kind']} {uuid[:8]} is not in the shape"
+        for uuid, have in live.items()
+        if uuid not in shipped
+    )
+    if not _has_stop_automation(found):
+        lines.append("no enabled Stop automation")
+    return [f"session {session!r}: {line}" for line in lines]
+
+
 def require_macos(platform: str) -> None:
     """Refuse a platform with no Audio Hijack.
 
@@ -656,8 +784,11 @@ class _Edges:
     directory: Path
     session: str
     runner: Runner
+    sessions_plist: Path | None = None
     saved: Marker | None = None
     marker_failing: bool = False
+    plist_failing: bool = False
+    drift_seen: frozenset[str] = frozenset()
 
     @property
     def _marker_path(self) -> Path:
@@ -730,12 +861,34 @@ class _Edges:
                 log.warning(note.event)
             case "error":
                 log.error(note.event)
-        if note.notify is None:
-            return
+        if note.notify is not None:
+            self._notify(note.notify)
+
+    def _notify(self, text: str) -> None:
         try:
-            self.runner([*_NOTIFY_ARGV, note.notify], HOOK_TIMEOUT_SECONDS)
+            self.runner([*_NOTIFY_ARGV, text], HOOK_TIMEOUT_SECONDS)
         except Exception as exc:  # noqa: BLE001  # a failure to notify changes nothing else
             _logger().error("call_watch.notify_failed", session=self.session, error=str(exc))
+
+    def check_drift(self) -> None:
+        """Warn of each way the session drifts from the shipped shape; notify each once."""
+        if self.sessions_plist is None:
+            return
+        try:
+            lines = session_drift(self.sessions_plist.read_bytes(), self.session)
+        except (OSError, ValueError) as exc:
+            if not self.plist_failing:
+                _logger().warning(
+                    "call_watch.session_plist_unreadable", session=self.session, error=str(exc)
+                )
+            self.plist_failing = True
+            return
+        self.plist_failing = False
+        for line in lines:
+            _logger().warning("call_watch.session_drift", session=self.session, drift=line)
+            if line not in self.drift_seen:
+                self._notify(line)
+        self.drift_seen = frozenset(lines)
 
     def hijack_running(self) -> bool:
         try:
@@ -769,6 +922,13 @@ def _poll(
     for note in step.notes:
         edges.report(note, error)
     if step.action is not None:
+        match step.action:
+            case "start" | "resend-start":
+                edges.check_drift()
+            case "stop" | "resend-stop":
+                pass
+            case _:
+                assert_never(step.action)
         edges.send(step.action)
     return step.state
 
@@ -784,6 +944,7 @@ def watch(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     poll_seconds: float = POLL_SECONDS,
+    sessions_plist: Path | None = None,
 ) -> NoReturn:
     """Watch who holds input, and start and stop `session` to match, until killed.
 
@@ -797,13 +958,15 @@ def watch(
         clock: The monotonic time.
         sleep: Waits between polls.
         poll_seconds: The time between polls.
+        sessions_plist: Audio Hijack's Sessions.plist, read to warn of drift; None skips it.
 
     Raises:
         ExternalServiceError: the state directory cannot be used.
 
     """
-    edges = _Edges(directory, session, runner)
+    edges = _Edges(directory, session, runner, sessions_plist)
     edges.load_marker()
+    edges.check_drift()
     state = restored_state(edges.saved)
     while True:
         state = _poll(state, clock(), reader, edges, apps, timings)

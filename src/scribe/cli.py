@@ -2423,6 +2423,7 @@ def call_watch_command(
             session_terms.state_dir(os.environ, home=Path.home()) / "call-watch",
             session=session,
             apps=tuple(apps) if apps else call_watch.DEFAULT_APPS,
+            sessions_plist=call_watch.sessions_plist(Path.home()),
         )
     except AppError as exc:
         _fail(exc)

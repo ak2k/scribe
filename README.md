@@ -267,6 +267,14 @@ must record a microphone, which is how the watcher sees that it runs. While
 another Audio Hijack session holds the microphone, the watcher cannot see a
 start or stop take effect, so it may warn and resend.
 
+At start, and before each start it sends, the watcher also reads Audio Hijack's
+`Sessions.plist` (read-only) and compares the session with the shape
+`Call.ah4session` ships: the same blocks, recorder file names and connections,
+and an enabled Stop automation. Each difference is logged as a warning at every
+check and notified once. The devices and the recorder folder are not compared,
+since they differ per Mac. A plist it cannot read is one warning, and the
+watcher carries on.
+
 `contrib/audio-hijack/scribe-call.ahscript`, the session's Session Stop
 script, transcribes and merges the call's two files and writes its turns.
 Point the Recorders at a local folder and name the synced one (Google Drive,

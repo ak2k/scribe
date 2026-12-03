@@ -1276,7 +1276,7 @@ def test_session_drift_names_a_call_session_that_lost_its_shape() -> None:
     other = copy.deepcopy(pinned) | {"sessionName": "Podcast"}
 
     assert drift(_sessions_plist(other, pinned), "Call") == []
-    lost = "\n".join(drift(_sessions_plist(no_output), "Call"))
+    lost = cast("list[str]", drift(_sessions_plist(no_output), "Call"))
     assert "session 'Call': AudioDeviceOutputBlock 7B50BC44 is missing" in lost
     assert drift(_sessions_plist(other), "Call") == ["session 'Call': no session of that name"]
 
