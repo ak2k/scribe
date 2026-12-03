@@ -877,11 +877,13 @@ class _Edges:
         if note.notify is not None:
             self._notify(note.notify)
 
-    def _notify(self, text: str) -> None:
+    def _notify(self, text: str) -> bool:
         try:
             self.runner([*_NOTIFY_ARGV, text], HOOK_TIMEOUT_SECONDS)
-        except Exception as exc:  # noqa: BLE001  # a failure to notify changes nothing else
+        except Exception as exc:  # noqa: BLE001  # whatever a notifier raises, the loop outlives it
             _logger().error("call_watch.notify_failed", session=self.session, error=str(exc))
+            return False
+        return True
 
     def check_drift(self) -> None:
         """Warn of each way the session drifts from the shipped shape; notify each once."""
@@ -897,11 +899,13 @@ class _Edges:
             self.plist_failing = True
             return
         self.plist_failing = False
+        shown: set[str] = set()
         for line in lines:
             _logger().warning("call_watch.session_drift", session=self.session, drift=line)
-            if line not in self.drift_seen:
-                self._notify(line)
-        self.drift_seen = frozenset(lines)
+            # A line whose notification failed stays unshown, so the next check retries it.
+            if line in self.drift_seen or self._notify(line):
+                shown.add(line)
+        self.drift_seen = frozenset(shown)
 
     def hijack_running(self) -> bool:
         try:

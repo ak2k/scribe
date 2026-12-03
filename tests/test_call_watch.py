@@ -1490,3 +1490,23 @@ def test_session_drift_names_a_block_whose_kind_changed() -> None:
         "session 'Call': AudioDeviceInputBlock 788702FB is missing",
         "session 'Call': SystemAudioBlock 788702FB is not in the shape",
     ]
+
+
+def test_a_drift_whose_notification_failed_is_notified_at_the_next_check(tmp_path: Path) -> None:
+    mac = FakeMac(
+        tmp_path / "state",
+        call_between(0.0, 3600.0),
+        end=10.0,
+        notify_error=OSError("Notification Center is busy"),
+        plist=_drifted_plist(tmp_path),
+    )
+    call = mac.call
+
+    def recovered(elapsed: float) -> frozenset[str] | None:
+        mac.notify_error = None
+        return call(elapsed)
+
+    mac.call = recovered
+    logs = mac.run()
+    assert [log["event"] for log in logs].count("call_watch.notify_failed") == 1
+    assert len([text for text in mac.notifications if "Stop automation" in text]) == 1
