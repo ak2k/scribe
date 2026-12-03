@@ -1469,3 +1469,13 @@ def test_session_drift_compares_the_blocks_of_a_session_with_no_automation_secti
         "session 'Call': AudioRecorderBlock 5AF7673B is missing",
         "session 'Call': no enabled Stop automation",
     ]
+
+
+def test_session_drift_refuses_a_session_where_two_blocks_share_a_uuid() -> None:
+    session = _pinned_session()
+    blocks = session["sessionData"]["geBlocks"]
+    copied = copy.deepcopy(blocks[1])
+    copied["geNodeProperties"]["fileName"] = "Elsewhere"
+    blocks.insert(0, copied)
+    with pytest.raises(ValueError, match="geNodeUuid"):
+        call_watch.session_drift(_sessions_plist(session), "Call")

@@ -696,6 +696,9 @@ def session_shape(session: Mapping[str, object]) -> dict[str, dict[str, dict[str
 
     """
     blocks = _Session.model_validate(session).data.blocks
+    # Keyed by UUID below, a second block with one UUID would vanish from the comparison.
+    if len({block.uuid for block in blocks}) != len(blocks):
+        raise ValueError("two blocks share a geNodeUuid")
     return {
         "blocks": {
             block.uuid: {
