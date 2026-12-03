@@ -1391,10 +1391,15 @@ def test_the_loop_warns_at_start_and_before_each_start_and_notifies_once(tmp_pat
     assert len(shown) == 1
 
 
-def test_a_missing_plist_is_one_warning_and_the_loop_runs_on(tmp_path: Path) -> None:
-    absent = tmp_path / "absent.plist"
+@pytest.mark.parametrize("content", [None, b"not a plist"])
+def test_a_missing_plist_is_one_warning_and_the_loop_runs_on(
+    tmp_path: Path, content: bytes | None
+) -> None:
+    plist = tmp_path / "Sessions.plist"
+    if content is not None:
+        plist.write_bytes(content)
     mac = FakeMac(
-        tmp_path / "state", call_between(0.0, 3600.0), end=100.0, answers=False, plist=absent
+        tmp_path / "state", call_between(0.0, 3600.0), end=100.0, answers=False, plist=plist
     )
     logs = mac.run()
     unreadable = [log for log in logs if log["event"] == "call_watch.session_plist_unreadable"]
@@ -1402,7 +1407,7 @@ def test_a_missing_plist_is_one_warning_and_the_loop_runs_on(tmp_path: Path) -> 
     assert unreadable[0]["log_level"] == "warning"
     assert mac.opens[0][0] == 3.0
     assert "start" in mac.verbs()
-    assert not absent.exists()
+    assert plist.exists() == (content is not None)
 
 
 def test_the_loop_checks_the_session_at_start_before_any_call(tmp_path: Path) -> None:
