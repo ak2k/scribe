@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import subprocess
 import tempfile
 from importlib import resources
@@ -15,7 +17,18 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from scribe.diarizer import Tools
-from scribe.ear import DEFAULT_TIMEOUT_S, FAILED, RECOGNIZERS, Heard, LocalEars, parse_output
+from scribe.ear import (
+    DEFAULT_TIMEOUT_S,
+    EXCLUDE_NEWER,
+    FAILED,
+    PACKAGE,
+    RECOGNIZERS,
+    VERSION,
+    WITH,
+    Heard,
+    LocalEars,
+    parse_output,
+)
 from scribe.errors import EarError
 from tests.child_env_cases import ALL_BUT_THE_WORKER, TOKENS
 from tests.diarizer_fakes import FFMPEG, TOKEN, UVX, FakeWorker, found, full_disk
@@ -115,6 +128,87 @@ def test_each_recognizer_runs_in_turn_on_the_decoded_clips(
     )
 
 
+_UV_CACHE_MISS = (
+    "  \u00d7 No solution found when resolving `--with` dependencies:\n"
+    "  ╰─▶ Because transformers was not found in the cache and you require "
+    "transformers==5.18.0, we can conclude that your requirements are unsatisfiable.\n"
+    "      hint: Packages were unavailable because the network was disabled. When the "
+    "network is disabled, registry packages may only be read from the cache.\n"
+)
+
+
+def test_an_offline_cache_miss_names_the_command_that_fills_uvs_cache(tmp_path: Path) -> None:
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+    with pytest.raises(EarError) as caught:
+        _ears(fake).hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,))
+
+    message = str(caught.value)
+    # Offline still downloads nothing: one decode, one offline uvx run, no online retry.
+    assert len(fake.calls) == 2
+    assert fake.envs[1]["UV_OFFLINE"] == "1"
+    assert "\n" not in message
+    assert f"--exclude-newer {EXCLUDE_NEWER}" in message
+    assert f"--from {PACKAGE}=={VERSION}" in message
+    assert all(f"--with {pin}" in message for pin in WITH)
+
+
+def test_an_offline_cache_miss_ends_with_the_whole_fill_command_quoted_for_a_shell(
+    tmp_path: Path,
+) -> None:
+    # A space in uvx's path is what a shell needs quoted.
+    uvx = "/opt/no where/bin/uvx"
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+    ears = _ears(fake, which={"uvx": uvx, "ffmpeg": FFMPEG}.get)
+    with pytest.raises(EarError) as caught:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,))
+
+    # The worker's own pins resolve its environment; `python -c pass` runs nothing in it.
+    worker = fake.calls[1]
+    assert worker[0] == uvx
+    fill = [*worker[: worker.index("python")], "python", "-c", "pass"]
+    assert str(caught.value).endswith(f": {shlex.join(fill)}")
+
+
+def test_an_offline_cache_miss_with_uvs_cache_disabled_says_to_unset_uv_no_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # uv then uses a temporary cache for each run, so a fill would not outlast it.
+    monkeypatch.setenv("UV_NO_CACHE", "1")
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+    with pytest.raises(EarError) as caught:
+        _ears(fake).hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,))
+
+    assert fake.envs[1]["UV_NO_CACHE"] == "1"
+    advice = "(UV_OFFLINE unset; UV_NO_CACHE unset for this and every later run): "
+    assert advice in str(caught.value)
+
+
+def _as_bash_reads(line: str) -> list[str]:
+    # bash and zsh read $'\xHH...' as the bytes it names.
+    def quoted(escaped: re.Match[str]) -> str:
+        return shlex.quote(bytes.fromhex(escaped.group(1).replace("\\x", "")).decode())
+
+    return shlex.split(re.sub(r"\$'((?:\\x[0-9a-f]{2})+)'", quoted, line))
+
+
+# Each is a gap EarError would join into one space.
+@pytest.mark.parametrize("gap", ["  ", "\t", "\n", " \u2028 "], ids=["spaces", "tab", "lf", "ls"])
+def test_an_offline_cache_miss_fill_command_keeps_each_whitespace_of_uvxs_path(
+    tmp_path: Path, gap: str
+) -> None:
+    uvx = f"/opt/no{gap}where/bin/uvx"
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+    ears = _ears(fake, which={"uvx": uvx, "ffmpeg": FFMPEG}.get)
+    with pytest.raises(EarError) as caught:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,))
+
+    worker = fake.calls[1]
+    assert worker[0] == uvx
+    fill = [*worker[: worker.index("python")], "python", "-c", "pass"]
+    # The command is all that follows the advice's second colon.
+    assert _as_bash_reads(str(caught.value).split(": ", 2)[2]) == fill
+
+
 # Given to the decode, Cohere's worker, Qwen's worker: the token only where the gated model is
 # loaded, and the opt-out of sending one everywhere else.
 @pytest.mark.parametrize(
@@ -156,6 +250,8 @@ def test_the_worker_marks_its_failures_as_this_module_reads_them() -> None:
 
 
 _NOISE = "UserWarning: something is deprecated\n" * 20
+# uv's phrase, in a failure the worker reports after uv has resolved and started it.
+_MODEL_FILE_MISS = "processor_config.json was not found in the cache"
 
 
 @pytest.mark.parametrize(
@@ -164,6 +260,15 @@ _NOISE = "UserWarning: something is deprecated\n" * 20
         (
             FakeWorker(answer, returncode=1, stderr=f"{_NOISE}{FAILED}OSError: not cached\n"),
             "cohere-transcribe exited 1: OSError: not cached",
+        ),
+        (
+            FakeWorker(answer, returncode=1, stderr=f"{FAILED}OSError: {_MODEL_FILE_MISS}\n"),
+            f"cohere-transcribe exited 1: OSError: {_MODEL_FILE_MISS}",
+        ),
+        (
+            # Stopped after its traceback and before its own line.
+            FakeWorker(answer, returncode=-15, stderr=f"Traceback:\nOSError: {_MODEL_FILE_MISS}\n"),
+            f"cohere-transcribe exited -15: Traceback: OSError: {_MODEL_FILE_MISS}",
         ),
         (
             FakeWorker(answer, returncode=2, stderr="error: Network connectivity is disabled"),
@@ -188,6 +293,8 @@ _NOISE = "UserWarning: something is deprecated\n" * 20
     ],
     ids=[
         "worker-line",
+        "worker-line-naming-the-cache",
+        "traceback-naming-the-cache",
         "uvx",
         "stdout",
         "no-answer",

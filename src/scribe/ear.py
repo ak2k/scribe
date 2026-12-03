@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -46,6 +48,14 @@ FAILED = "scribe-ear: "
 # What `resolve` finds in each pinned snapshot before anything is spawned.
 _WEIGHTS = ("config.json", "model.safetensors")
 _OFFLINE = {"UV_OFFLINE": "1", "HF_HUB_OFFLINE": "1"}
+# uv's text when an offline resolution needs a package its cache lacks, as after a uv
+# upgrade that starts a new index cache bucket.
+_CACHE_MISS = "was not found in the cache"
+# Heads uv's report of a failed resolution, which comes before any worker starts.
+_UNSOLVED = "No solution found when resolving"
+# EarError joins each whitespace run into one space; in the fill command, a run that is not
+# a single space is written as $'\xHH' bytes, which bash and zsh read back unchanged.
+_ALTERED = re.compile(r"\s{2,}|[^\S ]")
 _RATE = "16000"
 # Kept from each end of a long report: uvx names the package first and ends with the cause.
 _EXCERPT_CHARS = 150
@@ -161,6 +171,11 @@ def _excerpt(completed: subprocess.CompletedProcess[str]) -> str:
     return f": {excerpt}" if excerpt else ""
 
 
+def _escaped(run: re.Match[str]) -> str:
+    # shlex quotes every word holding whitespace, so the run is closed out of those quotes.
+    return "'$'" + "".join(f"\\x{byte:02x}" for byte in run.group().encode()) + "''"
+
+
 class LocalEars:
     """Readings by each of RECOGNIZERS on this machine, nothing uploaded."""
 
@@ -231,7 +246,7 @@ class LocalEars:
         return Tools(uvx, ffmpeg)
 
     def _spawn(
-        self, argv: list[str], what: str, env: dict[str, str]
+        self, argv: list[str], what: str, env: dict[str, str], fill: list[str] | None = None
     ) -> subprocess.CompletedProcess[str]:
         try:
             completed = self._run(argv, env=env, timeout=self.timeout_s)
@@ -240,6 +255,18 @@ class LocalEars:
         except OSError as exc:
             raise EarError(f"cannot run {argv[0]}: {exc}") from exc
         if completed.returncode != 0:
+            # A worker's report can hold the phrase too; only uv's report has it after the heading.
+            if fill and _CACHE_MISS in completed.stderr.partition(_UNSOLVED)[2]:
+                # Nothing is fetched here: the operator fills the cache once, then reruns.
+                unset = "UV_OFFLINE unset"
+                # UV_NO_CACHE gives each run a temporary cache, which no fill outlasts.
+                if "UV_NO_CACHE" in env:
+                    unset += "; UV_NO_CACHE unset for this and every later run"
+                raise EarError(
+                    f"{what} exited {completed.returncode}: uv's cache lacks a package this "
+                    f"offline run needs; fill it once with downloads allowed ({unset}): "
+                    f"{_ALTERED.sub(_escaped, shlex.join(fill))}"
+                )
             raise EarError(f"{what} exited {completed.returncode}{_excerpt(completed)}")
         return completed
 
@@ -318,7 +345,8 @@ class LocalEars:
         with resources.as_file(resources.files("scribe") / "ear_worker.py") as worker:
             # -P keeps the worker's own directory, which holds scribe's modules, off its path.
             argv = [*pins, "python", "-P", str(worker), str(path), str(out)]
-            completed = self._spawn(argv, spec.name, env)
+            fill = [*pins, "python", "-c", "pass"]
+            completed = self._spawn(argv, spec.name, env, fill)
         try:
             raw = out.read_bytes()
         except OSError:
