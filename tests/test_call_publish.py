@@ -1121,6 +1121,33 @@ def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
     assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
 
 
+def test_call_finish_after_a_move_skips_on_the_published_mic_stems_merged_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert len(calls) == 4
+
+    # After the move only the published stem has a merged file beside it.
+    merged = (out / MIC).with_suffix(".merged.json")
+    merged.write_text("{}")
+    os.utime(merged, ns=(MIC_MTIME_NS + 10**9, MIC_MTIME_NS + 10**9))
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert f"scribe: skip: {out / MIC} is already merged" in result.output
+    assert len(calls) == 4
+
+
 def test_call_finish_stops_the_chain_and_exits_with_the_failing_steps_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
