@@ -15,7 +15,18 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from scribe.diarizer import Tools
-from scribe.ear import DEFAULT_TIMEOUT_S, FAILED, RECOGNIZERS, Heard, LocalEars, parse_output
+from scribe.ear import (
+    DEFAULT_TIMEOUT_S,
+    EXCLUDE_NEWER,
+    FAILED,
+    PACKAGE,
+    RECOGNIZERS,
+    VERSION,
+    WITH,
+    Heard,
+    LocalEars,
+    parse_output,
+)
 from scribe.errors import EarError
 from tests.child_env_cases import ALL_BUT_THE_WORKER, TOKENS
 from tests.diarizer_fakes import FFMPEG, TOKEN, UVX, FakeWorker, found, full_disk
@@ -113,6 +124,30 @@ def test_each_recognizer_runs_in_turn_on_the_decoded_clips(
         Heard(spec, versions, "mps", "bfloat16", 2.5, ("heard 1", "heard 2.5"))
         for spec in RECOGNIZERS
     )
+
+
+_UV_CACHE_MISS = (
+    "  \u00d7 No solution found when resolving `--with` dependencies:\n"
+    "  ╰─▶ Because transformers was not found in the cache and you require "
+    "transformers==5.18.0, we can conclude that your requirements are unsatisfiable.\n"
+    "      hint: Packages were unavailable because the network was disabled. When the "
+    "network is disabled, registry packages may only be read from the cache.\n"
+)
+
+
+def test_an_offline_cache_miss_names_the_command_that_fills_uvs_cache(tmp_path: Path) -> None:
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+    with pytest.raises(EarError) as caught:
+        _ears(fake).hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,))
+
+    message = str(caught.value)
+    # Offline still downloads nothing: one decode, one offline uvx run, no online retry.
+    assert len(fake.calls) == 2
+    assert fake.envs[1]["UV_OFFLINE"] == "1"
+    assert "\n" not in message
+    assert f"--exclude-newer {EXCLUDE_NEWER}" in message
+    assert f"--from {PACKAGE}=={VERSION}" in message
+    assert all(f"--with {pin}" in message for pin in WITH)
 
 
 # Given to the decode, Cohere's worker, Qwen's worker: the token only where the gated model is
