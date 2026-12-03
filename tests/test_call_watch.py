@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
+import plistlib
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast, override
 
@@ -16,6 +20,7 @@ from hypothesis import strategies as st
 from structlog.testing import capture_logs
 from typer.testing import CliRunner
 
+from scribe import call_watch
 from scribe.call_watch import (
     CONFIRM_SECONDS,
     DEFAULT_APPS,
@@ -619,6 +624,7 @@ class FakeMac:
     open_error_until: float = float("inf")
     check_error: Exception | None = None
     notify_error: Exception | None = None
+    plist: Path | None = None
     marker_seen_at_open: list[str | None] = field(default_factory=list[str | None])
     opens: list[tuple[float, str, str]] = field(default_factory=list[tuple[float, str, str]])
     notifications: list[str] = field(default_factory=list[str])
@@ -691,6 +697,7 @@ class FakeMac:
                 sleep=self.sleep,
                 poll_seconds=1.0,
                 timings=TIMINGS,
+                sessions_plist=self.plist,
             )
         return cast("list[dict[str, Any]]", logs)
 
@@ -1183,7 +1190,16 @@ def test_the_command_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     result = cli.invoke(app, ["call-watch"])
     assert result.exit_code == 0, result.output
     assert calls == [
-        {"directory": tmp_path / "scribe" / "call-watch", "session": "Call", "apps": DEFAULT_APPS}
+        {
+            "directory": tmp_path / "scribe" / "call-watch",
+            "session": "Call",
+            "apps": DEFAULT_APPS,
+            "sessions_plist": Path.home()
+            / "Library"
+            / "Application Support"
+            / "Audio Hijack 4"
+            / "Sessions.plist",
+        }
     ]
 
 
@@ -1219,3 +1235,185 @@ def test_the_help_lists_only_the_two_options() -> None:
     assert "--session" in result.output
     assert "--app" in result.output
     assert "--help" in result.output
+
+
+SHIPPED_SESSION = Path(__file__).parent.parent / "contrib" / "audio-hijack" / "Call.ah4session"
+
+
+def _sessions_plist(*sessions: dict[str, Any]) -> bytes:
+    return plistlib.dumps(
+        {"listMinimumSupportedVersion": 100, "listVersion": 100, "modelItems": list(sessions)}
+    )
+
+
+def _pinned_session() -> dict[str, Any]:
+    pinned = cast("dict[str, Any]", plistlib.loads(SHIPPED_SESSION.read_bytes()))
+    # As installed: a fixed device, another folder, moved blocks and the Stop script attached.
+    for block in pinned["sessionData"]["geBlocks"]:
+        block["geBlockPositionX"] = 1.0
+        if block["geObjectInfo"] in {"AudioDeviceInputBlock", "AudioDeviceOutputBlock"}:
+            block["geNodeProperties"]["deviceArchive"] = {"deviceName": "Poly BT700"}
+        if block["geObjectInfo"] == "AudioRecorderBlock":
+            block["geNodeProperties"]["folderPathWithTilde"] = "~/Calls"
+    pinned["automations"] = {
+        "modelItems": [{"enabled": True, "eventType": "sessionDidStop", "scriptUUID": "S"}]
+    }
+    return pinned
+
+
+def test_session_drift_names_a_call_session_that_lost_its_shape() -> None:
+    drift = getattr(call_watch, "session_drift", None)
+    assert callable(drift), "call_watch.session_drift(data, session) is missing"
+    pinned = _pinned_session()
+    no_output = copy.deepcopy(pinned)
+    blocks = no_output["sessionData"]["geBlocks"]
+    dropped = next(b for b in blocks if b["geObjectInfo"] == "AudioDeviceOutputBlock")
+    blocks.remove(dropped)
+    for block in blocks:
+        block["geBlockOutputUUIDs"] = [
+            uuid for uuid in block["geBlockOutputUUIDs"] if uuid != dropped["geNodeUuid"]
+        ]
+    other = copy.deepcopy(pinned) | {"sessionName": "Podcast"}
+
+    assert drift(_sessions_plist(other, pinned), "Call") == []
+    lost = "\n".join(drift(_sessions_plist(no_output), "Call"))
+    assert "session 'Call': AudioDeviceOutputBlock 7B50BC44 is missing" in lost
+    assert drift(_sessions_plist(other), "Call") == ["session 'Call': no session of that name"]
+
+
+def test_session_drift_reports_each_kind_of_change() -> None:
+    session = _pinned_session()
+    blocks = session["sessionData"]["geBlocks"]
+    recorder = next(b for b in blocks if b["geObjectInfo"] == "AudioRecorderBlock")
+    recorder["geNodeProperties"]["fileName"] = "Renamed"
+    system = next(b for b in blocks if b["geObjectInfo"] == "SystemAudioBlock")
+    system["geBlockOutputUUIDs"] = []
+    blocks.append({**recorder, "geNodeUuid": "ADDED-0000"})
+    session["automations"]["modelItems"][0]["enabled"] = False
+    lines = call_watch.session_drift(_sessions_plist(session), "Call")
+    text = "\n".join(lines)
+    assert "AudioRecorderBlock 0DB89735 has fileName 'Renamed', not 'Call %date %time app'" in text
+    assert "SystemAudioBlock 74C17565 feeds [], not ['0DB89735-" in text
+    assert "AudioRecorderBlock ADDED-00 is not in the shape" in text
+    assert "no enabled Stop automation" in text
+    assert len(lines) == 4
+    assert all(line.startswith("session 'Call': ") for line in lines)
+
+
+def test_the_packaged_shape_is_the_shipped_session_with_a_stop_automation() -> None:
+    shipped = cast("dict[str, Any]", plistlib.loads(SHIPPED_SESSION.read_bytes()))
+    packaged = resources.files("scribe").joinpath("data/call_shape.json").read_text()
+    assert call_watch.session_shape(shipped) == json.loads(packaged)
+    # A session of exactly the shipped shape drifts in nothing but the Stop automation.
+    assert call_watch.session_drift(_sessions_plist(shipped), "Call") == [
+        "session 'Call': no enabled Stop automation"
+    ]
+
+
+def test_session_drift_refuses_bytes_that_are_no_sessions_plist() -> None:
+    with pytest.raises(ValueError, match=r"Sessions\.plist"):
+        call_watch.session_drift(b"not a plist", "Call")
+    truncated = b"<?xml version='1.0'?><plist version='1.0'><dict><key>modelItems</key>"
+    stray_key = b"<?xml version='1.0'?><plist version='1.0'><key>a</key></plist>"
+    numbered = _pinned_session()
+    numbered["sessionData"]["geBlocks"][0]["geNodeUuid"] = 7
+    for data in (
+        truncated,
+        stray_key,
+        plistlib.dumps({"listVersion": 100}),
+        _sessions_plist(_pinned_session() | {"automations": []}),
+        _sessions_plist(_pinned_session() | {"sessionData": {}}),
+        _sessions_plist(numbered),
+    ):
+        with pytest.raises(ValueError):
+            call_watch.session_drift(data, "Call")
+
+
+_PLIST_VALUES = st.recursive(
+    st.booleans() | st.integers(-9, 9) | st.text("ab", max_size=2) | st.binary(max_size=2),
+    lambda inner: st.lists(inner, max_size=2) | st.dictionaries(st.text("ab"), inner, max_size=2),
+    max_leaves=4,
+)
+_SESSION_KEYS: tuple[tuple[str | int, ...], ...] = (
+    ("automations",),
+    ("automations", "modelItems", 0),
+    ("sessionData", "geBlocks"),
+    ("sessionData", "geBlocks", 0),
+    ("sessionData", "geBlocks", 0, "geNodeUuid"),
+    ("sessionData", "geBlocks", 0, "geNodeProperties"),
+    ("sessionData", "geBlocks", 0, "geBlockOutputUUIDs"),
+)
+
+
+@given(st.sampled_from(_SESSION_KEYS), _PLIST_VALUES, st.floats(0.0, 1.0))
+def test_session_drift_raises_nothing_but_value_error(
+    path: tuple[str | int, ...], value: object, kept: float
+) -> None:
+    session = _pinned_session()
+    parent: Any = session
+    for key in path[:-1]:
+        parent = parent[key]
+    parent[path[-1]] = value
+    data = _sessions_plist(session)
+    for prefix in (data, data[: int(len(data) * kept)]):
+        with contextlib.suppress(ValueError):
+            call_watch.session_drift(prefix, "Call")
+
+
+def _drifted_plist(tmp_path: Path) -> Path:
+    session = _pinned_session()
+    session["automations"] = {"modelItems": []}
+    path = tmp_path / "Sessions.plist"
+    path.write_bytes(_sessions_plist(session))
+    return path
+
+
+def test_the_loop_warns_at_start_and_before_each_start_and_notifies_once(tmp_path: Path) -> None:
+    mac = FakeMac(
+        tmp_path / "state",
+        call_between(0.0, 3600.0),
+        end=100.0,
+        answers=False,
+        plist=_drifted_plist(tmp_path),
+    )
+    logs = mac.run()
+    drifts = [log for log in logs if log["event"] == "call_watch.session_drift"]
+    assert {log["log_level"] for log in drifts} == {"warning"}
+    starts = [
+        at
+        for at, log in enumerate(logs)
+        if log["event"] == "call_watch.sent" and log["action"] in {"start", "resend-start"}
+    ]
+    assert len(starts) >= 2
+    assert all(logs[at - 1]["event"] == "call_watch.session_drift" for at in starts)
+    assert len(drifts) == 1 + len(starts)
+    shown = [text for text in mac.notifications if "no enabled Stop automation" in text]
+    assert len(shown) == 1
+
+
+def test_a_missing_plist_is_one_warning_and_the_loop_runs_on(tmp_path: Path) -> None:
+    absent = tmp_path / "absent.plist"
+    mac = FakeMac(
+        tmp_path / "state", call_between(0.0, 3600.0), end=100.0, answers=False, plist=absent
+    )
+    logs = mac.run()
+    unreadable = [log for log in logs if log["event"] == "call_watch.session_plist_unreadable"]
+    assert len(unreadable) == 1
+    assert unreadable[0]["log_level"] == "warning"
+    assert mac.opens[0][0] == 3.0
+    assert "start" in mac.verbs()
+    assert not absent.exists()
+
+
+def test_the_loop_checks_the_session_at_start_before_any_call(tmp_path: Path) -> None:
+    mac = FakeMac(
+        tmp_path / "state",
+        lambda _elapsed: QUIET,
+        end=10.0,
+        plist=_drifted_plist(tmp_path),
+    )
+    logs = mac.run()
+    assert mac.opens == []
+    drifts = [log for log in logs if log["event"] == "call_watch.session_drift"]
+    assert len(drifts) == 1
+    assert len([text for text in mac.notifications if "Stop automation" in text]) == 1
