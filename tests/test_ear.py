@@ -209,6 +209,8 @@ def test_the_worker_marks_its_failures_as_this_module_reads_them() -> None:
 
 
 _NOISE = "UserWarning: something is deprecated\n" * 20
+# uv's phrase, in a failure the worker reports after uv has resolved and started it.
+_MODEL_FILE_MISS = "processor_config.json was not found in the cache"
 
 
 @pytest.mark.parametrize(
@@ -217,6 +219,10 @@ _NOISE = "UserWarning: something is deprecated\n" * 20
         (
             FakeWorker(answer, returncode=1, stderr=f"{_NOISE}{FAILED}OSError: not cached\n"),
             "cohere-transcribe exited 1: OSError: not cached",
+        ),
+        (
+            FakeWorker(answer, returncode=1, stderr=f"{FAILED}OSError: {_MODEL_FILE_MISS}\n"),
+            f"cohere-transcribe exited 1: OSError: {_MODEL_FILE_MISS}",
         ),
         (
             FakeWorker(answer, returncode=2, stderr="error: Network connectivity is disabled"),
@@ -241,6 +247,7 @@ _NOISE = "UserWarning: something is deprecated\n" * 20
     ],
     ids=[
         "worker-line",
+        "worker-line-naming-the-cache",
         "uvx",
         "stdout",
         "no-answer",

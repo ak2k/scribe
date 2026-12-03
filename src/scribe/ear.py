@@ -244,7 +244,9 @@ class LocalEars:
         except OSError as exc:
             raise EarError(f"cannot run {argv[0]}: {exc}") from exc
         if completed.returncode != 0:
-            if fill and _CACHE_MISS in completed.stderr:
+            # The worker's own line means uv had already resolved and started it.
+            own = any(line.startswith(FAILED) for line in completed.stderr.splitlines())
+            if fill and not own and _CACHE_MISS in completed.stderr:
                 # Nothing is fetched here: the operator fills the cache once, then reruns.
                 raise EarError(
                     f"{what} exited {completed.returncode}: uv's cache lacks a package this "
