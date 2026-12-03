@@ -676,7 +676,8 @@ class _Session(BaseModel):
     model_config = _PLIST_MODEL
 
     data: _SessionData = Field(alias="sessionData")
-    automations: _Automations
+    # A session with no automation section has no Stop automation; its blocks still compare.
+    automations: _Automations | None = None
 
 
 class _SessionList(BaseModel):
@@ -714,7 +715,8 @@ def _shipped_shape() -> dict[str, dict[str, object]]:
 
 
 def _has_stop_automation(session: Mapping[str, object]) -> bool:
-    items = _Session.model_validate(session).automations.items
+    automations = _Session.model_validate(session).automations
+    items = [] if automations is None else automations.items
     return any(
         item.get("eventType") == "sessionDidStop" and item.get("enabled") is True for item in items
     )

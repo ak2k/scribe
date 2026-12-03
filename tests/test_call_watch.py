@@ -1458,3 +1458,14 @@ def test_the_loop_checks_the_session_at_start_before_any_call(tmp_path: Path) ->
     drifts = [log for log in logs if log["event"] == "call_watch.session_drift"]
     assert len(drifts) == 1
     assert len([text for text in mac.notifications if "Stop automation" in text]) == 1
+
+
+def test_session_drift_compares_the_blocks_of_a_session_with_no_automation_section() -> None:
+    session = _pinned_session()
+    del session["automations"]
+    blocks = session["sessionData"]["geBlocks"]
+    blocks.remove(next(b for b in blocks if b["geNodeUuid"].startswith("5AF7673B")))
+    assert call_watch.session_drift(_sessions_plist(session), "Call") == [
+        "session 'Call': AudioRecorderBlock 5AF7673B is missing",
+        "session 'Call': no enabled Stop automation",
+    ]
