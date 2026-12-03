@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 from importlib import resources
@@ -148,6 +149,23 @@ def test_an_offline_cache_miss_names_the_command_that_fills_uvs_cache(tmp_path: 
     assert f"--exclude-newer {EXCLUDE_NEWER}" in message
     assert f"--from {PACKAGE}=={VERSION}" in message
     assert all(f"--with {pin}" in message for pin in WITH)
+
+
+def test_an_offline_cache_miss_ends_with_the_whole_fill_command_quoted_for_a_shell(
+    tmp_path: Path,
+) -> None:
+    # A space in uvx's path is what a shell needs quoted.
+    uvx = "/opt/no where/bin/uvx"
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+    ears = _ears(fake, which={"uvx": uvx, "ffmpeg": FFMPEG}.get)
+    with pytest.raises(EarError) as caught:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,))
+
+    # The worker's own pins resolve its environment; `python -c pass` runs nothing in it.
+    worker = fake.calls[1]
+    assert worker[0] == uvx
+    fill = [*worker[: worker.index("python")], "python", "-c", "pass"]
+    assert str(caught.value).endswith(f": {shlex.join(fill)}")
 
 
 # Given to the decode, Cohere's worker, Qwen's worker: the token only where the gated model is
