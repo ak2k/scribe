@@ -252,6 +252,37 @@ def test_the_voted_words_are_filled_from_parakeet_unless_the_cross_check_is_off(
         assert line == "vote: 2 words inserted (0 with no speaker), 1 substituted"
 
 
+def test_parakeet_words_in_an_xai_hole_the_vote_cut_short_are_still_filled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # xAI is silent from 1.4 s on. The vote inserts "on" and "mats." (Parakeet and
+    # Gemini agree), which cuts that hole into pauses under 2 s; the words only
+    # Parakeet hears around them must still be filled.
+    only_parakeet = ["we", "lost", "it", "here", "too", "now"]
+    heard = [
+        *HEARD[:3],
+        (" we", 1.8, 2.0),
+        (" lost", 2.2, 2.4),
+        (" it", 2.6, 2.8),
+        (" on", 3.0, 3.3),
+        (" here", 3.6, 3.8),
+        (" too", 4.0, 4.2),
+        (" now", 4.4, 4.6),
+        (" mats.", 5.0, 5.3),
+    ]
+    _engines(monkeypatch, heard=heard)
+
+    result = _vote(_clip(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    voted = Transcript.load(tmp_path / "clip.transcript.json")
+    texts = [word.text for word in voted.words]
+    assert [text for text in texts if text in only_parakeet] == only_parakeet
+    assert texts.count("on") == 1
+    starts = [word.start for word in voted.words]
+    assert starts == sorted(starts), texts
+
+
 def test_vote_reports_each_run_the_fill_moved_after_its_progress_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
