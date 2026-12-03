@@ -1076,11 +1076,21 @@ def test_call_finish_exits_3_on_a_busy_publish_and_runs_no_step(
     assert listing(tmp_path / "rec") == sorted([MIC, APP])
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        InputValidationError("no such pair"),
+        PermissionError(13, "Permission denied", "/Volumes/Calls"),
+        # What `--to ~name/...` raises for a user the system does not know.
+        RuntimeError("Could not determine home directory."),
+    ],
+    ids=["app-error", "os-error", "runtime-error"],
+)
 def test_call_finish_goes_on_with_the_stems_in_place_after_another_publish_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
     def refuse(*_args: object, **_kwargs: object) -> tuple[Path, Path]:
-        raise InputValidationError("no such pair")
+        raise failure
 
     monkeypatch.setattr(call_publish, "publish", refuse)
     mic, far = recorded(tmp_path / "rec")
@@ -1089,7 +1099,7 @@ def test_call_finish_goes_on_with_the_stems_in_place_after_another_publish_failu
     result = cli.invoke(app, ["call-finish", str(mic), str(far)])
 
     assert result.exit_code == 0, result.output
-    assert "publish failed: no such pair" in result.output
+    assert f"scribe: publish failed: {failure}" in result.output
     assert [(name, args.get("audio_path")) for name, args in calls[:2]] == [
         ("transcribe", mic),
         ("transcribe", far),

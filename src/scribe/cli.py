@@ -2514,7 +2514,9 @@ def call_finish_command(
     except PublishBusyError as exc:
         typer.echo(f"scribe: {' '.join(str(exc).split())}", err=True)
         raise typer.Exit(_EXIT_BUSY) from exc
-    except AppError as exc:
+    # Any other failure, an unreadable folder or an unknown ~user included,
+    # leaves the stems where they were, so the steps go on with them.
+    except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {' '.join(str(exc).split())}", err=True)
     try:
         merged = mic_path.with_suffix(".merged.json")
