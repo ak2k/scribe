@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 import socket
@@ -13,9 +14,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import pytest
+import typer
+from typer.models import ParameterInfo
 from typer.testing import CliRunner
 
 from scribe import call_publish
+from scribe import cli as scribe_cli
 from scribe.call_publish import pair_name, publish
 from scribe.cli import app
 from scribe.errors import (
@@ -996,3 +1000,134 @@ def test_a_final_swapped_for_same_size_bytes_before_the_delete_keeps_both_source
         publish(mic, far, out, run=ffprobe())
 
     assert listing(tmp_path / "rec") == sorted([MIC, APP])
+
+
+_STEP_KEYS = ("audio_path", "diarize", "mic_path", "app_path", "input_path")
+
+
+def _steps(monkeypatch: pytest.MonkeyPatch, *names: str) -> list[tuple[str, dict[str, object]]]:
+    """Stand in for the named scribe.cli commands; return each call's arguments, bound."""
+    calls: list[tuple[str, dict[str, object]]] = []
+    for name in names:
+        signature = inspect.signature(getattr(scribe_cli, name))
+
+        def step(
+            *args: object, _name: str = name, _sig: inspect.Signature = signature, **kwargs: object
+        ) -> None:
+            bound = _sig.bind(*args, **kwargs)
+            bound.apply_defaults()
+            # A typer placeholder here would reach the real command as a value.
+            unset = [k for k, v in bound.arguments.items() if isinstance(v, ParameterInfo)]
+            assert unset == [], f"{_name} called with {unset} unset"
+            calls.append((_name, dict(bound.arguments)))
+
+        # Seen as the real command, so a caller that reads its parameters still can.
+        setattr(step, "__signature__", signature)  # noqa: B010  # see above
+        monkeypatch.setattr(scribe_cli, name, step)
+    return calls
+
+
+def test_call_finish_publishes_then_transcribes_merges_and_renders_the_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    base = MIC.removesuffix(" mic.mp4")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert [(name, {k: args[k] for k in _STEP_KEYS if k in args}) for name, args in calls] == [
+        ("transcribe", {"audio_path": out / MIC, "diarize": False}),
+        ("transcribe", {"audio_path": out / APP, "diarize": True}),
+        (
+            "merge",
+            {
+                "mic_path": out / f"{base} mic.transcript.json",
+                "app_path": out / f"{base} app.transcript.json",
+            },
+        ),
+        ("turns", {"input_path": out / f"{base} mic.merged.json"}),
+    ]
+
+
+def test_call_finish_exits_3_on_a_busy_publish_and_runs_no_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    monkeypatch.setattr("scribe.call_publish.LOCK_SECONDS", 0.2)
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "out"
+    out.mkdir()
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    held = _hold_lock(tmp_path)
+    try:
+        result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    finally:
+        os.close(held)
+
+    assert result.exit_code == 3
+    assert calls == []
+    assert listing(tmp_path / "rec") == sorted([MIC, APP])
+
+
+def test_call_finish_goes_on_with_the_stems_in_place_after_another_publish_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> tuple[Path, Path]:
+        raise InputValidationError("no such pair")
+
+    monkeypatch.setattr(call_publish, "publish", refuse)
+    mic, far = recorded(tmp_path / "rec")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert "publish failed: no such pair" in result.output
+    assert [(name, args.get("audio_path")) for name, args in calls[:2]] == [
+        ("transcribe", mic),
+        ("transcribe", far),
+    ]
+    assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
+def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    os.utime(merged, ns=(MIC_MTIME_NS + 10**9, MIC_MTIME_NS + 10**9))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+
+
+def test_call_finish_stops_the_chain_and_exits_with_the_failing_steps_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    calls = _steps(monkeypatch, "merge", "turns")
+    seen: list[Path] = []
+
+    def transcribe_fails(audio_path: Path) -> None:
+        seen.append(audio_path)
+        raise typer.Exit(4)
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe_fails)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 4
+    assert seen == [mic]
+    assert calls == []
