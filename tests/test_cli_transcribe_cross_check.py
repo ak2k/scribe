@@ -514,3 +514,27 @@ def test_an_out_that_is_not_a_regular_file_is_not_cross_checked(
     skipped = f"scribe: not cross-checking: {os.devnull} is not a regular file"
     assert skipped in result.stderr.splitlines(), result.stderr
     assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.wav"]
+
+
+def test_a_fifo_out_gets_the_transcript_and_stays_a_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _setup(monkeypatch)
+    fifo = tmp_path / "out.json"
+    os.mkfifo(fifo)
+    # Without an open reader, the command's open of the FIFO for writing blocks.
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        result = _transcribe(tmp_path, "--out", str(fifo))
+        sent = b"".join(iter(partial(os.read, reader, 65536), b""))
+    finally:
+        os.close(reader)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{fifo}\n"
+    assert calls == Calls()
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+    assert Transcript.model_validate_json(sent).text == "Hello there. Bye."
+    skipped = f"scribe: not cross-checking: {fifo} is not a regular file"
+    assert skipped in result.stderr.splitlines(), result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.wav", "out.json"]
