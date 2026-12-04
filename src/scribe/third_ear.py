@@ -38,6 +38,8 @@ _EARS = 2
 # Flipping these would undo what the guard or the restore kept.
 _UNHEARD = frozenset({"guarded", "restored"})
 _EDGES = re.compile(r"^[\W_]+|[\W_]+$")
+# A possessive names what its stem names: "Keigo's" is the name "Keigo".
+_POSSESSIVE = re.compile(r"(?<=\w)'s$", re.IGNORECASE)
 # Capitalized only as "I", opening a sentence or in a title, these name nothing.
 # Where one could be a name or term instead, the guard stays: a word whose stem
 # is two or more capitals (US, IT's) is never one of them, and a word that is
@@ -317,8 +319,9 @@ def _function(word: str) -> bool:
 def _written(text: str) -> set[str]:
     """Return the words of `text` as written, punctuation at their edges aside.
 
-    A curly apostrophe is taken for the straight one.
+    A curly apostrophe is taken for the straight one, and a possessive "'s" is
+    dropped from a word.
     """
     # A pasted background may carry the curly one where the engines write it straight.
     folded = text.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
-    return {bare for word in folded.split() if (bare := _EDGES.sub("", word))}
+    return {_POSSESSIVE.sub("", bare) for word in folded.split() if (bare := _EDGES.sub("", word))}
