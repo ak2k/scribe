@@ -60,8 +60,8 @@ Parakeet cannot run, or hears no words where xAI heard some, the holes are
 checked by loudness, as `scribe gaps` does.
 The cross-check never changes the exit code, and a failure in it keeps xAI's
 transcript. With `--vote` the voted words are filled the same way.
-`--no-cross-check` skips it, and so does an `--out` that exists and is not a
-regular file (`/dev/null`, a FIFO), with one line on stderr.
+`--no-cross-check` skips it. Without `--vote`, so does an `--out` that exists
+and is not a regular file (`/dev/null`, a FIFO), with one line on stderr.
 `scribe fill TRANSCRIPT REFERENCE` runs the fill
 on transcripts already written. `scribe pick TRANSCRIPT REFERENCE` has a model
 pick, at each spot where the two disagree, which of their two readings was

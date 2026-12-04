@@ -624,3 +624,10 @@ def test_the_skip_line_names_the_fifo_out_as_it_is_spelled_on_one_line(
     shown = str(fifo).replace("\n", "\\n")
     skipped = f"scribe: not cross-checking: {shown} is not a regular file"
     assert skipped in result.stderr.splitlines(), result.stderr
+
+
+def test_the_readme_says_only_a_run_without_vote_skips_the_cross_check_on_such_an_out() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    shown = " ".join(readme.split())
+    assert shown.count("Without `--vote`, so does an `--out` that exists and is not a regular") == 1
