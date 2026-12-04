@@ -422,6 +422,18 @@ def test_a_cap_of_exactly_one_worst_case_affords_one_call() -> None:
     assert transcript.text == "hello there"
 
 
+def test_a_cap_short_of_a_worst_case_by_under_a_micro_dollar_refuses_it() -> None:
+    spend = gemini_stt.Spend(gemini_stt.WORST_CASE_USD - 4e-7)
+
+    refused = False
+    try:
+        spend.reserve(gemini_stt.WORST_CASE_USD)
+    except SpendCapError:
+        refused = True
+
+    assert refused
+
+
 def test_a_429_is_retried() -> None:
     transport, seen = _serve(httpx.Response(429, text="slow down"), _reply())
 
@@ -620,6 +632,46 @@ def test_a_tail_ask_leaves_the_chunks_before_the_last_room_for_their_estimate() 
 
     assert _cost_or_refusal(transport, 1.0, anchor, "3400.0") == round(6 * REPLY_USD, 4)
     assert len(seen) == 6
+
+
+def test_a_tail_ask_charged_its_worst_case_at_an_exact_cap_leaves_the_next_chunk_room() -> None:
+    # Chunk 1 ($0.060568) and two worst cases come to the $0.947 cap exactly. The tail
+    # reply has no usage, so it is charged its worst case, and chunk 2's still fits.
+    words = [f"w{i}" for i in range(10)]
+    anchor = _anchor(
+        ("Hello", 1.0), ("there", 1.5), *((w, 40.0 + i) for i, w in enumerate(words)),
+        ("goodbye", 700.0),
+    )  # fmt: skip
+    transport, seen = _serve(
+        _reply("Hello, there.", output_tokens=1487),
+        _reply(" ".join(words), usage=False),
+        _reply("goodbye"),
+    )
+    first = 15362 * 2e-6 + (1487 + 1000) * 12e-6
+
+    cost = _cost_or_refusal(transport, 0.947, anchor, "1000.0")
+
+    assert cost == round(first + WORST_USD + REPLY_USD, 4)
+    assert len(seen) == 3
+
+
+def test_a_tail_ask_whose_room_meets_the_cap_exactly_is_asked() -> None:
+    # 2385 s is four 600 s chunks. Chunk 1 ($0.07972), a tail ask's worst case, chunks
+    # 2 and 3 at their estimate ($0.091924 each) and chunk 4's worst case come to $1.15.
+    words = [f"w{i}" for i in range(10)]
+    anchor = _anchor(("Hello", 1.0), ("there", 1.5), *((w, 40.0 + i) for i, w in enumerate(words)))
+    transport, seen = _serve(
+        _reply("Hello, there.", output_tokens=3083),
+        _reply(" ".join(words)),
+        _reply("more", output_tokens=4100),
+    )
+    first = 15362 * 2e-6 + (3083 + 1000) * 12e-6
+    estimate = 15362 * 2e-6 + (4100 + 1000) * 12e-6
+
+    cost = _cost_or_refusal(transport, 1.15, anchor, "2385.0")
+
+    assert cost == round(first + REPLY_USD + 3 * estimate, 4)
+    assert len(seen) == 5
 
 
 def test_a_chunk_with_nine_anchor_words_past_its_reply_is_not_asked_again() -> None:
