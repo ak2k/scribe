@@ -1,0 +1,120 @@
+# Merge-when-green for owner PRs. main has no branch protection, so this workflow
+# is the merge path: a non-draft PR authored by ak2k lands only after every
+# required check passes on the PR's current head.
+#
+# No checkout: no PR code runs here, which keeps pull_request_target safe on a
+# public repo.
+name: Merge Eligible PRs
+
+on:
+  workflow_run:
+    # The two required checks come from separate workflows that finish in either
+    # order, so each completion re-evaluates the PR.
+    workflows: ["CI", "gitleaks"]
+    types: [completed]
+  pull_request_target:
+    branches: [main]
+    # A draft marked ready after its checks went green gets no other event.
+    types: [ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: automerge
+  cancel-in-progress: false
+
+permissions:
+  checks: read
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            // Check-run names: ci.yml's `check` job and gitleaks.yml's `scan` job.
+            const requiredChecks = ["check", "scan"];
+
+            const candidates =
+              context.eventName === "workflow_run"
+                ? (() => {
+                    const run = context.payload.workflow_run;
+                    if (run.event !== "pull_request" || run.conclusion !== "success") return [];
+                    return (run.pull_requests || []).map((pr) => ({
+                      number: pr.number,
+                      expectedSha: run.head_sha,
+                    }));
+                  })()
+                : context.eventName === "pull_request_target"
+                  ? [{
+                      number: context.payload.pull_request.number,
+                      expectedSha: context.payload.pull_request.head.sha,
+                    }]
+                  : (await github.paginate(github.rest.pulls.list, {
+                      owner,
+                      repo,
+                      state: "open",
+                      base: "main",
+                      per_page: 100,
+                    })).map((pr) => ({ number: pr.number }));
+
+            for (const candidate of candidates) {
+              const { data: pr } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: candidate.number,
+              });
+              // ak2k is the only committer; agents push under the same identity,
+              // and non-draft means ready to merge.
+              const isAuthoredByOwner = pr.user.login === "ak2k";
+
+              if (!isAuthoredByOwner || pr.state !== "open" || pr.draft || pr.base.ref !== "main") continue;
+              if (candidate.expectedSha && pr.head.sha !== candidate.expectedSha) continue;
+              if (pr.mergeable === false || ["behind", "blocked", "dirty", "draft"].includes(pr.mergeable_state)) continue;
+
+              // Every required check must have a completed+successful run on the
+              // PR's CURRENT head — a stale green on an old sha never merges.
+              const { data: checkRuns } = await github.rest.checks.listForRef({
+                owner,
+                repo,
+                ref: pr.head.sha,
+                per_page: 100,
+              });
+              const byName = new Map(checkRuns.check_runs.map((run) => [run.name, run]));
+              const allGreen = requiredChecks.every((name) => {
+                const run = byName.get(name);
+                return run && run.status === "completed" && run.conclusion === "success";
+              });
+              if (!allGreen) {
+                core.info(`PR #${pr.number}: waiting on checks (${requiredChecks.filter((n) => {
+                  const run = byName.get(n);
+                  return !(run && run.status === "completed" && run.conclusion === "success");
+                }).join(", ")})`);
+                continue;
+              }
+
+              try {
+                await github.rest.pulls.merge({
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  merge_method: "squash",
+                  // Refuses the merge if a push moved the head after the checks
+                  // above were read.
+                  sha: pr.head.sha,
+                });
+                core.info(`Merged PR #${pr.number}`);
+                // Best-effort branch cleanup (skip forks).
+                if (pr.head.repo && pr.head.repo.full_name === `${owner}/${repo}`) {
+                  await github.rest.git
+                    .deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` })
+                    .catch(() => core.info(`branch ${pr.head.ref} already gone`));
+                }
+              } catch (error) {
+                core.info(`PR #${pr.number}: merge failed — ${error.message}`);
+              }
+            }
