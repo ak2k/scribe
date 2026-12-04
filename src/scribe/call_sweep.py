@@ -15,9 +15,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 # A mic stem modified within this long may belong to a call still being recorded.
-AGE_SECONDS = 600.0
+AGE_SECONDS = 600
 # A receipt older than this is no longer retried.
-RECEIPT_SECONDS = 7 * 86400.0
+RECEIPT_SECONDS = 7 * 86400
 RECEIPT_SUFFIX = ".published.json"
 _RECEIPT_BASE = re.compile(r"(Call [0-9]{8} [0-9]{4})( [0-9]+)?")
 
@@ -33,10 +33,11 @@ class Unfinished:
     receipt: Path | None = None
 
 
-def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
+def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
     """Return the unfinished calls of `folder`: stranded pairs, then unmerged published ones.
 
-    `recording` says the call-watch session is mid-call, which leaves stranded pairs alone.
+    `now_ns` is the time in nanoseconds since the epoch. `recording` says the call-watch session
+    is mid-call, which leaves stranded pairs alone.
 
     Raises:
         OSError: `folder` cannot be listed.
@@ -48,11 +49,11 @@ def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
         if match is None or match[2] != "mic":
             continue
         job = Unfinished(path, folder / f"{match[1]} app{match[3] or ''}.mp4", stranded=True)
-        if due(job, now=now, recording=recording):
+        if due(job, now_ns=now_ns, recording=recording):
             found.append(job)
     for path in names:
         # Checked before the parse so the receipts of old calls are not read.
-        if not path.name.endswith(RECEIPT_SUFFIX) or not _receipt_due(path, now=now):
+        if not path.name.endswith(RECEIPT_SUFFIX) or not _receipt_due(path, now_ns=now_ns):
             continue
         try:
             ticket = Receipt.model_validate_json(path.read_bytes())
@@ -61,12 +62,12 @@ def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
         job = Unfinished(
             folder / ticket.mic.path, folder / ticket.app.path, stranded=False, receipt=path
         )
-        if due(job, now=now, recording=recording):
+        if due(job, now_ns=now_ns, recording=recording):
             found.append(job)
     return found
 
 
-def due(job: Unfinished, *, now: float, recording: bool) -> bool:
+def due(job: Unfinished, *, now_ns: int, recording: bool) -> bool:
     """Say whether `job` is still to finish, by the rules `find` chose it by, looked at now.
 
     Both stems must be files. A stranded pair also needs a mic stem `AGE_SECONDS` old and no
@@ -77,18 +78,18 @@ def due(job: Unfinished, *, now: float, recording: bool) -> bool:
     if mtime is None or _file_mtime(job.app) is None:
         return False
     if job.stranded:
-        return not recording and now - mtime >= AGE_SECONDS
-    return job.receipt is not None and _receipt_due(job.receipt, now=now) and not _merged(job)
+        return not recording and now_ns - mtime >= AGE_SECONDS * 10**9
+    return job.receipt is not None and _receipt_due(job.receipt, now_ns=now_ns) and not _merged(job)
 
 
-def _receipt_due(receipt: Path, *, now: float) -> bool:
+def _receipt_due(receipt: Path, *, now_ns: int) -> bool:
     base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
     mtime = _file_mtime(receipt)
     # A receipt beside its own mic source belongs to a stranded pair.
     return (
         base is not None
         and mtime is not None
-        and now - mtime <= RECEIPT_SECONDS
+        and now_ns - mtime <= RECEIPT_SECONDS * 10**9
         and gone(receipt.parent / f"{base[1]} mic{base[2] or ''}.mp4")
     )
 
@@ -104,14 +105,15 @@ def gone(path: Path) -> bool:
     return False
 
 
-def _file_mtime(path: Path) -> float | None:
+def _file_mtime(path: Path) -> int | None:
     # Another call's publish can delete a file between the listing and this look, and a path that
-    # cannot be looked at holds back only its own call.
+    # cannot be looked at holds back only its own call. Whole nanoseconds, since a float of seconds
+    # rounds an age 1 ns short of a bound onto it.
     try:
         found = path.stat()
     except (OSError, ValueError):
         return None
-    return found.st_mtime if stat.S_ISREG(found.st_mode) else None
+    return found.st_mtime_ns if stat.S_ISREG(found.st_mode) else None
 
 
 def unrendered(job: Unfinished) -> bool:

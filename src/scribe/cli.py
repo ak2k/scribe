@@ -2601,14 +2601,14 @@ def call_sweep_command(
 
     try:
         jobs = call_sweep.find(
-            folder.expanduser().absolute(), now=time.time(), recording=recording()
+            folder.expanduser().absolute(), now_ns=time.time_ns(), recording=recording()
         )
     except OSError as exc:
         _fail(InputValidationError(f"cannot list {folder}: {exc}"))
     for job in jobs:
         # Each call-finish before this one can take minutes, in which a call can start, a stem
         # be written, or another Stop finish this call.
-        if not call_sweep.due(job, now=time.time(), recording=recording()):
+        if not call_sweep.due(job, now_ns=time.time_ns(), recording=recording()):
             continue
         try:
             _call_with_defaults(

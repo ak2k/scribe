@@ -1492,7 +1492,7 @@ def test_call_sweep_finishes_a_stranded_pair_once_its_mic_stem_is_10_min_old(
         )
         os.utime(mic, ns=((now - age) * 10**9, (now - age) * 10**9))
         pairs[age] = (mic, far)
-    monkeypatch.setattr(time, "time", lambda: float(now))
+    monkeypatch.setattr(time, "time_ns", lambda: now * 10**9)
     seen: list[tuple[Path, Path, Path | None]] = []
     _sweep_fake(monkeypatch, seen)
 
@@ -1655,7 +1655,7 @@ def test_call_sweep_finishes_a_receipt_up_to_7_days_old_and_no_older(
         pairs[age] = publish(mic, far, out, run=ffprobe())
         stamp_ns = (now - age) * 10**9
         os.utime(rec / f"Call 2026111{n} 0900.published.json", ns=(stamp_ns, stamp_ns))
-    monkeypatch.setattr(time, "time", lambda: float(now))
+    monkeypatch.setattr(time, "time_ns", lambda: now * 10**9)
     seen: list[tuple[Path, Path, Path | None]] = []
     _sweep_fake(monkeypatch, seen)
 
@@ -1774,3 +1774,34 @@ def test_call_sweep_checks_a_receipt_again_just_before_it_finishes_it(
 
     assert result.exit_code == 0, result.output
     assert seen == [(*stranded, out), *([(*published, None)] if change == "none" else [])]
+
+
+def test_call_sweep_tells_the_10_min_and_7_day_bounds_apart_to_the_nanosecond(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    now = 1_796_000_000 * 10**9
+    week = 7 * 86400 * 10**9
+    stems: dict[int, tuple[Path, Path]] = {}
+    for n, age in enumerate((week, week + 1), start=1):
+        mic, far = recorded(
+            rec, f"Call 2026110{n} 0900 mic.mp4", f"Call 2026110{n} 0900 app.mp4", call=b"%d" % n
+        )
+        stems[age] = publish(mic, far, out, run=ffprobe())
+        os.utime(rec / f"Call 2026110{n} 0900.published.json", ns=(now - age, now - age))
+    for n, age in enumerate((600 * 10**9 - 1, 600 * 10**9), start=1):
+        mic, far = recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        os.utime(mic, ns=(now - age, now - age))
+        stems[age] = (mic, far)
+    monkeypatch.setattr(time, "time", lambda: now / 10**9)
+    monkeypatch.setattr(time, "time_ns", lambda: now)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen] == [stems[600 * 10**9], stems[week]]
