@@ -90,6 +90,140 @@ def test_a_turn_without_sentences_splits_on_words_at_the_ceiling() -> None:
     ]
 
 
+def test_a_word_level_split_keeps_a_spoken_number_in_one_piece() -> None:
+    turn = _turns([("A", "we paid twenty five dollars for it")])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=3) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= 3 for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.added) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("text", "max_words"),
+    [
+        ("we paid twenty five dollars for it", 4),
+        ("the rate fell five percent last year", 4),
+        ("it was minus five degrees outside today", 3),
+    ],
+    ids=["dollars", "percent", "minus"],
+)
+def test_a_word_level_split_keeps_a_number_with_its_unit_or_sign(text: str, max_words: int) -> None:
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=max_words) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= max_words for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.added) == ([], [])
+
+
+@pytest.mark.parametrize("max_words", [3, 4])
+def test_a_word_level_split_reads_a_line_break_as_parting_two_amounts(max_words: int) -> None:
+    turn = _turns([("A", "we saw twenty\nfive dollars today")])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=max_words) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= max_words for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
+
+
+def test_a_word_level_split_reads_the_piece_whole_before_the_cut() -> None:
+    # Twelve words back from the cut start inside the decimal, after "point".
+    digits = "one four one five nine two six five three five eight nine"
+    text = f"the readings were three point {digits} thirty and forty on monday"
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=17) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= 17 for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    ("text", "max_words"),
+    [
+        ("we paid $ twenty five for it", 4),
+        ("we gained twenty five % last quarter", 4),
+        ("we paid twenty five dollars, twenty five dollars today", 6),
+    ],
+    ids=["spaced-dollar", "spaced-percent", "repeat"],
+)
+def test_a_word_level_split_keeps_the_values_the_number_check_counts(
+    text: str, max_words: int
+) -> None:
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=max_words) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= max_words for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
+
+
+def test_a_word_level_split_reads_a_value_past_the_window_whole() -> None:
+    # The second amount runs past the twelve words after the cut, and its first
+    # twelve words read as a repeat of the first amount.
+    text = (
+        "the two totals printed on the final report for this quarter were 1,234,560, one million"
+        " two hundred and thirty four thousand five hundred and sixty seven in total"
+    )
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=13) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= 13 for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    ("text", "max_words"),
+    [
+        ("we saw five five before six\nthirty that afternoon", 3),
+        ("pad word three point one two\nthree more words here", 5),
+        ("we saw twenty\nfive dollars today", 5),
+        ("we saw twenty\nfive dollars. Then more words here.", 6),
+    ],
+    ids=["clock", "decimal", "amount", "sentence"],
+)
+def test_a_split_piece_keeps_a_line_break_inside_it(text: str, max_words: int) -> None:
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=max_words) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= max_words for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    ("text", "max_words", "expected"),
+    [
+        (
+            "the cost was one hundred and fifty dollars before tax",
+            5,
+            ["the cost was", "one hundred and fifty dollars", "before tax"],
+        ),
+        ("one hundred and forty two dollars", 3, ["one hundred and", "forty two dollars"]),
+    ],
+    ids=["fits", "over-ceiling"],
+)
+def test_a_word_level_split_keeps_a_leading_one_with_its_number(
+    text: str, max_words: int, expected: list[str]
+) -> None:
+    # The number check reads a lone "one" as no value, so only the pieces show
+    # a cut after it.
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece.text for chunk in chunk_turns([turn], max_words=max_words) for piece in chunk]
+
+    assert pieces == expected
+
+
 def test_a_turn_longer_than_the_ceiling_splits_between_sentences() -> None:
     turns = _turns([("A", "One two three. Four five. Six seven eight nine ten. Eleven.")])
 
