@@ -132,6 +132,10 @@ jobs:
                 continue;
               }
 
+              // GitHub refuses a GITHUB_TOKEN merge whose result holds a workflow
+              // file neither side wrote: one changed in the PR and also on main
+              // since the merge base. Merging main into the branch clears it.
+              // Other PRs that edit workflow files merge normally.
               try {
                 await github.rest.pulls.merge({
                   owner,
@@ -150,6 +154,6 @@ jobs:
                     .catch(() => core.info(`branch ${pr.head.ref} already gone`));
                 }
               } catch (error) {
-                core.info(`PR #${pr.number}: merge failed — ${error.message}`);
+                core.warning(`PR #${pr.number}: merge failed: ${error.message}`);
               }
             }
