@@ -868,6 +868,12 @@ SHIP_IT_TWICE = [("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)]
             ],
             id="word-between-a-kept-anchor-and-the-moved-copy",
         ),
+        pytest.param(
+            [["Ship it. Ship it now."], ["Ship it now."]],
+            [("ship", 597.1), ("it", 597.4), ("ship", 599.4), ("it", 599.7)],
+            [("ship", 597.1), ("it", 597.4), ("ship", 599.4), ("it", 599.7), ("now", 600.0)],
+            id="word-after-the-moved-copy-said-by-both-chunks",
+        ),
     ],
 )
 def test_retime_keeps_each_word_around_a_phrase_said_twice_at_a_chunk_seam_once(
