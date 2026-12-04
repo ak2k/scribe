@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 from scribe import gaps, parakeet
 from scribe.cli import app
 from scribe.errors import InputValidationError
+from scribe.outputs import sibling
 from scribe.parakeet import ParakeetMlx
 from scribe.schema import Transcript, Word
 
@@ -519,6 +520,13 @@ def test_an_out_that_is_not_a_regular_file_is_not_cross_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = _setup(monkeypatch)
+
+    # The files beside --out are named in tmp_path, not beside the real device.
+    def beside(path: Path, suffix: str) -> Path:
+        return sibling(tmp_path / path.name, suffix)
+
+    monkeypatch.setattr("scribe.cli.sibling", beside)
+    (tmp_path / "null.disputes.md").write_text("an earlier run's list\n", encoding="utf-8")
 
     result = _transcribe(tmp_path, "--out", os.devnull)
 
