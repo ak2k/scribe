@@ -874,6 +874,12 @@ SHIP_IT_TWICE = [("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)]
             [("ship", 597.1), ("it", 597.4), ("ship", 599.4), ("it", 599.7), ("now", 600.0)],
             id="word-after-the-moved-copy-said-by-both-chunks",
         ),
+        pytest.param(
+            [["Ship it, ship it."], ["Ship, thanks, it."]],
+            SHIP_IT_TWICE,
+            [*SHIP_IT_TWICE[:3], ("thanks", 599.15), ("it", 599.3)],
+            id="reply-word-inside-the-moved-copy",
+        ),
     ],
 )
 def test_retime_keeps_each_word_around_a_phrase_said_twice_at_a_chunk_seam_once(
