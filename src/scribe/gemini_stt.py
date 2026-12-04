@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
-from decimal import ROUND_FLOOR, Decimal
+from fractions import Fraction
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
@@ -230,8 +230,9 @@ class Spend:
     def __init__(self, cap_usd: float) -> None:
         """Start at nothing spent under `cap_usd`."""
         self.cap_usd = cap_usd
-        # Rounded down from the decimal the cap was given as, so no worst case admitted passes it.
-        self._cap_micro = int(Decimal(repr(cap_usd)).scaleb(6).to_integral_value(ROUND_FLOOR))
+        # Rounded down from the decimal the cap was given as, so no worst case admitted passes it,
+        # in exact fractions, which no decimal context the caller set can round.
+        self._cap_micro = math.floor(Fraction(repr(cap_usd)) * 1_000_000)
         self._committed_micro = 0
         self._held_micro = 0
 

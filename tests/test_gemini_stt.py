@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import decimal
 import hashlib
 import json
 import re
@@ -432,6 +433,21 @@ def test_a_cap_short_of_a_worst_case_by_under_a_micro_dollar_refuses_it() -> Non
         refused = True
 
     assert refused
+
+
+def test_a_cap_holds_under_a_callers_three_digit_decimal_precision() -> None:
+    # Chunk 1 ($0.102724) and chunk 2's worst case come to $0.54594, past $0.5456.
+    anchor = _anchor(("Hello", 1.0), ("there", 1.5), ("goodbye", 700.0))
+    transport, seen = _serve(_reply("Hello, there."), _reply("goodbye"))
+
+    with decimal.localcontext(prec=3):
+        cost = _cost_or_refusal(transport, 0.5456, anchor, "1000.0")
+
+    assert cost == (
+        "the next Gemini call's worst case of $0.44 would pass the --max-usd cap of $0.55;"
+        " $0.1027 spent"
+    )
+    assert len(seen) == 1
 
 
 def test_a_429_is_retried() -> None:
