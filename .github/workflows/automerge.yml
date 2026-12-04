@@ -1,6 +1,8 @@
 # Merge-when-green for owner PRs. main has no branch protection, so this workflow
 # is the merge path: a non-draft PR authored by ak2k lands only after every
-# required check passes on the PR's current head.
+# required check passes on the PR's current head, and only while that head
+# contains main's tip. A green PR behind main gets main merged into its branch
+# and its checks run again before it lands.
 #
 # No checkout: no PR code runs here, which keeps pull_request_target safe on a
 # public repo.
@@ -33,8 +35,9 @@ concurrency:
   queue: max
 
 permissions:
-  # Read-only: tells a pull_request run of CI from a manual one on the branch.
-  actions: read
+  # Tells a pull_request run of CI from a manual one, and starts CI and the
+  # scan on a branch this job brought up to date.
+  actions: write
   checks: read
   contents: write
   pull-requests: write
@@ -72,11 +75,27 @@ jobs:
               }
             };
 
+            const listOpen = async () =>
+              github.paginate(github.rest.pulls.list, {
+                owner,
+                repo,
+                state: "open",
+                base: "main",
+                per_page: 100,
+              });
+
             const candidates =
               context.eventName === "workflow_run"
-                ? (() => {
+                ? await (async () => {
                     const run = context.payload.workflow_run;
-                    if (run.event !== "pull_request" || run.conclusion !== "success") return [];
+                    if (run.conclusion !== "success") return [];
+                    // A run this job started on an updated branch names no PR.
+                    if (run.event === "workflow_dispatch") {
+                      return (await listOpen())
+                        .filter((pr) => pr.head.sha === run.head_sha)
+                        .map((pr) => ({ number: pr.number, expectedSha: run.head_sha }));
+                    }
+                    if (run.event !== "pull_request") return [];
                     return (run.pull_requests || []).map((pr) => ({
                       number: pr.number,
                       expectedSha: run.head_sha,
@@ -87,13 +106,7 @@ jobs:
                       number: context.payload.pull_request.number,
                       expectedSha: context.payload.pull_request.head.sha,
                     }]
-                  : (await github.paginate(github.rest.pulls.list, {
-                      owner,
-                      repo,
-                      state: "open",
-                      base: "main",
-                      per_page: 100,
-                    })).map((pr) => ({ number: pr.number }));
+                  : (await listOpen()).map((pr) => ({ number: pr.number }));
 
             for (const candidate of candidates) {
               const pr = await getPr(candidate.number);
@@ -109,24 +122,62 @@ jobs:
 
               // Every required check must have a completed+successful run on the
               // PR's CURRENT head — a stale green on an old sha never merges.
-              // Only pull_request runs test the PR merged into main. A manual
-              // run on the branch tests the head alone, and must not stand in
-              // for a red PR run. The runs are read before their check runs, so
-              // a re-run requested between the two reads shows in the second.
-              // Another branch at the same commit has runs of its own, for a PR
-              // into another base; only this PR's count.
-              const prRuns = (await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+              // The runs are read before their check runs, so a re-run requested
+              // between the two reads shows in the second. Another branch at the
+              // same commit has runs of its own, for a PR into another base;
+              // only this branch's count.
+              const runs = (await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
                 owner,
                 repo,
                 head_sha: pr.head.sha,
-                event: "pull_request",
                 per_page: 100,
               })).filter(
-                (run) =>
-                  run.head_branch === pr.head.ref &&
-                  run.head_repository?.full_name === `${owner}/${repo}` &&
-                  (run.pull_requests || []).some((p) => p.number === pr.number)
+                (run) => run.head_branch === pr.head.ref && run.head_repository?.full_name === `${owner}/${repo}`
               );
+              const prRuns = runs.filter(
+                (run) => run.event === "pull_request" && (run.pull_requests || []).some((p) => p.number === pr.number)
+              );
+              // A pull_request run tests the PR merged into main as main stood
+              // then. A manual run tests the head alone, and must not stand in
+              // for a red PR run; it counts only where no PR run exists, as on a
+              // head this job made by merging main in. No head merges unless it
+              // contains main's tip, and then the head alone is what lands.
+              const manualRuns = runs.filter((run) => run.event === "workflow_dispatch");
+              const runsOf = (name) => {
+                const own = prRuns.filter((r) => r.path === workflowOf[name]);
+                return own.length ? own : manualRuns.filter((r) => r.path === workflowOf[name]);
+              };
+              const behindMain = async () => {
+                const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                  owner,
+                  repo,
+                  basehead: `main...${pr.head.sha}`,
+                });
+                return data.behind_by > 0;
+              };
+
+              // A push made with this job's token starts no pull_request run, so
+              // a branch this job brought up to date has no runs until they are
+              // requested.
+              const missing = requiredChecks.filter((name) => runsOf(name).length === 0);
+              if (missing.length) {
+                if (!(await behindMain())) {
+                  for (const name of missing) {
+                    try {
+                      await github.rest.actions.createWorkflowDispatch({
+                        owner,
+                        repo,
+                        workflow_id: workflowOf[name].split("/").pop(),
+                        ref: pr.head.ref,
+                      });
+                      core.info(`PR #${pr.number}: requested ${name} on ${pr.head.ref}`);
+                    } catch (error) {
+                      core.warning(`PR #${pr.number}: ${name} not requested: ${error.message}`);
+                    }
+                  }
+                }
+                continue;
+              }
               const checkRuns = await github.paginate(github.rest.checks.listForRef, {
                 owner,
                 repo,
@@ -142,7 +193,7 @@ jobs:
                 // A re-run keeps its run id and reports the new attempt's status;
                 // a reopen adds a run with a higher id. Either way the newest run
                 // of the workflow decides, whatever an earlier attempt concluded.
-                const run = newest(prRuns.filter((r) => r.path === workflowOf[name]));
+                const run = newest(runsOf(name));
                 if (!isGreen(run)) return true;
                 // Check-run ids grow in creation order, and a re-run adds its
                 // check runs to the same suite beside the earlier attempt's.
@@ -164,6 +215,27 @@ jobs:
               });
               if (current.base.ref !== "main" || current.head.sha !== pr.head.sha) {
                 core.info(`PR #${pr.number}: changed during evaluation; left for the next run`);
+                continue;
+              }
+
+              // The checks above tested this head merged into main as main stood
+              // when they ran. Once main has moved past the head, the squash
+              // would land a tree no check built, so main is merged into the
+              // branch and the checks run again on the result. Checked here,
+              // after earlier candidates in this run may have merged.
+              if (await behindMain()) {
+                try {
+                  await github.rest.pulls.updateBranch({
+                    owner,
+                    repo,
+                    pull_number: pr.number,
+                    expected_head_sha: pr.head.sha,
+                  });
+                  core.info(`PR #${pr.number}: behind main; merged main into ${pr.head.ref}`);
+                } catch (error) {
+                  // The same workflow-file rule as the merge below applies here.
+                  core.warning(`PR #${pr.number}: behind main and not updated: ${error.message}`);
+                }
                 continue;
               }
 
