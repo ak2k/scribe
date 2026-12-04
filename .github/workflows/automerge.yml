@@ -33,6 +33,8 @@ concurrency:
   queue: max
 
 permissions:
+  # Read-only: tells a pull_request run of CI from a manual one on the branch.
+  actions: read
   checks: read
   contents: write
   pull-requests: write
@@ -109,13 +111,24 @@ jobs:
                 ref: pr.head.sha,
                 per_page: 100,
               });
+              // Only pull_request runs test the PR merged into main. A manual
+              // run on the branch tests the head alone, and must not stand in
+              // for a red PR run.
+              const prRuns = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                owner,
+                repo,
+                head_sha: pr.head.sha,
+                event: "pull_request",
+                per_page: 100,
+              });
+              const prSuites = new Set(prRuns.map((run) => run.check_suite_id));
               // A re-run adds check runs beside the old ones under the same
               // name, and the API does not list them by recency. Sort oldest
               // first so the newest attempt wins the map; a queued run has no
               // started_at and loses to any started one.
               const byName = new Map(
                 checkRuns
-                  .filter((run) => run.app?.slug === "github-actions")
+                  .filter((run) => run.app?.slug === "github-actions" && prSuites.has(run.check_suite?.id))
                   .sort(
                     (a, b) =>
                       new Date(a.started_at || 0) - new Date(b.started_at || 0) || a.id - b.id
