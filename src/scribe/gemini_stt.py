@@ -223,13 +223,15 @@ def _micro_usd(usd: float) -> int:
 class Spend:
     """Money committed to calls so far, checked against a cap before each one.
 
-    Counted in whole micro-dollars, as every per-token price is, so float sums grouped
-    differently cannot land on opposite sides of a cap they meet exactly.
+    The cap is checked in whole micro-dollars, as every per-token price is, so float sums
+    grouped differently cannot land on opposite sides of a cap they meet exactly.
     """
 
     def __init__(self, cap_usd: float) -> None:
         """Start at nothing spent under `cap_usd`."""
         self.cap_usd = cap_usd
+        # What is reported: the charges summed in dollars. Only the cap check counts micro-dollars.
+        self.committed_usd = 0.0
         # Rounded down from the decimal the cap was given as, so no worst case admitted passes it,
         # in exact fractions, which no decimal context the caller set can round.
         self._cap_micro = math.floor(Fraction(repr(cap_usd)) * 1_000_000)
@@ -245,11 +247,6 @@ class Spend:
         finally:
             self._held_micro -= _micro_usd(usd)
 
-    @property
-    def committed_usd(self) -> float:
-        """What the attempts so far cost."""
-        return self._committed_micro / 1_000_000
-
     def reserve(self, worst_usd: float) -> None:
         """Refuse an attempt whose worst case would take spending past the cap."""
         if self._committed_micro + self._held_micro + _micro_usd(worst_usd) > self._cap_micro:
@@ -260,6 +257,7 @@ class Spend:
 
     def charge(self, usd: float) -> None:
         """Record what one attempt cost."""
+        self.committed_usd += usd
         self._committed_micro += _micro_usd(usd)
 
 

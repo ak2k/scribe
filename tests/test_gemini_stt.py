@@ -78,6 +78,7 @@ def _reply(
     body: str | None = None,
     usage: bool = True,
     output_tokens: int = 5000,
+    prompt_tokens: int = 15362,
 ) -> httpx.Response:
     segments = {"segments": [{"start_seconds": 1.5, "speaker": "S1", "text": text}]}
     parts = [
@@ -90,7 +91,7 @@ def _reply(
     }
     if usage:
         payload["usageMetadata"] = {
-            "promptTokenCount": 15362,
+            "promptTokenCount": prompt_tokens,
             "candidatesTokenCount": output_tokens,
             "thoughtsTokenCount": 1000,
         }
@@ -412,6 +413,15 @@ def test_a_reply_cut_short_is_asked_once_more_and_charged_in_full() -> None:
     assert len(seen) == 2
     assert transcript.text == "hello there"
     assert transcript.engine.params["cost_usd"] == round(WORST_USD + REPLY_USD, 4)
+
+
+def test_a_reply_billed_0_09615_records_a_cost_of_0_0962() -> None:
+    # 15,003 tokens in and 4,512 + 1,000 out are billed $0.09615 exactly.
+    transport, _ = _serve(_reply(prompt_tokens=15003, output_tokens=4512))
+
+    transcript = _transcribe(transport)
+
+    assert transcript.engine.params["cost_usd"] == 0.0962
 
 
 def test_a_cap_of_exactly_one_worst_case_affords_one_call() -> None:
