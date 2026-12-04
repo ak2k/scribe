@@ -174,6 +174,21 @@ def test_a_pause_at_the_threshold_is_measured_in_the_times_as_given(
 
 
 @pytest.mark.parametrize("mark", [".", "...", "?", "!"])
+def test_an_inserted_word_goes_before_a_sentence_end_that_starts_after_it(mark: str) -> None:
+    backbone = _words(("turn", 0.0, 0.3), (mark, 0.65, 0.65), ("then", 0.72, 1.0))
+    for said in ("right", "left"):
+        heard = _words(("turn", 0.0, 0.3), (said, 0.35, 0.6), ("then", 0.72, 1.0))
+        voted = vote_words(backbone, heard, heard)
+        assert voted == [backbone[0], *_words((said, 0.35, 0.6)), *backbone[1:]]
+
+    # A mark that starts with the word stays ahead of it.
+    marked = _words(("turn", 0.0, 0.3), (mark, 0.35, 0.35), ("then", 0.72, 1.0))
+    heard = _words(("turn", 0.0, 0.3), ("left", 0.35, 0.6), ("then", 0.72, 1.0))
+    voted = vote_words(marked, heard, heard)
+    assert voted == [*marked[:2], *_words(("left", 0.35, 0.6)), marked[2]]
+
+
+@pytest.mark.parametrize("mark", [".", "...", "?", "!"])
 def test_a_backchannel_after_a_sentence_end_written_as_its_own_word_is_not_inserted(
     mark: str,
 ) -> None:

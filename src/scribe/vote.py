@@ -10,6 +10,7 @@ order.
 from __future__ import annotations
 
 import bisect
+import heapq
 import math
 import re
 from dataclasses import dataclass
@@ -489,6 +490,17 @@ def _placed(
     return placed
 
 
+def _interleaved(kept: Sequence[Word], inserted: Sequence[Word]) -> list[tuple[Word, bool]]:
+    """Merge a gap's slot-less backbone and inserted words by start, backbone first on a tie."""
+    return list(
+        heapq.merge(
+            ((word, False) for word in kept),
+            ((word, True) for word in inserted),
+            key=lambda pair: pair[0].start,
+        )
+    )
+
+
 def _cast_votes(
     backbone: Sequence[Word], primary: Sequence[Word], secondary: Sequence[Word]
 ) -> list[tuple[Word, bool]]:
@@ -505,16 +517,20 @@ def _cast_votes(
         first.setdefault(token.word, slot)
         last[token.word] = slot
     sequence: list[tuple[Word, bool]] = []
+    # A word with no token, such as a lone mark, has no slot and lies in the gap
+    # before the next word that has one.
+    slotless: list[Word] = []
     for index, word in enumerate(backbone):
         if index not in first:
-            sequence.append((word, False))
+            slotless.append(word)
             continue
         head, tail = first[index], last[index]
-        sequence += [(each, True) for each in inserted.get(head, [])]
+        sequence += _interleaved(slotless, inserted.get(head, []))
+        slotless = []
         sequence.append((ballot.slot_word(word, range(head, tail + 1), substitutions), False))
         for gap in range(head + 1, tail + 1):
             sequence += [(each, True) for each in inserted.get(gap, [])]
-    sequence += [(each, True) for each in inserted.get(len(ballot.slots), [])]
+    sequence += _interleaved(slotless, inserted.get(len(ballot.slots), []))
     return sequence
 
 
@@ -534,12 +550,14 @@ def vote_words(
     same text that either hypothesis left unpaired. An inserted word takes the primary's
     times, moved as far as needed to keep it between its neighbors' starts, and
     the speaker of the backbone word nearest in time, the earlier one on a tie.
-    Inserted words in a row whose starts, so moved, lie inside one hole of
-    MIN_DROP_SECONDS or more in the backbone's words, its start included, as
-    `gaps.find_holes` finds them up to the latest backbone word end, take no
-    speaker instead when MIN_DROP_WORDS or more of them are not fillers: the
-    backbone may have dropped a whole turn of another speaker's there. Fewer
-    keep the nearest speaker, as too little speech for its speaker to matter.
+    It goes before each backbone word with no token, such as a lone mark, in
+    its gap that starts after it. Inserted words in a row whose starts, so
+    moved, lie inside one hole of MIN_DROP_SECONDS or more in the backbone's
+    words, its start included, as `gaps.find_holes` finds them up to the latest
+    backbone word end, take no speaker instead when MIN_DROP_WORDS or more of
+    them are not fillers: the backbone may have dropped a whole turn of another
+    speaker's there. Fewer keep the nearest speaker, as too little speech for
+    its speaker to matter.
 
     Args:
         backbone: The words that are the slots, in transcript order.
