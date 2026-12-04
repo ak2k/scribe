@@ -746,6 +746,18 @@ def test_clips_refuse_an_out_that_is_the_audio(
     assert audio.read_bytes() == b"pretend this is audio"
 
 
+def test_an_out_that_is_the_source_audio_is_refused_without_clips(tmp_path: Path) -> None:
+    path = _recording(tmp_path, CLIPPED)
+    audio = tmp_path / "recording.mp3"
+
+    result = _invoke(path, "--out", str(audio))
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.count("\n") == 1
+    assert result.stdout == ""
+    assert audio.read_bytes() == b"pretend this is audio"
+
+
 def test_an_empty_clips_directory_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _ffmpeg(monkeypatch)
     path = _recording(tmp_path, CLIPPED[:1])
