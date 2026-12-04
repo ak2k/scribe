@@ -95,6 +95,13 @@ def test_a_run_of_only_backchannels_is_not_inserted(gap: str) -> None:
     assert vote_words(backbone, hypothesis, hypothesis) == backbone
 
 
+def test_a_backchannel_word_inside_a_phrase_is_inserted() -> None:
+    backbone = _words(("the", 0.0, 0.3), ("file", 0.7, 1.0))
+    hypothesis = _words(("the", 0.0, 0.3), ("right", 0.35, 0.65), ("file", 0.7, 1.0))
+
+    assert _texts(vote_words(backbone, hypothesis, hypothesis)) == ["the", "right", "file"]
+
+
 def test_a_filler_is_never_inserted_but_its_run_still_is() -> None:
     backbone = _words(("so", 0.0, 0.4), ("then", 3.0, 3.4))
     hypothesis = _words(("so", 0.0, 0.4), ("um", 1.0, 1.3), ("cat", 1.4, 1.7), ("then", 3.0, 3.4))
