@@ -164,3 +164,16 @@ def test_inputs_transcribed_from_different_recordings_are_refused(tmp_path: Path
     assert len(result.stderr.splitlines()) == 1
     assert str(inputs[2]) in result.stderr
     assert not (tmp_path / "meeting.voted.json").exists()
+
+
+def test_an_input_without_a_sha256_is_not_compared(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+    for path in inputs[1:]:
+        transcript = Transcript.load(path)
+        source = Source(kind="audio", ref="meeting.mp3", sha256="a" * 64)
+        transcript.model_copy(update={"source": source}).dump(path)
+
+    result = runner.invoke(app, ["vote", *map(str, inputs)])
+
+    assert result.exit_code == 0, result.output
+    assert Transcript.load(tmp_path / "meeting.voted.json").text == "the hat sat"
