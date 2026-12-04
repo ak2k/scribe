@@ -181,7 +181,12 @@ def test_zero_is_checked_on_its_own() -> None:
 
 
 def test_a_bare_hundred_after_a_quantifier_decimal_or_zero_is_not_a_separate_100() -> None:
-    for text in ("a couple hundred people", "one point five hundred", "zero hundred"):
+    for text in (
+        "a couple hundred people",
+        "a few hundred people",
+        "one point five hundred",
+        "zero hundred",
+    ):
         assert "100" not in verify_numbers(text, "").missing, text
 
 
