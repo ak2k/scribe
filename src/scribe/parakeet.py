@@ -129,58 +129,92 @@ def _host() -> tuple[str, str]:
 type _Handlers = dict[int, Callable[[int, FrameType | None], object] | int | None]
 
 
-def _exit_on_terminating_signals(replaced: _Handlers) -> None:
-    """Make SIGTERM and SIGHUP raise `SystemExit(128 + signal)`; `replaced` gets the old handlers.
+class _Terminations:
+    """SIGTERM and SIGHUP during one run: kill the child's group, then `SystemExit(128 + signal)`.
 
     Python's default for both ends the process on the spot, with the child's
-    group running on and `TemporaryDirectory` uncleaned. Only the main thread
-    can install a handler, so any other thread gets none.
+    group running on and `TemporaryDirectory` uncleaned. A signal can land on
+    any line, the cleanup's own included, so the handler does the whole of it:
+    it kills the group, puts the old handlers back and raises. With no group to
+    kill (the child not started yet, or killed already) it only records the
+    signal, and `close` raises it once the old handlers are back.
     """
-    if threading.current_thread() is not threading.main_thread():
-        return
 
-    def exit_with(signum: int, _frame: object) -> None:
-        raise SystemExit(128 + signum)
+    def __init__(self) -> None:
+        self.replaced: _Handlers = {}
+        self.pid: int | None = None
+        self.signum: int | None = None
 
-    for signum in (signal.SIGTERM, signal.SIGHUP):
-        handler = signal.getsignal(signum)
-        # An ignored signal stays ignored: under nohup a SIGHUP must not end the run.
-        if handler != signal.SIG_IGN:
-            # Recorded before the install, so a signal that lands as it goes in is restored too.
-            replaced[signum] = handler
-            signal.signal(signum, exit_with)
+    def install(self) -> None:
+        # Only the main thread can install a handler, so any other thread gets none.
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            handler = signal.getsignal(signum)
+            # An ignored signal stays ignored: under nohup a SIGHUP must not end the run.
+            if handler != signal.SIG_IGN:
+                # Recorded before the install, so a signal that lands as it goes in is restored too.
+                self.replaced[signum] = handler
+                signal.signal(signum, self._caught)
+
+    def _caught(self, signum: int, _frame: FrameType | None) -> None:
+        if self.signum is None:
+            self.signum = signum
+        if self.pid is not None:
+            self.close()
+
+    def started(self, pid: int) -> None:
+        self.pid = pid
+        if self.signum is not None:
+            self.close()
+
+    def kill(self) -> None:
+        """Kill the child's group once: once the child is reaped its pid may name another group."""
+        pid, self.pid = self.pid, None
+        if pid is not None:
+            with contextlib.suppress(OSError):
+                os.killpg(pid, signal.SIGKILL)
+
+    def close(self) -> None:
+        if self.signum is not None:
+            self.kill()
+        for signum, handler in self.replaced.items():
+            signal.signal(signum, handler)
+        if self.signum is not None:
+            raise SystemExit(128 + self.signum)
 
 
 def run_in_own_group(
     argv: list[str], *, env: dict[str, str], timeout: float
 ) -> subprocess.CompletedProcess[str]:
-    """Run `argv` to completion, killing its whole process tree on a timeout or interrupt."""
-    # uvx runs the tool as its own child, so killing uvx alone would leave the
-    # model running; a new session puts the whole tree in one process group.
-    with subprocess.Popen(  # noqa: S603  # argv is built here from pinned values and a path
-        argv,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-        encoding="utf-8",
-        errors="replace",
-        start_new_session=True,
-    ) as process:
-        previous: _Handlers = {}
-        try:
-            # Inside the try: a signal that lands while the handlers go in still kills the group.
-            _exit_on_terminating_signals(previous)
-            stdout, stderr = process.communicate(timeout=timeout)
-        # BaseException: a Ctrl-C at the terminal no longer reaches a new session,
-        # and a SIGTERM or SIGHUP arrives here as the SystemExit its handler raises.
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.killpg(process.pid, signal.SIGKILL)
-            raise
-        finally:
-            for signum, handler in previous.items():
-                signal.signal(signum, handler)
+    """Run `argv` to completion, killing its process tree on a timeout, interrupt or signal."""
+    terminations = _Terminations()
+    try:
+        # Before the child starts, so Python's default never ends the process while it runs.
+        terminations.install()
+        # uvx runs the tool as its own child, so killing uvx alone would leave the
+        # model running; a new session puts the whole tree in one process group.
+        with subprocess.Popen(  # noqa: S603  # argv is built here from pinned values and a path
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        ) as process:
+            try:
+                terminations.started(process.pid)
+                stdout, stderr = process.communicate(timeout=timeout)
+                # Reaped: a signal from here on has no group of its own left to kill.
+                terminations.pid = None
+            # BaseException: a Ctrl-C at the terminal no longer reaches a new session.
+            except BaseException:
+                terminations.kill()
+                raise
+    finally:
+        terminations.close()
     return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 

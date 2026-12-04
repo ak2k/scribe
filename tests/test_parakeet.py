@@ -6,6 +6,7 @@ import os
 import platform
 import signal
 import subprocess
+import sys
 import threading
 from itertools import accumulate
 from pathlib import Path
@@ -35,7 +36,7 @@ from tests.child_env_cases import ALL_BUT_THE_WORKER, DROPPED, KEPT, TOKENS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from types import FrameType
+    from types import CodeType, FrameType
 
 UVX = "/opt/nowhere/bin/uvx"
 SOURCE = Source(kind="audio", ref="clip.wav")
@@ -560,6 +561,133 @@ def test_a_signal_landing_as_its_handler_goes_in_kills_the_group_and_restores(
         [(4242, signal.SIGKILL)],
         [signal.SIG_DFL] * 2,
     )
+
+
+class _Landings:
+    """Runs of the runner on a stub child, each landing signals on chosen lines of its module.
+
+    `run([n])` lands the signal on the n-th line the module executes, and
+    `run([n, m])` the other signal on the m-th as well. A landing calls what
+    `signal.getsignal` returns, as the signal would; under Python's default the
+    process would end there, so only the child's state at that moment counts.
+    """
+
+    def __init__(self, landing: int, *, tool: int) -> None:
+        self.signals = (landing, signal.SIGHUP if landing == signal.SIGTERM else signal.SIGTERM)
+        self.tool = tool
+        self.file = run_in_own_group.__code__.co_filename
+        self.child: list[str] = []
+        self.killed: list[tuple[int, int]] = []
+        self.plan: list[int] = []
+        self.lines = 0
+        self.landed: list[tuple[int, int, str]] = []
+        self.died: list[str] = []
+        self.states: list[str] = []
+        self.broken: list[tuple[object, ...]] = []
+
+    def state(self) -> str:
+        return self.child[-1] if self.child else "not started"
+
+    def on_line(self, code: CodeType, line: int) -> None:
+        if code.co_filename != self.file or self.died or len(self.landed) == len(self.plan):
+            return
+        self.lines += 1
+        if self.lines == self.plan[len(self.landed)]:
+            signum = self.signals[len(self.landed)]
+            self.landed.append((signum, line, self.state()))
+            handler = signal.getsignal(signum)
+            if handler == signal.SIG_DFL:
+                self.died.append(self.state())
+            elif callable(handler):
+                handler(signum, None)
+
+    def run(self, plan: list[int]) -> bool:
+        """Run once; False when the run ends before the plan's last landing."""
+        self.plan, self.lines = plan, 0
+        for record in (self.child, self.killed, self.landed, self.died):
+            record.clear()
+        for signum in self.signals:
+            signal.signal(signum, signal.SIG_DFL)
+        outcome: object = "returned"
+        sys.monitoring.set_events(self.tool, sys.monitoring.events.LINE)
+        try:
+            run_in_own_group(["uvx"], env={}, timeout=5.0)
+        except SystemExit as exc:
+            outcome = exc.code
+        except subprocess.TimeoutExpired:
+            outcome = "timed out"
+        finally:
+            sys.monitoring.set_events(self.tool, sys.monitoring.events.NO_EVENTS)
+        if len(self.landed) < len(plan):
+            return False
+        self.states.extend(state for *_, state in self.landed)
+        after = [signal.getsignal(signum) for signum in sorted(self.signals)]
+        # No child left running; unless the process died, the signal not lost,
+        # the old handlers back, and the group killed at most once.
+        fine = (
+            self.died[0] != "running"
+            if self.died
+            else outcome in {128 + signum for signum, *_ in self.landed}
+            and after == [signal.SIG_DFL] * 2
+            and self.state() != "running"
+            and len(self.killed) <= 1
+        )
+        if not fine:
+            self.broken.append((self.landed[:], self.died[:], outcome, self.state(), after))
+        return True
+
+
+@pytest.mark.parametrize("times_out", [False, True], ids=["returns", "times-out"])
+@pytest.mark.parametrize("landing", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_a_signal_landing_on_any_line_of_the_runner_kills_the_group_and_restores(
+    monkeypatch: pytest.MonkeyPatch, landing: int, times_out: bool
+) -> None:
+    monitoring = sys.monitoring
+    tool = next(tool for tool in (3, 4) if monitoring.get_tool(tool) is None)
+    sweep = _Landings(landing, tool=tool)
+
+    class Child:
+        pid, returncode = 4242, 0
+
+        def __init__(self, _argv: list[str], **_kwargs: object) -> None:
+            sweep.child.append("running")
+
+        def __enter__(self) -> Child:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            if times_out:
+                raise subprocess.TimeoutExpired("uvx", timeout)
+            sweep.child.append("reaped")
+            return "", ""
+
+    def killpg(pgid: int, sig: int) -> None:
+        sweep.killed.append((pgid, sig))
+        sweep.child.append("killed")
+
+    monkeypatch.setattr(subprocess, "Popen", Child)
+    monkeypatch.setattr(os, "killpg", killpg)
+    inherited = {signum: signal.getsignal(signum) for signum in sweep.signals}
+    monitoring.use_tool_id(tool, "signal landing")
+    monitoring.register_callback(tool, monitoring.events.LINE, sweep.on_line)
+    try:
+        first = 1
+        while sweep.run([first]):
+            second = first + 1
+            if not sweep.died:
+                while sweep.run([first, second]):
+                    second += 1
+            first += 1
+    finally:
+        monitoring.register_callback(tool, monitoring.events.LINE, None)
+        monitoring.free_tool_id(tool)
+        for signum, handler in inherited.items():
+            signal.signal(signum, handler)
+    assert {"not started", "running"} <= set(sweep.states)
+    assert sweep.broken == []
 
 
 def test_the_default_host_probe_reads_this_machine(monkeypatch: pytest.MonkeyPatch) -> None:
