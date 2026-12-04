@@ -335,8 +335,11 @@ def _leased(path: Path) -> Generator[None]:
     with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as holder:  # noqa: S603
         try:
             assert holder.stdout is not None
-            if holder.stdout.readline() != "leased\n":
+            said = holder.stdout.readline()
+            if said == "refused\n":
                 pytest.skip("the file system grants no lease")
+            # A helper that crashed says nothing: that fails, it is no skip.
+            assert said == "leased\n", f"the lease holder said {said!r}"
             yield
         finally:
             holder.kill()
