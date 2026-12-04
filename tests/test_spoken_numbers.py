@@ -211,6 +211,12 @@ def test_a_hundred_hyphenated_to_the_next_word_after_a_quantifier_is_checked() -
     ) == NumberDiff(missing=["100"], checked=1)
 
 
+def test_a_hundred_hyphenated_to_a_zero_before_it_is_checked_as_a_range_end() -> None:
+    assert verify_numbers("Use the zero-hundred scale", "Use the zero scale") == NumberDiff(
+        missing=["100"], checked=2
+    )
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 

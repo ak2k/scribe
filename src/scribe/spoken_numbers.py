@@ -264,12 +264,13 @@ def _replacements(
             index = last_end = paired[1]
             continue
         # A bare "hundred" right after a quantifier, a number, a decimal or
-        # "zero" modifies what came before; it is not a new 100. Hyphened to
-        # the next word ("a few hundred-dollar bills") it is a size of its own.
+        # "zero" modifies what came before; it is not a new 100. A hyphen to
+        # either neighbor makes it a range end ("zero-hundred") or part of a
+        # compound ("a few hundred-dollar bills"), which is a 100.
         if (
             _at(words, index) == "hundred"
             and (last_end == index or (index > 0 and words[index - 1].text in _QUANTIFIERS))
-            and not _hyphen_after(text, words, index)
+            and not (_hyphen_after(text, words, index - 1) or _hyphen_after(text, words, index))
         ):
             index += 1
             continue
@@ -302,9 +303,10 @@ def digitize(text: str) -> str:
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first"), and a bare "hundred" right
     after a quantifier or a number ("a couple hundred", "zero hundred",
-    "1.5 hundred") that no hyphen joins to the next word ("hundred-dollar").
-    The rule only has to be the same on both sides of the check; it is
-    deliberately narrow where a word is more often prose than a count.
+    "1.5 hundred") that no hyphen joins to a neighbor ("zero-hundred",
+    "hundred-dollar"). The rule only has to be the same on both sides of
+    the check; it is deliberately narrow where a word is more often prose
+    than a count.
 
     Args:
         text: Any text.
