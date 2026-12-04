@@ -674,6 +674,32 @@ def test_a_tail_ask_whose_room_meets_the_cap_exactly_is_asked() -> None:
     assert len(seen) == 5
 
 
+@pytest.mark.parametrize(
+    ("unanswered", "charged"),
+    [
+        (httpx.ReadTimeout("slow"), WORST_USD),
+        (_reply(finish="MAX_TOKENS", output_tokens=31768), 15362 * 2e-6 + 32768 * 12e-6),
+    ],
+    ids=["retried-after-a-timeout", "asked-again-after-a-cut-short-reply"],
+)
+def test_every_attempt_at_a_tail_leaves_the_next_chunk_room(
+    unanswered: httpx.Response | Exception, charged: float
+) -> None:
+    # $1.00 covers chunk 1, one attempt at the tail and chunk 2's worst case, but not a
+    # second attempt at the tail as well.
+    words = [f"w{i}" for i in range(10)]
+    anchor = _anchor(
+        ("Hello", 1.0), ("there", 1.5), *((w, 40.0 + i) for i, w in enumerate(words)),
+        ("goodbye", 700.0),
+    )  # fmt: skip
+    transport, seen = _serve(_reply("Hello, there."), unanswered, _reply("goodbye"))
+
+    cost = _cost_or_refusal(transport, 1.0, anchor, "1000.0")
+
+    assert cost == round(REPLY_USD + charged + REPLY_USD, 4)
+    assert len(seen) == 3
+
+
 def test_a_chunk_with_nine_anchor_words_past_its_reply_is_not_asked_again() -> None:
     words = [f"w{i}" for i in range(9)]
     anchor = _anchor(("Hello", 1.0), ("there", 1.5), *((w, 40.0 + i) for i, w in enumerate(words)))

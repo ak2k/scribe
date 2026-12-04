@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
 from functools import partial
@@ -27,7 +28,7 @@ from scribe.errors import AppError, ExternalServiceError, InputValidationError, 
 from scribe.schema import Engine, FiniteFloat, Transcript, Word
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Generator, Mapping, Sequence
 
     from structlog.stdlib import BoundLogger
 
@@ -232,6 +233,16 @@ class Spend:
         # Rounded down from the decimal the cap was given as, so no worst case admitted passes it.
         self._cap_micro = int(Decimal(repr(cap_usd)).scaleb(6).to_integral_value(ROUND_FLOOR))
         self._committed_micro = 0
+        self._held_micro = 0
+
+    @contextmanager
+    def holding(self, usd: float) -> Generator[None]:
+        """Keep `usd` of the cap out of reach of every attempt reserved meanwhile."""
+        self._held_micro += _micro_usd(usd)
+        try:
+            yield
+        finally:
+            self._held_micro -= _micro_usd(usd)
 
     @property
     def committed_usd(self) -> float:
@@ -240,7 +251,7 @@ class Spend:
 
     def reserve(self, worst_usd: float) -> None:
         """Refuse an attempt whose worst case would take spending past the cap."""
-        if self._committed_micro + _micro_usd(worst_usd) > self._cap_micro:
+        if self._committed_micro + self._held_micro + _micro_usd(worst_usd) > self._cap_micro:
             raise SpendCapError(
                 f"the next Gemini call's worst case of ${worst_usd:.2f} "
                 f"would pass the --max-usd cap of ${self.cap_usd:.2f}"
@@ -453,14 +464,14 @@ class _Gemini:
         if cut is None:
             return []
         path, tail = cut
+        # The tail is extra, so every attempt at it leaves the chunks still to come the
+        # room preflight counts for them: their expected cost, the last at its worst.
+        room = 0.0
+        if later:
+            room = expected_usd(later) - expected_usd(later[-1:]) + WORST_CASE_USD
         try:
-            # The tail is extra, so it is asked only while the chunks still to come keep
-            # the room preflight counts for them: their expected cost, the last at its worst.
-            room = WORST_CASE_USD
-            if later:
-                room += expected_usd(later) - expected_usd(later[-1:]) + WORST_CASE_USD
-            self._spend.reserve(room)
-            return self._chunk(client, path.read_bytes(), tail, f"the tail of {label}")
+            with self._spend.holding(room):
+                return self._chunk(client, path.read_bytes(), tail, f"the tail of {label}")
         except SpendCapError as exc:
             # The run keeps what it has: the tail is extra.
             _logger().warning("gemini.tail_skipped", label=label, reason=str(exc))
