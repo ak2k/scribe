@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -12,6 +14,7 @@ from typing import TYPE_CHECKING
 import pytest
 from typer.testing import CliRunner
 
+from scribe.cleanup import read_regular_bytes
 from scribe.cli import app
 from scribe.schema import Transcript
 from scribe.xai_stt import (
@@ -25,7 +28,7 @@ from scribe.xai_stt import (
 from tests.xai_fixtures import xai_payload
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Generator, Sequence
 
     import httpcore
     import httpx
@@ -325,6 +328,20 @@ time.sleep(60)
 """
 
 
+@contextlib.contextmanager
+def _leased(path: Path) -> Generator[None]:
+    argv = [sys.executable, "-c", _LEASE_HOLDER, str(path)]
+    # S603: this interpreter, a constant program and a test-chosen path.
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as holder:  # noqa: S603
+        try:
+            assert holder.stdout is not None
+            if holder.stdout.readline() != "leased\n":
+                pytest.skip("the file system grants no lease")
+            yield
+        finally:
+            holder.kill()
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux has file leases")
 def test_a_keyterm_file_another_process_leases_is_read_once_the_lease_is_given_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -333,24 +350,36 @@ def test_a_keyterm_file_another_process_leases_is_read_once_the_lease_is_given_u
     clip = _clip(tmp_path)
     terms = tmp_path / "terms.txt"
     terms.write_text("Ann Lee\n", encoding="utf-8")
-    argv = [sys.executable, "-c", _LEASE_HOLDER, str(terms)]
-    # S603: this interpreter, a constant program and a test-chosen path.
-    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as holder:  # noqa: S603
-        try:
-            assert holder.stdout is not None
-            if holder.stdout.readline() != "leased\n":
-                pytest.skip("the file system grants no lease")
-            result = runner.invoke(
-                app, ["transcribe", str(clip), "--keyterm-file", str(terms), "--no-cross-check"]
-            )
-        finally:
-            holder.kill()
+    with _leased(terms):
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--keyterm-file", str(terms), "--no-cross-check"]
+        )
 
     assert result.exit_code == 0, result.output
     assert calls[1]["keyterms"] == ["Ann Lee"]
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="only Linux retries a refused open")
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux has file leases")
+def test_a_keyterm_file_another_process_leases_is_read_with_one_descriptor_free(
+    tmp_path: Path,
+) -> None:
+    terms = tmp_path / "terms.txt"
+    terms.write_text("Ann Lee\n", encoding="utf-8")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    with _leased(terms):
+        # The lowest free descriptor becomes the only one the limit allows.
+        free = os.open(os.devnull, os.O_RDONLY)
+        os.close(free)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (free + 1, hard))
+        try:
+            data = read_regular_bytes(terms, "--keyterm-file")
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    assert data == b"Ann Lee\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
 def test_a_fifo_refusing_a_non_blocking_open_exits_two_not_a_hang(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

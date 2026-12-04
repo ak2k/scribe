@@ -16,7 +16,7 @@ import json
 import os
 import re
 import stat
-import sys
+import time
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
@@ -862,25 +862,21 @@ def read_regular_bytes(path: Path, option: str) -> bytes:
 
     """
     try:
-        try:
-            # O_NONBLOCK: opening a FIFO with no writer would block forever.
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        except BlockingIOError:
-            if sys.platform != "linux":
-                raise
-            # Linux refuses that open of a file another process holds a lease
-            # on, where a plain open waits for the holder. An O_PATH descriptor
-            # breaks no lease and opens no FIFO, and its /proc link reopens the
-            # file it checked, not whatever the path names by then.
-            pinned = os.open(path, os.O_PATH)
+        while True:
             try:
-                if not stat.S_ISREG(os.fstat(pinned).st_mode):
+                # O_NONBLOCK: opening a FIFO with no writer would block forever.
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                break
+            except BlockingIOError:
+                # Linux refuses that open of a file another process holds a
+                # lease on and starts breaking the lease, which the kernel ends
+                # within lease-break-time. A special file may refuse every
+                # non-blocking open, so only a regular file is tried again.
+                if not stat.S_ISREG(path.stat().st_mode):
                     raise InputValidationError(
                         f"cannot read {option} {path}: not a regular file"
                     ) from None
-                fd = os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY)
-            finally:
-                os.close(pinned)
+                time.sleep(0.05)
         try:
             # Checked on the descriptor before any read: a FIFO or /dev/zero
             # never ends, and fdopen of a directory raises with fd still open.
