@@ -448,6 +448,8 @@ def transcribe(
             # Accepted, rather than holding a 500 MB upload in memory to hash it.
             digest = _sha256(audio_path)
             transcript = xai(Source(kind="audio", ref=str(audio_path), sha256=digest))
+            # Told before the write: a FIFO's reader can remove its name once it has read.
+            kept = _kept_as_is(plan["--out"]) if cross_check else None
             try:
                 transcript.dump(plan["--out"])
             # ValueError too: `model_dump_json` raises PydanticSerializationError, a
@@ -463,7 +465,7 @@ def transcribe(
         typer.echo(f"transcribed {spoken} in {time.monotonic() - started:.1f} s", err=True)
         picked = None
         written = plan["--out"]
-        if cross_check and (kept := _kept_as_is(written)) is not None:
+        if kept is not None:
             _warn(f"not cross-checking: {kept}")
         elif cross_check:
             checked = _cross_check(audio_path, transcript, written, inputs)

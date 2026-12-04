@@ -573,3 +573,29 @@ def test_an_out_that_cannot_be_looked_up_after_the_upload_still_prints_its_path(
     denial = PermissionError(errno.EACCES, "Permission denied", str(fifo))
     skipped = [line for line in result.stderr.splitlines() if "not cross-checking" in line]
     assert skipped == [f"scribe: not cross-checking: cannot look up {fifo}: {denial}"]
+
+
+def test_a_fifo_out_whose_reader_removes_it_once_written_is_not_cross_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _setup(monkeypatch)
+    fifo = tmp_path / "out.json"
+    dump = Transcript.dump
+
+    def dump_then_remove(self: Transcript, path: Path) -> None:
+        dump(self, path)
+        # The reader holds its end open and removes the name it no longer needs.
+        if path == fifo:
+            path.unlink()
+
+    monkeypatch.setattr(Transcript, "dump", dump_then_remove)
+
+    result, sent = _transcribe_to_fifo(tmp_path, fifo)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{fifo}\n"
+    assert calls == Calls()
+    assert Transcript.model_validate_json(sent).text == "Hello there. Bye."
+    skipped = f"scribe: not cross-checking: {fifo} is not a regular file"
+    assert skipped in result.stderr.splitlines(), result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.wav"]
