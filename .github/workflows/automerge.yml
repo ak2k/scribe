@@ -162,10 +162,22 @@ jobs:
                   sha: pr.head.sha,
                 });
                 core.info(`Merged PR #${pr.number}`);
-                await github.rest.git
-                    .deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` })
-                    .catch(() => core.info(`branch ${pr.head.ref} already gone`));
               } catch (error) {
                 core.warning(`PR #${pr.number}: merge failed: ${error.message}`);
+                continue;
+              }
+              // Delete the branch only while it still points at the merged head:
+              // a commit pushed after the merge is not in main. The API has no
+              // compare-and-delete, so this narrows the race to the gap between
+              // the two calls.
+              try {
+                const { data: ref } = await github.rest.git.getRef({ owner, repo, ref: `heads/${pr.head.ref}` });
+                if (ref.object.sha === pr.head.sha) {
+                  await github.rest.git.deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` });
+                } else {
+                  core.warning(`PR #${pr.number}: ${pr.head.ref} moved to ${ref.object.sha} after the merge; branch kept`);
+                }
+              } catch (error) {
+                core.info(`PR #${pr.number}: branch ${pr.head.ref} not deleted: ${error.message}`);
               }
             }
