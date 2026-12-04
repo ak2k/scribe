@@ -1117,6 +1117,25 @@ def _source_audio(source: Source, audio: Path | None) -> Path:
     return path
 
 
+def _recording_inputs(source: Source, audio: Path | None = None) -> dict[str, Path]:
+    """The recording a command only reads, named so plan_outputs refuses an --out that is it.
+
+    Only the path is planned: nothing here opens the file, so a recording that
+    is missing, or not the transcript's, is left to the command that needs it.
+    """
+    if audio is not None:
+        return {"the audio file": audio}
+    if source.kind != "audio":
+        return {}
+    path = Path(source.ref)
+    try:
+        found = path.exists()
+    except OSError:
+        # Raised, not False, for a path under a directory this user cannot search.
+        return {}
+    return {"the audio file": path} if found else {}
+
+
 def _name_from_audio(
     words: Sequence[Word],
     speakers: list[int | None],
@@ -1498,6 +1517,7 @@ def cleanup(
             inputs["the --glossary-file"] = glossary_file
         if front is not None:
             inputs["the --front file"] = front
+        inputs.update(_recording_inputs(transcript.source))
         outputs = {"--out": destination, "sidecar": _sidecar(destination)}
         if curated is not None:
             outputs["--curated"] = curated
@@ -1834,7 +1854,12 @@ def fill_command(
         reference = _one_track(Transcript.load(reference_path), f"REFERENCE {reference_path}")
         destination = sibling(transcript_path, ".filled.json") if out is None else out
         plan = plan_outputs(
-            {"--out": destination}, {"TRANSCRIPT": transcript_path, "REFERENCE": reference_path}
+            {"--out": destination},
+            {
+                "TRANSCRIPT": transcript_path,
+                "REFERENCE": reference_path,
+                **_recording_inputs(transcript.source),
+            },
         )
         filled, fill = fill_holes(transcript, reference)
         try:
@@ -2065,7 +2090,12 @@ def pick_command(
         # Either input alone may record the sha256 of the one recording both are of.
         recording = ours or theirs
         destination = sibling(transcript_path, ".picked.json") if out is None else out
-        inputs = {"TRANSCRIPT": transcript_path, "REFERENCE": reference_path}
+        # The source audio as the transcript names it, besides --audio below.
+        inputs = {
+            "TRANSCRIPT": transcript_path,
+            "REFERENCE": reference_path,
+            **_recording_inputs(transcript.source),
+        }
         if sides_from is not None:
             inputs["PICKED"] = sides_from
         if audio is not None:
@@ -2167,6 +2197,8 @@ def disputes_command(
         recording = _source_audio(transcript.source, audio) if clips else None
         if recording is not None:
             inputs["the audio file"] = recording
+        else:
+            inputs.update(_recording_inputs(transcript.source))
         plan = plan_outputs({"--out": destination}, inputs)
         linked: dict[int, Path] = {}
         if recording is not None:

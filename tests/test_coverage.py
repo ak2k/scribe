@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections import Counter
 from typing import TYPE_CHECKING
 
@@ -788,6 +789,24 @@ def test_fill_refuses_an_out_that_is_the_source_audio(tmp_path: Path) -> None:
     assert result.stderr.count("\n") == 1
     assert result.stdout == ""
     assert audio.read_bytes() == b"pretend this is audio"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches any directory")
+def test_fill_with_a_source_audio_it_cannot_reach_writes_as_before(tmp_path: Path) -> None:
+    own, reference = _files(tmp_path)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    Transcript.load(own).model_copy(
+        update={"source": Source(kind="audio", ref=str(locked / "board.mp3"))}
+    ).dump(own)
+    locked.chmod(0)
+    try:
+        result = runner.invoke(app, ["fill", str(own), str(reference)])
+    finally:
+        locked.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{tmp_path / 'board.filled.json'}\n"
 
 
 def test_fill_reports_each_run_it_moved_before_the_spans_it_filled(tmp_path: Path) -> None:
