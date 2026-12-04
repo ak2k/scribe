@@ -193,9 +193,12 @@ def find_holes(words: Sequence[Word], audio_end: float, min_seconds: float) -> l
     return holes
 
 
-def _loudest_window(span: range, levels: Sequence[float]) -> float:
-    # A span shorter than the window (a hole cut by the audio's end) is its own only window.
-    size = min(len(span), round(MIN_HOLE_SECONDS * FRAMES_PER_SECOND))
+def _loudest_window(span: range, levels: Sequence[float], seconds: float) -> float:
+    size = round(MIN_HOLE_SECONDS * FRAMES_PER_SECOND)
+    # A hole of MIN_HOLE_SECONDS, whose ends truncated to frames can span a frame more than
+    # the window, or one the audio's end cuts short, is its own only window.
+    if round(seconds, 6) <= MIN_HOLE_SECONDS or len(span) < size:
+        size = len(span)
     return max(
         statistics.quantiles(levels[first : first + size], n=10, method="inclusive")[8]
         for first in range(span.start, span.stop - size + 1)
@@ -232,7 +235,7 @@ def find_gaps(words: Sequence[Word], levels: Sequence[float]) -> list[Gap]:
             flagged.append(Gap(start, end, None))
             continue
         span = _frames(int(start * FRAMES_PER_SECOND), int(end * FRAMES_PER_SECOND), len(levels))
-        loud = _loudest_window(span, levels)
+        loud = _loudest_window(span, levels, end - start)
         if loud >= speech + FLAG_DB:
             flagged.append(Gap(start, end, loud - speech))
     return flagged

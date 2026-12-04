@@ -136,6 +136,16 @@ def test_a_hole_is_judged_by_the_inclusive_90th_percentile_of_its_frames() -> No
     assert find_gaps(_words((0.0, 1.0), (7.0, 8.0)), levels) == [Gap(1.0, 7.0, -18.0)]
 
 
+def test_a_six_second_hole_whose_frames_truncate_to_121_is_its_own_only_window() -> None:
+    # 29.97 + 1613 * 0.01 truncates to frame 921 and 6 s later to frame 1042; 12 loud
+    # frames are a tenth of a 120-frame window but not of the hole's 121.
+    start = 29.97 + 1613 * 0.01
+    levels = _with(_with([-60.0] * 910, 910, 1060, SPEECH), 921, 1042, -47.0)
+    levels = _with(levels, 970, 982, SPEECH)
+
+    assert find_gaps(_words((45.5, start), (start + 6.0, 52.6)), levels) == []
+
+
 def test_a_hole_whose_loud_stretch_is_diluted_by_a_long_quiet_tail_is_flagged() -> None:
     # Eight seconds of dropped speech, then 111 s of quiet: under a tenth of the hole.
     levels = _with([-60.0] * 2400, 0, 8, SPEECH)
