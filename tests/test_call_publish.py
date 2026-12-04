@@ -1731,3 +1731,46 @@ def test_call_sweep_runs_turns_on_a_published_pair_whose_merge_is_done_and_turns
 
     assert result.exit_code == 0, result.output
     assert [(name, args["input_path"]) for name, args in calls] == [("turns", merged)]
+
+
+@pytest.mark.parametrize("change", ["none", "source", "expired"])
+def test_call_sweep_checks_a_receipt_again_just_before_it_finishes_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: Literal["none", "source", "expired"],
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    source = rec / "Call 20261116 0900 mic.mp4"
+    published = publish(
+        *recorded(rec, source.name, "Call 20261116 0900 app.mp4", call=b"x"), out, run=ffprobe()
+    )
+    stranded = recorded(rec)
+    clock = [1_796_000_000 * 10**9]
+    stamp = clock[0] - (7 * 86400 - 60) * 10**9
+    os.utime(rec / "Call 20261116 0900.published.json", ns=(stamp, stamp))
+    monkeypatch.setattr(time, "time", lambda: clock[0] / 10**9)
+    monkeypatch.setattr(time, "time_ns", lambda: clock[0])
+
+    # While the stranded pair's call-finish runs, the receipt's mic source comes back, or the
+    # receipt's 7 days run out.
+    def effect(mic: Path, _app: Path) -> None:
+        if mic != stranded[0]:
+            return
+        match change:
+            case "none":
+                pass
+            case "source":
+                source.write_bytes(b"x")
+            case "expired":
+                clock[0] += 120 * 10**9
+            case _:
+                assert_never(change)
+
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen, effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(*stranded, out), *([(*published, None)] if change == "none" else [])]

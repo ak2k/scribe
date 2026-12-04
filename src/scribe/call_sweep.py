@@ -29,6 +29,8 @@ class Unfinished:
     mic: Path
     app: Path
     stranded: bool
+    # The receipt a published call was found by.
+    receipt: Path | None = None
 
 
 def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
@@ -49,23 +51,16 @@ def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
         if due(job, now=now, recording=recording):
             found.append(job)
     for path in names:
-        if not path.name.endswith(RECEIPT_SUFFIX):
-            continue
-        base = _RECEIPT_BASE.fullmatch(path.name.removesuffix(RECEIPT_SUFFIX))
-        mtime = _file_mtime(path)
-        # A receipt beside its own sources belongs to a stranded pair, found above.
-        if (
-            base is None
-            or mtime is None
-            or now - mtime > RECEIPT_SECONDS
-            or folder / f"{base[1]} mic{base[2] or ''}.mp4" in names
-        ):
+        # Checked before the parse so the receipts of old calls are not read.
+        if not path.name.endswith(RECEIPT_SUFFIX) or not _receipt_due(path, now=now):
             continue
         try:
             ticket = Receipt.model_validate_json(path.read_bytes())
         except (OSError, ValidationError):
             continue
-        job = Unfinished(folder / ticket.mic.path, folder / ticket.app.path, stranded=False)
+        job = Unfinished(
+            folder / ticket.mic.path, folder / ticket.app.path, stranded=False, receipt=path
+        )
         if due(job, now=now, recording=recording):
             found.append(job)
     return found
@@ -75,14 +70,27 @@ def due(job: Unfinished, *, now: float, recording: bool) -> bool:
     """Say whether `job` is still to finish, by the rules `find` chose it by, looked at now.
 
     Both stems must be files. A stranded pair also needs a mic stem `AGE_SECONDS` old and no
-    call being recorded; a published one, no `.merged.md` newer than its mic stem.
+    call being recorded; a published one, a receipt at most `RECEIPT_SECONDS` old whose own mic
+    source is gone, and no `.merged.md` newer than its mic stem.
     """
     mtime = _file_mtime(job.mic)
     if mtime is None or _file_mtime(job.app) is None:
         return False
     if job.stranded:
         return not recording and now - mtime >= AGE_SECONDS
-    return not _merged(job)
+    return job.receipt is not None and _receipt_due(job.receipt, now=now) and not _merged(job)
+
+
+def _receipt_due(receipt: Path, *, now: float) -> bool:
+    base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
+    mtime = _file_mtime(receipt)
+    # A receipt beside its own mic source belongs to a stranded pair.
+    return (
+        base is not None
+        and mtime is not None
+        and now - mtime <= RECEIPT_SECONDS
+        and gone(receipt.parent / f"{base[1]} mic{base[2] or ''}.mp4")
+    )
 
 
 def gone(path: Path) -> bool:
