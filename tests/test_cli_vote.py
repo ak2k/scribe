@@ -148,3 +148,19 @@ def test_an_unwritable_out_is_one_stderr_line_and_exit_two(tmp_path: Path) -> No
     assert result.stderr.startswith(f"scribe: cannot write transcript to {locked / 'v.json'}: ")
     assert len(result.stderr.splitlines()) == 1
     assert list(locked.iterdir()) == []
+
+
+def test_inputs_transcribed_from_different_recordings_are_refused(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+    for path, digest in zip(inputs, ["a" * 64, "a" * 64, "b" * 64], strict=True):
+        transcript = Transcript.load(path)
+        source = Source(kind="audio", ref="meeting.mp3", sha256=digest)
+        transcript.model_copy(update={"source": source}).dump(path)
+
+    result = runner.invoke(app, ["vote", *map(str, inputs)])
+
+    assert result.exit_code == 2
+    assert result.stderr.startswith("scribe: ")
+    assert len(result.stderr.splitlines()) == 1
+    assert str(inputs[2]) in result.stderr
+    assert not (tmp_path / "meeting.voted.json").exists()
