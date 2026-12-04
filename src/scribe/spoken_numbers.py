@@ -85,6 +85,9 @@ _ORDINALS = frozenset(
     }
 )
 _ARTICLES = frozenset({"a", "an"})
+# A bare "hundred" after one of these is an approximate size ("a couple
+# hundred"), not a separate 100.
+_QUANTIFIERS = frozenset({"couple", "few", "several"})
 _SIGNS = frozenset({"minus", "negative"})
 _LAST_HOUR = 12
 _FIRST_MINUTE = 10
@@ -243,11 +246,19 @@ def _is_ordinal_after(words: list[_Word], index: int) -> bool:
 def _replacements(words: list[_Word]) -> list[tuple[int, int, str]]:
     found: list[tuple[int, int, str]] = []
     index = 0
+    last_end = -1
     while index < len(words):
         paired = _clock(words, index) or _year(words, index)
         if paired is not None:
             found.append((words[index].start, words[paired[1] - 1].end, paired[0]))
-            index = paired[1]
+            index = last_end = paired[1]
+            continue
+        # A bare "hundred" right after a quantifier, a number, a decimal or
+        # "zero" modifies what came before; it is not a new 100.
+        if _at(words, index) == "hundred" and (
+            last_end == index or (index > 0 and words[index - 1].text in _QUANTIFIERS)
+        ):
+            index += 1
             continue
         parsed = _cardinal(words, index)
         if parsed is None:
@@ -263,7 +274,7 @@ def _replacements(words: list[_Word]) -> list[tuple[int, int, str]]:
         # The tail of an ordinal ("twenty-first") is a position, not a count.
         if not lone_one and not _is_ordinal_after(words, end):
             found.append((words[index].start, words[end - 1].end, f"{value}{fraction}"))
-        index = end
+        index = last_end = end
     return found
 
 
@@ -276,9 +287,10 @@ def digitize(text: str) -> str:
     A "minus" or "negative" stays a word ("minus five" is "minus 5"); the
     number check decides whether it is a sign.
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
-    "oh", and ordinals ("first", "twenty-first"). The rule only has to be
-    the same on both sides of the check; it is deliberately narrow where a
-    word is more often prose than a count.
+    "oh", ordinals ("first", "twenty-first"), and a bare "hundred" right
+    after a quantifier or a number ("a couple hundred", "zero hundred"). The
+    rule only has to be the same on both sides of the check; it is
+    deliberately narrow where a word is more often prose than a count.
 
     Args:
         text: Any text.
