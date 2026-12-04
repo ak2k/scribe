@@ -268,6 +268,42 @@ def norm_tokens(text: str) -> list[str]:
     return [token.strip("'") for token in kept.split() if token.strip("'")]
 
 
+def _matched_pairs(
+    tokens: Sequence[str], window: Sequence[str], starts: Sequence[float], first: float, last: float
+) -> tuple[dict[int, int], dict[int, int]]:
+    # A forward match binds a word the window holds twice to its earlier copy, which near a
+    # seam can lie in a neighbor's half of the overlap. The matched words then take equal
+    # anchors, in order, that put the most of them in first..last; a tie keeps forward ones.
+    blocks = difflib.SequenceMatcher(None, tokens, window, autojunk=False).get_matching_blocks()
+    forward = {block.a + step: block.b + step for block in blocks for step in range(block.size)}
+    copies: dict[str, list[int]] = {}
+    for at, token in enumerate(window):
+        copies.setdefault(token, []).append(at)
+    order = sorted(forward)
+    # Per matched word, each anchor it can take: the best score up to it and the previous
+    # word's anchor on that path. One anchor inside outweighs every forward anchor kept.
+    chain: list[dict[int, tuple[int, int]]] = []
+    for position in order:
+        cells: dict[int, tuple[int, int]] = {}
+        prior = list(chain[-1].items()) if chain else []
+        reach, via, scan = -1 if chain else 0, -1, 0
+        for at in copies[tokens[position]]:
+            while scan < len(prior) and prior[scan][0] < at:
+                if prior[scan][1][0] > reach:
+                    reach, via = prior[scan][1][0], prior[scan][0]
+                scan += 1
+            if reach >= 0:
+                gain = (len(order) + 1) * (first <= starts[at] < last) + (at == forward[position])
+                cells[at] = (reach + gain, via)
+        chain.append(cells)
+    moved: dict[int, int] = {}
+    at = max(chain[-1], key=lambda end: chain[-1][end][0]) if chain else -1
+    for position, cells in zip(reversed(order), reversed(chain), strict=True):
+        moved[position] = at
+        at = cells[at][1]
+    return forward, moved
+
+
 def _token_time(
     index: int,
     pairs: Mapping[int, int],
@@ -325,19 +361,22 @@ def retime(
         high = bisect.bisect_right(anchor_starts, chunk.offset + chunk.duration + 1)
         starts = anchor_starts[low:high]
         tokens = [token for text in texts for token in norm_tokens(text)]
-        matcher = difflib.SequenceMatcher(None, tokens, anchor_tokens[low:high], autojunk=False)
-        pairs = {
-            block.a + step: block.b + step
-            for block in matcher.get_matching_blocks()
-            for step in range(block.size)
-        }
-        aligned = sorted(pairs)
         keep_start = chunk.offset + overlap / 2 if index else chunk.offset
         first = keep_start if index else -math.inf
         # The last chunk has no neighbor to hand its tail to.
         last = chunk.offset + STEP_SECONDS + overlap / 2 if index < len(chunks) - 1 else math.inf
+        pairs, moved = _matched_pairs(tokens, anchor_tokens[low:high], starts, first, last)
+        aligned = sorted(pairs)
         for position, token in enumerate(tokens):
-            start = _token_time(position, pairs, aligned, starts, keep_start)
+            # A word moves with the matched word before it when that one moved later, or with
+            # the one after it when that one moved earlier. A word a move left between its run
+            # and the seam is the neighbor's to time, so it keeps the forward match's time.
+            before = bisect.bisect_right(aligned, position) - 1
+            after = bisect.bisect_left(aligned, position)
+            later = before >= 0 and moved[aligned[before]] > pairs[aligned[before]]
+            earlier = after < len(aligned) and moved[aligned[after]] < pairs[aligned[after]]
+            use = moved if later or earlier else pairs
+            start = _token_time(position, use, aligned, starts, keep_start)
             if first <= start < last:
                 timed.append((start, token))
     timed.sort(key=lambda item: item[0])

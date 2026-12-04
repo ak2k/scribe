@@ -95,6 +95,123 @@ def test_a_run_of_only_backchannels_is_not_inserted(gap: str) -> None:
     assert vote_words(backbone, hypothesis, hypothesis) == backbone
 
 
+def test_a_backchannel_word_inside_a_phrase_is_inserted() -> None:
+    backbone = _words(("the", 0.0, 0.3), ("file", 0.7, 1.0))
+    hypothesis = _words(("the", 0.0, 0.3), ("right", 0.35, 0.65), ("file", 0.7, 1.0))
+
+    assert _texts(vote_words(backbone, hypothesis, hypothesis)) == ["the", "right", "file"]
+
+
+def test_a_backchannel_after_a_sentence_end_or_at_an_edge_is_not_inserted() -> None:
+    ended = _words(("done.", 0.0, 0.3), ("then", 0.7, 1.0))
+    said = _words(("done.", 0.0, 0.3), ("yeah", 0.35, 0.65), ("then", 0.7, 1.0))
+    assert vote_words(ended, said, said) == ended
+
+    lead = _words(("then", 0.7, 1.0))
+    first = _words(("yeah", 0.4, 0.65), ("then", 0.7, 1.0))
+    assert vote_words(lead, first, first) == lead
+
+    tail = _words(("then", 0.0, 0.3))
+    last = _words(("then", 0.0, 0.3), ("yeah", 0.35, 0.65))
+    assert vote_words(tail, last, last) == tail
+
+
+def test_a_backchannel_after_a_pause_is_not_inserted() -> None:
+    before = _words(("so", 0.0, 0.3), ("then", 0.9, 1.2))
+    after_pause = _words(("so", 0.0, 0.3), ("right", 0.65, 0.85), ("then", 0.9, 1.2))
+    assert vote_words(before, after_pause, after_pause) == before
+
+    next_pause = _words(("so", 0.0, 0.3), ("then", 0.9, 1.2))
+    before_pause = _words(("so", 0.0, 0.3), ("right", 0.32, 0.5), ("then", 0.9, 1.2))
+    assert vote_words(next_pause, before_pause, before_pause) == next_pause
+
+
+def test_a_backchannel_after_a_pause_of_exactly_the_threshold_is_not_inserted() -> None:
+    # 0.7 - 0.4 and 2.3 - 2.0 compute just under 0.3 in binary floating point.
+    before = _words(("so", 0.0, 0.4), ("then", 1.2, 1.5))
+    said = _words(("so", 0.0, 0.4), ("yeah", 0.7, 1.0), ("then", 1.2, 1.5))
+    assert vote_words(before, said, said) == before
+
+    after = _words(("so", 0.0, 1.5), ("then", 2.3, 2.6))
+    heard = _words(("so", 0.0, 1.5), ("yeah", 1.7, 2.0), ("then", 2.3, 2.6))
+    assert vote_words(after, heard, heard) == after
+
+
+@pytest.mark.parametrize(
+    ("right", "file"),
+    [((0.6999996, 0.9), (1.0, 1.3)), ((0.45, 0.8), (1.0999996, 1.3))],
+    ids=["short-before", "short-after"],
+)
+def test_a_backchannel_just_short_of_the_pause_is_inserted(
+    right: tuple[float, float], file: tuple[float, float]
+) -> None:
+    # A pause of 0.2999996 s on one side of the run, under 0.1 s on the other.
+    backbone = _words(("the", 0.0, 0.4), ("file", *file))
+    said = _words(("the", 0.0, 0.4), ("right", *right), ("file", *file))
+
+    assert _texts(vote_words(backbone, said, said)) == ["the", "right", "file"]
+
+
+@pytest.mark.parametrize(
+    ("so", "right", "then", "voted"),
+    [
+        ((0.0, 0.4), (0.6999999996, 0.9), (1.0, 1.3), ["so", "right", "then"]),
+        ((0.0, 0.4), (0.45, 0.6), (0.8999999996, 1.3), ["so", "right", "then"]),
+        ((8388608.0, 8388608.3), (8388608.6, 8388608.9), (8388608.95, 8388609.2), ["so", "then"]),
+        ((8388607.0, 8388608.0), (8388608.05, 8388608.3), (8388608.6, 8388609.0), ["so", "then"]),
+    ],
+    ids=["short-before", "short-after", "exact-before-late", "exact-after-late"],
+)
+def test_a_pause_at_the_threshold_is_measured_in_the_times_as_given(
+    so: tuple[float, float], right: tuple[float, float], then: tuple[float, float], voted: list[str]
+) -> None:
+    # A pause 0.4 ns short of 0.3 s, or of exactly 0.3 s at times whose float
+    # subtraction falls over 0.5 ns short, on one side; under 0.1 s on the other.
+    backbone = _words(("so", *so), ("then", *then))
+    said = _words(("so", *so), ("right", *right), ("then", *then))
+
+    assert _texts(vote_words(backbone, said, said)) == voted
+
+
+@pytest.mark.parametrize("mark", [".", "...", "?", "!"])
+def test_an_inserted_word_goes_before_a_sentence_end_that_starts_after_it(mark: str) -> None:
+    backbone = _words(("turn", 0.0, 0.3), (mark, 0.65, 0.65), ("then", 0.72, 1.0))
+    for said in ("right", "left"):
+        heard = _words(("turn", 0.0, 0.3), (said, 0.35, 0.6), ("then", 0.72, 1.0))
+        voted = vote_words(backbone, heard, heard)
+        assert voted == [backbone[0], *_words((said, 0.35, 0.6)), *backbone[1:]]
+
+    # A mark that starts with the word stays ahead of it.
+    marked = _words(("turn", 0.0, 0.3), (mark, 0.35, 0.35), ("then", 0.72, 1.0))
+    heard = _words(("turn", 0.0, 0.3), ("left", 0.35, 0.6), ("then", 0.72, 1.0))
+    voted = vote_words(marked, heard, heard)
+    assert voted == [*marked[:2], *_words(("left", 0.35, 0.6)), marked[2]]
+
+
+@pytest.mark.parametrize("mark", [".", "...", "?", "!"])
+def test_a_backchannel_after_a_sentence_end_written_as_its_own_word_is_not_inserted(
+    mark: str,
+) -> None:
+    backbone = _words(("done", 0.0, 0.3), (mark, 0.3, 0.3), ("then", 0.7, 1.0))
+    said = _words(("done", 0.0, 0.3), ("yeah", 0.35, 0.65), ("then", 0.7, 1.0))
+    assert vote_words(backbone, said, said) == backbone
+
+
+@pytest.mark.parametrize("mark", [".", "...", "?", "!"])
+def test_a_backchannel_before_a_sentence_end_written_as_its_own_word_is_inserted(
+    mark: str,
+) -> None:
+    # The mark starts after the run, so the run ends that sentence.
+    backbone = _words(("turn", 0.0, 0.3), (mark, 0.65, 0.65), ("then", 0.72, 1.0))
+    said = _words(("turn", 0.0, 0.3), ("right", 0.35, 0.6), ("then", 0.72, 1.0))
+
+    voted = _texts(vote_words(backbone, said, said))
+
+    # Where the mark lands among inserted words is not this test's subject.
+    assert [text for text in voted if text != mark] == ["turn", "right", "then"]
+    assert voted.count(mark) == 1
+
+
 def test_a_filler_is_never_inserted_but_its_run_still_is() -> None:
     backbone = _words(("so", 0.0, 0.4), ("then", 3.0, 3.4))
     hypothesis = _words(("so", 0.0, 0.4), ("um", 1.0, 1.3), ("cat", 1.4, 1.7), ("then", 3.0, 3.4))

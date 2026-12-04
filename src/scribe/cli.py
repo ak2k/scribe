@@ -1639,7 +1639,8 @@ def vote(
     nearest BACKBONE word; 3 or more in a row inside a pause of 2 s or more in
     BACKBONE's words, where it may have dropped another speaker's turn, get no
     speaker ("Speaker ?" in `scribe turns`). Nothing is deleted, fillers are never
-    introduced, and a run of only backchannels ("yeah", "okay") is not inserted.
+    introduced, and a run of only backchannels ("yeah", "okay") that stands alone, after a
+    sentence end or a pause of 0.3 s or more, is not inserted.
 
     PRIMARY's and SECONDARY's word starts must not decrease; their speakers
     are ignored. The result has no turns: run `scribe turns` on it next.
@@ -2408,10 +2409,11 @@ def gaps(
 
     A hole is a stretch of at least 6 s with no word, the start and end of the
     audio included; a word counts for at most its first 2 s. A hole is flagged
-    when its loudest tenth of 50 ms frames is within 25 dB of the level of the
-    transcript's words: speech the engine may have dropped, worth a listen.
-    Prints one line per flag: its span, its length, and that level relative to
-    speech. A transcript with no words is one hole, flagged on length alone.
+    when, in some 6 s stretch of it, the loudest tenth of the 50 ms frames is
+    within 25 dB of the level of the transcript's words: speech the engine may
+    have dropped, worth a listen. Prints one line per flag: the whole hole's
+    span, its length, and that loudest stretch's level relative to speech. A
+    transcript with no words is one hole, flagged on length alone.
 
     Needs ffmpeg on PATH. Writes no file and sends nothing over the network.
     """
