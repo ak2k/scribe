@@ -147,6 +147,18 @@ def test_a_six_second_hole_whose_frames_truncate_to_121_is_its_own_only_window()
     assert find_gaps(_words((45.5, start), (start + 6.0, 52.6)), levels) == []
 
 
+@pytest.mark.parametrize("over", [1e-7, 5e-13], ids=["0.1-us", "0.5-ps"])
+def test_a_hole_just_over_six_seconds_is_judged_by_the_windows_inside_it(over: float) -> None:
+    # The hole spans frames 159..279 and holds 160..279 whole; 12 loud frames are a
+    # tenth of those 120 but not of all 121.
+    levels = _with(_with([-47.0] * 300, 150, 159, SPEECH), 280, 290, SPEECH)
+    levels = _with(levels, 210, 222, SPEECH)
+
+    flagged = find_gaps(_words((7.5, 8.0 - over), (14.0 + over, 14.5)), levels)
+
+    assert [(gap.start, gap.end) for gap in flagged] == [(8.0 - over, 14.0 + over)]
+
+
 def test_a_hole_whose_loud_stretch_is_diluted_by_a_long_quiet_tail_is_flagged() -> None:
     # Eight seconds of dropped speech, then 111 s of quiet: under a tenth of the hole.
     levels = _with([-60.0] * 2400, 0, 8, SPEECH)
