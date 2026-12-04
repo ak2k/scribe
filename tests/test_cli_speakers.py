@@ -583,6 +583,33 @@ def test_a_stale_sidecar_another_run_removes_first_is_no_error(
     assert (tmp_path / "inline.md").is_file()
 
 
+def test_a_sidecar_the_input_links_to_is_kept_when_replaced_during_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "inline.speakers.json"
+    _written(tmp_path, (3, 30)).rename(target)
+    staged = tmp_path / "inline.json"
+    staged.symlink_to(target)
+    data = target.read_bytes()
+    lstat = Path.lstat
+
+    def replaced(self: Path) -> os.stat_result:
+        found = lstat(self)
+        if self.name == target.name:
+            # A producer swaps a new transcript in under the name after each look.
+            fresh = tmp_path / "fresh.json"
+            fresh.write_bytes(data)
+            os.replace(fresh, target)
+        return found
+
+    monkeypatch.setattr(Path, "lstat", replaced)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert result.exit_code == 0, result.output
+    assert target.is_file()
+
+
 def test_a_directory_at_the_sidecar_path_is_left_alone_without_the_pass(tmp_path: Path) -> None:
     staged = _written(tmp_path, (3, 30))
     (tmp_path / "inline.speakers.json").mkdir()

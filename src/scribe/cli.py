@@ -1235,6 +1235,9 @@ def _resolves_through(input_path: Path, path: Path) -> bool:
         except FileNotFoundError:
             # A /proc fd link to a pipe, as <(...) passes, names no path.
             return False
+        # unlink removes a name, and a file replaced under the sidecar's name keeps it.
+        if part == path.name and os.path.samestat(resolved.stat(), directory):
+            return True
         # A link's relative target resolves from its own directory, so a hard
         # link to it in another directory is a different link.
         if os.path.samestat(entry, found) and (
