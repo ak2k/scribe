@@ -508,6 +508,28 @@ def test_a_stale_sidecar_link_the_input_resolves_through_is_not_removed(
     assert staged.is_file()
 
 
+def test_a_stale_sidecar_hard_linked_to_the_input_link_in_another_directory_goes(
+    tmp_path: Path,
+) -> None:
+    source, out = tmp_path / "source", tmp_path / "out"
+    source.mkdir()
+    out.mkdir()
+    _written(source, (3, 30)).rename(source / "data.json")
+    staged = source / "inline.json"
+    staged.symlink_to("data.json")
+    unrelated = out / "data.json"
+    unrelated.write_text("{}\n", encoding="utf-8")
+    sidecar = out / "inline.speakers.json"
+    os.link(staged, sidecar, follow_symlinks=False)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers", "--out-dir", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert not sidecar.is_symlink()
+    assert staged.is_file()
+    assert unrelated.read_text(encoding="utf-8") == "{}\n"
+
+
 def test_a_directory_at_the_sidecar_path_is_left_alone_without_the_pass(tmp_path: Path) -> None:
     staged = _written(tmp_path, (3, 30))
     (tmp_path / "inline.speakers.json").mkdir()

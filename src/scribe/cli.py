@@ -1218,7 +1218,7 @@ _MAX_LINKS = 40
 
 def _resolves_through(input_path: Path, path: Path) -> bool:
     """Whether resolving input_path, one component at a time, meets the entry at path."""
-    found = path.lstat()
+    found, directory = path.lstat(), path.parent.stat()
     resolved, pending, links = Path("/"), list(reversed(input_path.absolute().parts)), 0
     while pending:
         part = pending.pop()
@@ -1227,7 +1227,11 @@ def _resolves_through(input_path: Path, path: Path) -> bool:
             continue
         here = resolved / part
         entry = here.lstat()
-        if os.path.samestat(entry, found):
+        # A link's relative target resolves from its own directory, so a hard
+        # link to it in another directory is a different link.
+        if os.path.samestat(entry, found) and (
+            not stat.S_ISLNK(entry.st_mode) or os.path.samestat(resolved.stat(), directory)
+        ):
             return True
         if not stat.S_ISLNK(entry.st_mode):
             resolved = here
