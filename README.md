@@ -276,11 +276,20 @@ since they differ per Mac. A plist it cannot read is one warning, and the
 watcher carries on.
 
 `contrib/audio-hijack/scribe-call.ahscript`, the session's Session Stop
-script, transcribes and merges the call's two files and writes its turns.
+script, runs `scribe call-finish MIC APP` (with `--to PUBLISH_TO` when that is
+set), which publishes the call's two files as `call-publish` does, transcribes
+and merges them, and writes its turns. It exits 0 when every step succeeds or
+the pair is already merged (its mic file's `.merged.json` is a file newer than
+the mic file), 3 when another publish holds the lock (nothing done), 2 before
+any step when a transcript or merged path it would write is a directory, a
+recording or the other's path, and otherwise with the exit code of the step
+that failed. A publish that fails for another reason
+is logged, and the steps go on with the files where they are.
 Point the Recorders at a local folder and name the synced one (Google Drive,
 say) in the script's `PUBLISH_TO`: a sync client watching the folder a
 recording grows in uploads partial copies of it over and over during the call.
-At Stop, `scribe call-publish MIC APP --to DIR` moves both files into DIR
+At Stop, `call-finish` first publishes the pair as
+`scribe call-publish MIC APP --to DIR` does, which moves both files into DIR
 whole: each is copied to a `.part` name and checked, given the source's
 creation and modification times, and renamed, and the sources are deleted
 last. It never overwrites a file: when DIR already holds another recording
