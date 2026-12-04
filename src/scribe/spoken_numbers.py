@@ -99,8 +99,10 @@ _CENTURIES = {word: value for word, value in _TEENS.items() if value > _LAST_HOU
 
 _WORD = re.compile(r"[A-Za-z]+")
 # Words join into one number across spaces or one hyphen ("forty-two"), never
-# across punctuation: "five, six" is two numbers.
-_JOIN = re.compile(r"[ \t]+|[ \t]*-[ \t]*")
+# across punctuation: "five, six" is two numbers. A Unicode hyphen or no-break
+# hyphen is a hyphen; a dash is punctuation.
+_HYPHEN = re.compile(r"[-\u2010\u2011]")
+_JOIN = re.compile(rf"[ \t]+|[ \t]*{_HYPHEN.pattern}[ \t]*")
 # A written zero or decimal leaves a bare "hundred" after it what its spoken
 # form leaves it, so "1.5 hundred" and "one point five hundred" compare equal.
 _WRITTEN_BEFORE_HUNDRED = re.compile(r"(?:(?<![\d.,])0|\d\.\d+)[ \t]+(?=(?i:hundred)(?![A-Za-z]))")
@@ -248,7 +250,10 @@ def _is_ordinal_after(words: list[_Word], index: int) -> bool:
 
 def _hyphen_after(text: str, words: list[_Word], index: int) -> bool:
     """Whether a hyphen joins the word at `index` to the next word of its chain."""
-    return 0 <= index < len(words) - 1 and "-" in text[words[index].end : words[index + 1].start]
+    return (
+        0 <= index < len(words) - 1
+        and _HYPHEN.search(text, words[index].end, words[index + 1].start) is not None
+    )
 
 
 def _replacements(

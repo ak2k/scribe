@@ -217,6 +217,15 @@ def test_a_hundred_hyphenated_to_a_zero_before_it_is_checked_as_a_range_end() ->
     )
 
 
+@pytest.mark.parametrize("hyphen", ["\u2010", "\u2011"], ids=["hyphen", "no_break_hyphen"])
+def test_a_hundred_joined_by_a_unicode_hyphen_to_the_next_word_after_a_quantifier_is_checked(
+    hyphen: str,
+) -> None:
+    assert verify_numbers(
+        f"I brought a few hundred{hyphen}dollar bills", "I brought a few bills"
+    ) == NumberDiff(missing=["100"], checked=1)
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 
