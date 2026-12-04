@@ -1550,3 +1550,12 @@ def test_a_hung_drift_notifier_delays_no_start(tmp_path: Path) -> None:
     assert mac.verbs() == ["start", "stop"]
     assert mac.opens[0][0] == 3.0
     assert hung.wait(10.0)
+
+
+def test_session_drift_refuses_a_null_automation_section() -> None:
+    # Only the binary format can hold a null.
+    data = plistlib.dumps(
+        {"modelItems": [_pinned_session() | {"automations": None}]}, fmt=plistlib.FMT_BINARY
+    )
+    with pytest.raises(ValueError, match=r"Sessions\.plist"):
+        call_watch.session_drift(data, "Call")
