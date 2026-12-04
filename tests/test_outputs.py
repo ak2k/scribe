@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import errno
+import os
 from pathlib import Path
 
 import pytest
@@ -7,7 +9,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from scribe.errors import InputValidationError
-from scribe.outputs import plan_outputs, sibling
+from scribe.outputs import plan_outputs, prove_writable, sibling
 
 
 def _input(tmp_path: Path) -> Path:
@@ -129,6 +131,30 @@ def test_a_parent_that_is_a_file_is_refused_even_when_missing_ones_are_accepted(
             {"the input": _input(tmp_path)},
             missing_parent_ok=True,
         )
+
+
+def test_an_append_only_output_is_not_proven_writable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An append-only file (macOS uappnd) opens for appending but refuses the
+    # truncating open that writes it in place.
+    locked = tmp_path / "out.json"
+    locked.write_text("{}\n", encoding="utf-8")
+    real_open = os.open
+
+    def append_only_open(path: os.PathLike[str] | str, flags: int, *args: int) -> int:
+        if Path(path) == locked and flags & os.O_WRONLY and not flags & os.O_APPEND:
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", append_only_open)
+    refused: list[str] = []
+    try:
+        prove_writable(plan_outputs({"--out": locked}, {}))
+    except InputValidationError as exc:
+        refused.append(str(exc))
+
+    assert refused == [f"cannot write {locked}: [Errno 1] Operation not permitted: '{locked}'"]
 
 
 @given(st.lists(st.from_regex(r"[a-z]{1,8}", fullmatch=True), min_size=1, max_size=6))
