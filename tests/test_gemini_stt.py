@@ -827,3 +827,13 @@ def test_retime_keeps_an_unanchored_word_before_a_seam_copy_of_a_phrase_once() -
         ("ship", 599.0),
         ("it", 599.3),
     ]
+
+
+def test_retime_keeps_a_seam_copy_of_a_phrase_that_recurs_at_the_next_seam() -> None:
+    copies = [("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)]
+    anchor = _anchor(*copies, ("ship", 1195.2), ("it", 1195.5)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 600.0), Chunk(1190.0, 20.0)]
+
+    words = retime(chunks, [["Ship it, ship it."], ["Ship it."], ["Ship it."]], anchor)
+
+    assert [(word.text, word.start) for word in words] == [*copies, ("ship", 1195.2), ("it", 1195.5)]
