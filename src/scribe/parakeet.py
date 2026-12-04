@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,7 @@ from scribe.schema import Engine, FiniteFloat, Transcript, Word
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from types import FrameType
 
     from scribe.schema import Source
 
@@ -124,6 +126,29 @@ def _host() -> tuple[str, str]:
     return platform.system(), platform.machine()
 
 
+def _exit_on_terminating_signals() -> dict[
+    int, Callable[[int, FrameType | None], object] | int | None
+]:
+    """Make SIGTERM and SIGHUP raise `SystemExit(128 + signal)`; return the handlers they replace.
+
+    Python's default for both ends the process on the spot, with the child's
+    group running on and `TemporaryDirectory` uncleaned. Only the main thread
+    can install a handler, so any other thread gets none.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+
+    def exit_with(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    return {
+        signum: signal.signal(signum, exit_with)
+        for signum in (signal.SIGTERM, signal.SIGHUP)
+        # An ignored signal stays ignored: under nohup a SIGHUP must not end the run.
+        if signal.getsignal(signum) != signal.SIG_IGN
+    }
+
+
 def run_in_own_group(
     argv: list[str], *, env: dict[str, str], timeout: float
 ) -> subprocess.CompletedProcess[str]:
@@ -140,13 +165,18 @@ def run_in_own_group(
         errors="replace",
         start_new_session=True,
     ) as process:
+        previous = _exit_on_terminating_signals()
         try:
             stdout, stderr = process.communicate(timeout=timeout)
-        # BaseException: a Ctrl-C at the terminal no longer reaches a new session.
+        # BaseException: a Ctrl-C at the terminal no longer reaches a new session,
+        # and a SIGTERM or SIGHUP arrives here as the SystemExit its handler raises.
         except BaseException:
             with contextlib.suppress(OSError):
                 os.killpg(process.pid, signal.SIGKILL)
             raise
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
     return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
