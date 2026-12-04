@@ -13,6 +13,7 @@ import bisect
 import math
 import re
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import groupby
 from typing import TYPE_CHECKING, Literal
 
@@ -244,6 +245,13 @@ def _backchannel_only(tokens: Sequence[str]) -> bool:
     return True
 
 
+def _paused(earlier: float, later: float) -> bool:
+    # Compared exactly in the decimal times as written. Float subtraction can
+    # leave a pause of exactly _PAUSE_S short of it, by more at later times, and
+    # rounding that error away also counts a pause just short as long enough.
+    return Fraction(repr(later)) - Fraction(repr(earlier)) >= Fraction(repr(_PAUSE_S))
+
+
 def _runs(indices: Sequence[int]) -> list[list[int]]:
     runs: list[list[int]] = []
     for index in indices:
@@ -352,13 +360,10 @@ class _Ballot:
         # word between the two; inside one word the run follows that whole word.
         between = self.backbone[before.word + 1 : after.word]
         preceding = [self.backbone[before.word], *(w for w in between if w.start <= first.start)]
-        # Rounded to the nanosecond, finer than word times are given and coarser
-        # than subtraction's error: that can leave a pause of exactly _PAUSE_S
-        # just short.
         return (
             any(word.text.endswith((".", "?", "!")) for word in preceding)
-            or round(first.start - before.end, 9) >= _PAUSE_S
-            or round(after.start - last.end, 9) >= _PAUSE_S
+            or _paused(before.end, first.start)
+            or _paused(last.end, after.start)
         )
 
     def insertions(self) -> dict[int, list[int]]:

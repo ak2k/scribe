@@ -152,6 +152,27 @@ def test_a_backchannel_just_short_of_the_pause_is_inserted(
     assert _texts(vote_words(backbone, said, said)) == ["the", "right", "file"]
 
 
+@pytest.mark.parametrize(
+    ("so", "right", "then", "voted"),
+    [
+        ((0.0, 0.4), (0.6999999996, 0.9), (1.0, 1.3), ["so", "right", "then"]),
+        ((0.0, 0.4), (0.45, 0.6), (0.8999999996, 1.3), ["so", "right", "then"]),
+        ((8388608.0, 8388608.3), (8388608.6, 8388608.9), (8388608.95, 8388609.2), ["so", "then"]),
+        ((8388607.0, 8388608.0), (8388608.05, 8388608.3), (8388608.6, 8388609.0), ["so", "then"]),
+    ],
+    ids=["short-before", "short-after", "exact-before-late", "exact-after-late"],
+)
+def test_a_pause_at_the_threshold_is_measured_in_the_times_as_given(
+    so: tuple[float, float], right: tuple[float, float], then: tuple[float, float], voted: list[str]
+) -> None:
+    # A pause 0.4 ns short of 0.3 s, or of exactly 0.3 s at times whose float
+    # subtraction falls over 0.5 ns short, on one side; under 0.1 s on the other.
+    backbone = _words(("so", *so), ("then", *then))
+    said = _words(("so", *so), ("right", *right), ("then", *then))
+
+    assert _texts(vote_words(backbone, said, said)) == voted
+
+
 @pytest.mark.parametrize("mark", [".", "...", "?", "!"])
 def test_a_backchannel_after_a_sentence_end_written_as_its_own_word_is_not_inserted(
     mark: str,
