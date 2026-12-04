@@ -357,9 +357,19 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
     def values(start: int, stop: int) -> list[str]:
         return _numeric_tokens(text[words[start].start() : words[stop - 1].end()])
 
+    def parts_nothing(cut: int, stop: int) -> bool:
+        return values(0, stop) == values(0, cut) + values(cut, stop)
+
+    def beyond(stop: int) -> int:
+        return min(stop + _NUMBER_WINDOW, len(words))
+
     for cut in range(ceiling, 0, -1):
-        stop = min(cut + _NUMBER_WINDOW, len(words))
-        if values(0, stop) == values(0, cut) + values(cut, stop):
+        stop = beyond(cut)
+        # The window ends where it parts no value either: a value it cuts short
+        # can read as a repeat of the one before the cut.
+        while stop < len(words) and not parts_nothing(stop, beyond(stop)):
+            stop = beyond(stop)
+        if parts_nothing(cut, stop):
             return cut
     return ceiling
 

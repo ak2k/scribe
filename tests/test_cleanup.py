@@ -164,6 +164,22 @@ def test_a_word_level_split_keeps_the_values_the_number_check_counts(
     assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
 
 
+def test_a_word_level_split_reads_a_value_past_the_window_whole() -> None:
+    # The second amount runs past the twelve words after the cut, and its first
+    # twelve words read as a repeat of the first amount.
+    text = (
+        "the two totals printed on the final report for this quarter were 1,234,560, one million"
+        " two hundred and thirty four thousand five hundred and sixty seven in total"
+    )
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=13) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= 13 for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
+
+
 def test_a_turn_longer_than_the_ceiling_splits_between_sentences() -> None:
     turns = _turns([("A", "One two three. Four five. Six seven eight nine ten. Eleven.")])
 
