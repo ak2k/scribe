@@ -530,6 +530,35 @@ def test_a_stale_sidecar_hard_linked_to_the_input_link_in_another_directory_goes
     assert unrelated.read_text(encoding="utf-8") == "{}\n"
 
 
+@pytest.mark.parametrize("as_link", [False, True], ids=["file", "link"])
+def test_a_stale_sidecar_goes_when_the_input_is_a_pipe(tmp_path: Path, as_link: bool) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    kept = tmp_path / "kept.json"
+    kept.write_text("{}\n", encoding="utf-8")
+    read_end, write_end = os.pipe()
+    os.write(write_end, _written(tmp_path, (3, 30)).read_bytes())
+    os.close(write_end)
+    # What a shell's process substitution, <(...), passes.
+    staged = Path(f"/dev/fd/{read_end}")
+    sidecar = out / f"{read_end}.speakers.json"
+    if as_link:
+        sidecar.symlink_to(kept)
+    else:
+        sidecar.write_text("{}\n", encoding="utf-8")
+    try:
+        result = runner.invoke(
+            app, ["turns", str(staged), "--no-llm-speakers", "--out-dir", str(out)]
+        )
+    finally:
+        os.close(read_end)
+
+    assert result.exit_code == 0, result.output
+    assert not sidecar.is_symlink()
+    assert not sidecar.exists()
+    assert kept.read_text(encoding="utf-8") == "{}\n"
+
+
 def test_a_directory_at_the_sidecar_path_is_left_alone_without_the_pass(tmp_path: Path) -> None:
     staged = _written(tmp_path, (3, 30))
     (tmp_path / "inline.speakers.json").mkdir()

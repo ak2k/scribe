@@ -1226,7 +1226,11 @@ def _resolves_through(input_path: Path, path: Path) -> bool:
             resolved = resolved.parent
             continue
         here = resolved / part
-        entry = here.lstat()
+        try:
+            entry = here.lstat()
+        except FileNotFoundError:
+            # A /proc fd link to a pipe, as <(...) passes, names no path.
+            return False
         # A link's relative target resolves from its own directory, so a hard
         # link to it in another directory is a different link.
         if os.path.samestat(entry, found) and (
