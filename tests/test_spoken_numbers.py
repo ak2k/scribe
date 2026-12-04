@@ -397,3 +397,10 @@ def test_a_sign_dropped_after_any_word_but_a_tolerance_is_reported(
 def test_a_hyphen_between_numbers_is_not_a_sign(before: str, after: str, tokens: list[str]) -> None:
     assert verify_numbers(before, after) == NumberDiff(checked=len(tokens))
     assert verify_numbers(before, "") == NumberDiff(missing=tokens, checked=len(tokens))
+
+
+def test_negative_after_a_number_is_a_sign_whose_loss_is_reported() -> None:
+    assert verify_numbers("five negative three", "5, -3") == NumberDiff(checked=2)
+    assert verify_numbers("five negative three", "5, 3") == NumberDiff(
+        missing=["-3"], added=["3"], checked=2
+    )
