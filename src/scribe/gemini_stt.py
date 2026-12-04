@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import bisect
 import difflib
-import itertools
 import math
 import os
 import re
@@ -271,24 +270,36 @@ def norm_tokens(text: str) -> list[str]:
 def _matched_pairs(
     tokens: Sequence[str], window: Sequence[str], starts: Sequence[float], first: float, last: float
 ) -> tuple[dict[int, int], dict[int, int]]:
-    # A forward match binds a run the window holds twice to its earlier copy, which near a
-    # seam can lie in a neighbor's half of the overlap. Each block takes the equal copy, in
-    # order with its neighbors, with the most anchors in first..last; a tie keeps its own.
-    forward: dict[int, int] = {}
-    moved: dict[int, int] = {}
-    floor = 0
+    # A forward match binds a word the window holds twice to its earlier copy, which near a
+    # seam can lie in a neighbor's half of the overlap. The matched words then take equal
+    # anchors, in order, that put the most of them in first..last; a tie keeps forward ones.
     blocks = difflib.SequenceMatcher(None, tokens, window, autojunk=False).get_matching_blocks()
-    for block, after in itertools.pairwise(blocks):
-        size = block.size
-        run = tokens[block.a : block.a + size]
-        copies = [at for at in range(floor, after.b - size + 1) if window[at : at + size] == run]
-        best = max(
-            copies,
-            key=lambda at: (sum(first <= t < last for t in starts[at : at + size]), at == block.b),
-        )
-        floor = best + size
-        forward.update((block.a + step, block.b + step) for step in range(size))
-        moved.update((block.a + step, best + step) for step in range(size))
+    forward = {block.a + step: block.b + step for block in blocks for step in range(block.size)}
+    copies: dict[str, list[int]] = {}
+    for at, token in enumerate(window):
+        copies.setdefault(token, []).append(at)
+    order = sorted(forward)
+    # Per matched word, each anchor it can take: the best score up to it and the previous
+    # word's anchor on that path. One anchor inside outweighs every forward anchor kept.
+    chain: list[dict[int, tuple[int, int]]] = []
+    for position in order:
+        cells: dict[int, tuple[int, int]] = {}
+        prior = list(chain[-1].items()) if chain else []
+        reach, via, scan = -1 if chain else 0, -1, 0
+        for at in copies[tokens[position]]:
+            while scan < len(prior) and prior[scan][0] < at:
+                if prior[scan][1][0] > reach:
+                    reach, via = prior[scan][1][0], prior[scan][0]
+                scan += 1
+            if reach >= 0:
+                gain = (len(order) + 1) * (first <= starts[at] < last) + (at == forward[position])
+                cells[at] = (reach + gain, via)
+        chain.append(cells)
+    moved: dict[int, int] = {}
+    at = max(chain[-1], key=lambda end: chain[-1][end][0]) if chain else -1
+    for position, cells in zip(reversed(order), reversed(chain), strict=True):
+        moved[position] = at
+        at = cells[at][1]
     return forward, moved
 
 

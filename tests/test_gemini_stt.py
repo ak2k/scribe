@@ -841,3 +841,27 @@ def test_retime_keeps_a_seam_copy_of_a_phrase_that_recurs_at_the_next_seam() -> 
         ("ship", 1195.2),
         ("it", 1195.5),
     ]
+
+
+SHIP_IT_TWICE = [("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)]
+
+
+@pytest.mark.parametrize(
+    ("replies", "said", "kept"),
+    [
+        pytest.param(
+            [["Ship it, ship it."], ["Ship it."]],
+            [*SHIP_IT_TWICE[:3], ("uh", 599.2), ("it", 599.4)],
+            [*SHIP_IT_TWICE[:3], ("it", 599.4)],
+            id="anchor-filler-inside-the-later-copy",
+        ),
+    ],
+)
+def test_retime_keeps_each_word_around_a_phrase_said_twice_at_a_chunk_seam_once(
+    replies: list[list[str]], said: list[tuple[str, float]], kept: list[tuple[str, float]]
+) -> None:
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, replies, _anchor(*said).words)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == kept
