@@ -268,18 +268,6 @@ def _replacements(
             found.append((words[index].start, words[paired[1] - 1].end, paired[0]))
             index = last_end = paired[1]
             continue
-        # A bare "hundred" right after a quantifier, a number, a decimal or
-        # "zero" modifies what came before; it is not a new 100, and neither is
-        # a repeat of it ("a couple hundred hundred"). A hyphen to either
-        # neighbor makes it a range end ("zero-hundred") or part of a compound
-        # ("a few hundred-dollar bills"), which is a 100.
-        if (
-            _at(words, index) == "hundred"
-            and (last_end == index or (index > 0 and words[index - 1].text in _QUANTIFIERS))
-            and not (_hyphen_after(text, words, index - 1) or _hyphen_after(text, words, index))
-        ):
-            index = last_end = index + 1
-            continue
         parsed = _cardinal(words, index)
         if parsed is None:
             index += 1
@@ -291,8 +279,20 @@ def _replacements(
         # for; "one hundred", "one point five" or "minus one" still count.
         signed = index > 0 and words[index - 1].text in _SIGNS
         lone_one = value == 1 and value_end == index + 1 and not fraction and not signed
+        # A bare "hundred" right after a quantifier, a number, a decimal or
+        # "zero" modifies what came before; it is not a new 100, and neither is
+        # a repeat of it ("a couple hundred hundred"). One that opens a longer
+        # number ("a few hundred thousand") is read whole. A hyphen to either
+        # neighbor makes it a range end ("zero-hundred") or part of a compound
+        # ("a few hundred-dollar bills"), which is a 100.
+        bare_hundred = (
+            end == index + 1
+            and _at(words, index) == "hundred"
+            and (last_end == index or (index > 0 and words[index - 1].text in _QUANTIFIERS))
+            and not (_hyphen_after(text, words, index - 1) or _hyphen_after(text, words, index))
+        )
         # The tail of an ordinal ("twenty-first") is a position, not a count.
-        if not lone_one and not _is_ordinal_after(words, end):
+        if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end):
             found.append((words[index].start, words[end - 1].end, f"{value}{fraction}"))
         index = last_end = end
     return found
@@ -309,7 +309,8 @@ def digitize(text: str) -> str:
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first"), and a bare "hundred" right
     after a quantifier or a number ("a couple hundred", "zero hundred",
-    "1.5 hundred") that no hyphen joins to a neighbor ("zero-hundred",
+    "1.5 hundred") that opens no longer number ("a few hundred thousand")
+    and that no hyphen joins to a neighbor ("zero-hundred",
     "hundred-dollar"). The rule only has to be the same on both sides of
     the check; it is deliberately narrow where a word is more often prose
     than a count.

@@ -232,6 +232,29 @@ def test_a_repeated_bare_hundred_after_a_quantifier_is_not_a_100() -> None:
     ) == NumberDiff(checked=0)
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        (
+            "a few hundred thousand people",
+            "a few people",
+            NumberDiff(missing=["100000"], checked=1),
+        ),
+        (
+            "a few hundred and fifty thousand",
+            "fifty thousand",
+            NumberDiff(missing=["150000"], added=["50000"], checked=1),
+        ),
+        ("1.5 hundred thousand", "1.5", NumberDiff(missing=["100000"], checked=2)),
+        ("zero hundred and five", "zero", NumberDiff(missing=["105"], checked=2)),
+    ],
+)
+def test_a_hundred_that_opens_a_longer_number_after_a_quantifier_or_number_is_checked(
+    before: str, after: str, expected: NumberDiff
+) -> None:
+    assert verify_numbers(before, after) == expected
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 
