@@ -9,6 +9,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -604,6 +605,10 @@ class _EndError(Exception):
     pass
 
 
+def _inline(job: Callable[[], None]) -> None:
+    job()
+
+
 OPEN_PREFIX = ("/usr/bin/open", "-g", "-b", "com.rogueamoeba.audiohijack")
 
 
@@ -625,6 +630,7 @@ class FakeMac:
     check_error: Exception | None = None
     notify_error: Exception | None = None
     plist: Path | None = None
+    background: Callable[[Callable[[], None]], None] = _inline
     marker_seen_at_open: list[str | None] = field(default_factory=list[str | None])
     opens: list[tuple[float, str, str]] = field(default_factory=list[tuple[float, str, str]])
     notifications: list[str] = field(default_factory=list[str])
@@ -698,6 +704,7 @@ class FakeMac:
                 poll_seconds=1.0,
                 timings=TIMINGS,
                 sessions_plist=self.plist,
+                background=self.background,
             )
         return cast("list[dict[str, Any]]", logs)
 
@@ -1510,3 +1517,36 @@ def test_a_drift_whose_notification_failed_is_notified_at_the_next_check(tmp_pat
     logs = mac.run()
     assert [log["event"] for log in logs].count("call_watch.notify_failed") == 1
     assert len([text for text in mac.notifications if "Stop automation" in text]) == 1
+
+
+def test_a_hung_drift_notifier_delays_no_start(tmp_path: Path) -> None:
+    mac = FakeMac(
+        tmp_path / "state", call_between(0.0, 8.0), end=60.0, plist=_drifted_plist(tmp_path)
+    )
+    hung = threading.Event()
+
+    def runner(argv: Sequence[str], timeout: float) -> str:
+        if argv[0] != "/usr/bin/osascript":
+            return mac.runner(argv, timeout)
+        if threading.current_thread() is threading.main_thread():
+            # Waited for by the loop, a hung notifier holds it for its whole timeout.
+            mac.now += timeout
+            raise ExternalServiceError("osascript timed out")
+        # Off the loop it stays hung, so it logs nothing into a later test.
+        hung.set()
+        threading.Event().wait()
+        return ""
+
+    with capture_logs(), pytest.raises(_EndError):
+        watch(
+            mac.directory,
+            reader=mac.reader,
+            runner=runner,
+            clock=mac.clock,
+            sleep=mac.sleep,
+            poll_seconds=1.0,
+            sessions_plist=mac.plist,
+        )
+    assert mac.verbs() == ["start", "stop"]
+    assert mac.opens[0][0] == 3.0
+    assert hung.wait(10.0)

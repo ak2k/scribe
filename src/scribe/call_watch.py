@@ -7,13 +7,16 @@ sync loop wires them together, since nothing here is concurrent.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import json
 import plistlib
+import queue
 import struct
+import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import cache
 from importlib import resources
@@ -790,6 +793,26 @@ def require_macos(platform: str) -> None:
         raise UnsupportedPlatformError("call-watch runs only on macOS")
 
 
+class _Worker:
+    """Runs jobs one at a time on a daemon thread, so the poll loop never waits for one."""
+
+    def __init__(self) -> None:
+        # A waiting check reads the plist when it runs, so it covers any asked for meanwhile.
+        self._jobs: queue.Queue[Callable[[], None]] = queue.Queue(maxsize=1)
+        self._thread: threading.Thread | None = None
+
+    def __call__(self, job: Callable[[], None]) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="call-watch-drift", daemon=True)
+            self._thread.start()
+        with contextlib.suppress(queue.Full):
+            self._jobs.put_nowait(job)
+
+    def _run(self) -> None:
+        while True:
+            self._jobs.get()()
+
+
 @dataclass
 class _Edges:
     """The watcher's side effects. None of them may end the loop."""
@@ -802,6 +825,7 @@ class _Edges:
     marker_failing: bool = False
     plist_failing: bool = False
     drift_seen: frozenset[str] = frozenset()
+    background: Callable[[Callable[[], None]], None] = field(default_factory=_Worker)
 
     @property
     def _marker_path(self) -> Path:
@@ -886,11 +910,15 @@ class _Edges:
         return True
 
     def check_drift(self) -> None:
+        """Have the session compared in the background: a slow plist or notifier delays no start."""
+        plist = self.sessions_plist
+        if plist is not None:
+            self.background(lambda: self._check_drift(plist))
+
+    def _check_drift(self, plist: Path) -> None:
         """Warn of each way the session drifts from the shipped shape; notify each once."""
-        if self.sessions_plist is None:
-            return
         try:
-            lines = session_drift(self.sessions_plist.read_bytes(), self.session)
+            lines = session_drift(plist.read_bytes(), self.session)
         except (OSError, ValueError) as exc:
             if not self.plist_failing:
                 _logger().warning(
@@ -962,6 +990,7 @@ def watch(
     sleep: Callable[[float], None] = time.sleep,
     poll_seconds: float = POLL_SECONDS,
     sessions_plist: Path | None = None,
+    background: Callable[[Callable[[], None]], None] | None = None,
 ) -> NoReturn:
     """Watch who holds input, and start and stop `session` to match, until killed.
 
@@ -976,12 +1005,13 @@ def watch(
         sleep: Waits between polls.
         poll_seconds: The time between polls.
         sessions_plist: Audio Hijack's Sessions.plist, read to warn of drift; None skips it.
+        background: Runs each drift check; None runs them on one daemon thread.
 
     Raises:
         ExternalServiceError: the state directory cannot be used.
 
     """
-    edges = _Edges(directory, session, runner, sessions_plist)
+    edges = _Edges(directory, session, runner, sessions_plist, background=background or _Worker())
     edges.load_marker()
     edges.check_drift()
     state = restored_state(edges.saved)
