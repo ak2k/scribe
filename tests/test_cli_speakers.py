@@ -474,6 +474,224 @@ def test_a_stale_sidecar_link_goes_and_its_target_stays(tmp_path: Path) -> None:
     assert target.read_text(encoding="utf-8") == "{}\n"
 
 
+def test_a_stale_sidecar_that_is_the_input_is_not_removed(tmp_path: Path) -> None:
+    written = _written(tmp_path, (3, 30))
+    target = tmp_path / "inline.speakers.json"
+    written.rename(target)
+    staged = tmp_path / "inline.json"
+    staged.symlink_to(target)
+
+    runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert target.is_file()
+
+
+@pytest.mark.parametrize(
+    ("hop_to", "staged_to"),
+    [("store/data.json", "inline.speakers.json"), ("store", "inline.speakers.json/data.json")],
+    ids=["as-a-link-in-its-chain", "as-a-directory-on-its-path"],
+)
+def test_a_stale_sidecar_link_the_input_resolves_through_is_not_removed(
+    tmp_path: Path, hop_to: str, staged_to: str
+) -> None:
+    (tmp_path / "store").mkdir()
+    _written(tmp_path, (3, 30)).rename(tmp_path / "store" / "data.json")
+    hop = tmp_path / "inline.speakers.json"
+    hop.symlink_to(hop_to)
+    staged = tmp_path / "inline.json"
+    staged.symlink_to(staged_to)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert result.exit_code == 0, result.output
+    assert hop.is_symlink()
+    assert staged.is_file()
+
+
+def test_a_stale_sidecar_hard_linked_to_the_input_link_in_another_directory_goes(
+    tmp_path: Path,
+) -> None:
+    source, out = tmp_path / "source", tmp_path / "out"
+    source.mkdir()
+    out.mkdir()
+    _written(source, (3, 30)).rename(source / "data.json")
+    staged = source / "inline.json"
+    staged.symlink_to("data.json")
+    unrelated = out / "data.json"
+    unrelated.write_text("{}\n", encoding="utf-8")
+    sidecar = out / "inline.speakers.json"
+    os.link(staged, sidecar, follow_symlinks=False)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers", "--out-dir", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert not sidecar.is_symlink()
+    assert staged.is_file()
+    assert unrelated.read_text(encoding="utf-8") == "{}\n"
+
+
+@pytest.mark.parametrize("as_link", [False, True], ids=["file", "link"])
+def test_a_stale_sidecar_goes_when_the_input_is_a_pipe(tmp_path: Path, as_link: bool) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    kept = tmp_path / "kept.json"
+    kept.write_text("{}\n", encoding="utf-8")
+    read_end, write_end = os.pipe()
+    os.write(write_end, _written(tmp_path, (3, 30)).read_bytes())
+    os.close(write_end)
+    # What a shell's process substitution, <(...), passes.
+    staged = Path(f"/dev/fd/{read_end}")
+    sidecar = out / f"{read_end}.speakers.json"
+    if as_link:
+        sidecar.symlink_to(kept)
+    else:
+        sidecar.write_text("{}\n", encoding="utf-8")
+    try:
+        result = runner.invoke(
+            app, ["turns", str(staged), "--no-llm-speakers", "--out-dir", str(out)]
+        )
+    finally:
+        os.close(read_end)
+
+    assert result.exit_code == 0, result.output
+    assert not sidecar.is_symlink()
+    assert not sidecar.exists()
+    assert kept.read_text(encoding="utf-8") == "{}\n"
+
+
+def test_a_stale_sidecar_another_run_removes_first_is_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = _written(tmp_path, (3, 30))
+    sidecar = tmp_path / "inline.speakers.json"
+    sidecar.write_text("{}\n", encoding="utf-8")
+    is_file = Path.is_file
+
+    def raced(self: Path) -> bool:
+        found = is_file(self)
+        if self == sidecar:
+            # The other run's removal lands just after this run's check.
+            self.unlink(missing_ok=True)
+        return found
+
+    monkeypatch.setattr(Path, "is_file", raced)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert result.exit_code == 0, result.output
+    assert not sidecar.exists()
+    assert (tmp_path / "inline.md").is_file()
+
+
+def test_a_sidecar_the_input_links_to_is_kept_when_replaced_during_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "inline.speakers.json"
+    _written(tmp_path, (3, 30)).rename(target)
+    staged = tmp_path / "inline.json"
+    staged.symlink_to(target)
+    data = target.read_bytes()
+    lstat = Path.lstat
+
+    def replaced(self: Path) -> os.stat_result:
+        found = lstat(self)
+        if self.name == target.name:
+            # A producer swaps a new transcript in under the name after each look.
+            fresh = tmp_path / "fresh.json"
+            fresh.write_bytes(data)
+            fresh.replace(target)
+        return found
+
+    monkeypatch.setattr(Path, "lstat", replaced)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert result.exit_code == 0, result.output
+    assert target.is_file()
+
+
+def test_a_stale_sidecar_that_is_the_last_name_of_a_descriptor_input_is_not_removed(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    written = _written(tmp_path, (3, 30))
+    descriptor = os.open(written, os.O_RDONLY)
+    sidecar = out / f"{descriptor}.speakers.json"
+    os.link(written, sidecar)
+    written.unlink()
+    try:
+        result = runner.invoke(
+            app, ["turns", f"/dev/fd/{descriptor}", "--no-llm-speakers", "--out-dir", str(out)]
+        )
+    finally:
+        os.close(descriptor)
+
+    assert sidecar.is_file()
+    assert result.exit_code == 0, result.output
+
+
+def test_a_sidecar_the_input_links_to_is_kept_when_its_link_path_breaks_mid_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "inline.speakers.json"
+    _written(tmp_path, (3, 30)).rename(target)
+    hop = tmp_path / "hop"
+    hop.mkdir()
+    staged = tmp_path / "inline.json"
+    staged.symlink_to("hop/../inline.speakers.json")
+
+    def hop_removed(_plan: object) -> None:
+        # After the read, a directory only the link's text names goes away.
+        hop.rmdir()
+
+    monkeypatch.setattr("scribe.cli.prove_writable", hop_removed)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert target.is_file()
+    assert result.exit_code == 2, result.output
+
+
+def test_a_stale_sidecar_hard_linked_to_a_directory_link_on_the_input_path_goes(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    store.mkdir()
+    _written(store, (3, 30)).rename(store / "talk.json")
+    alias = tmp_path / "alias"
+    alias.symlink_to(store)
+    sidecar = tmp_path / "talk.speakers.json"
+    os.link(alias, sidecar, follow_symlinks=False)
+
+    result = runner.invoke(
+        app, ["turns", str(alias / "talk.json"), "--no-llm-speakers", "--out-dir", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert not sidecar.is_symlink()
+    assert (alias / "talk.json").is_file()
+
+
+def test_a_stale_sidecar_link_the_input_names_in_another_case_is_not_removed(
+    tmp_path: Path,
+) -> None:
+    _written(tmp_path, (3, 30)).rename(tmp_path / "data.json")
+    hop = tmp_path / "inline.speakers.json"
+    hop.symlink_to("data.json")
+    spelled = tmp_path / "Inline.Speakers.json"
+    if not spelled.is_symlink():
+        # What a case-insensitive file system finds there: the same entry.
+        os.link(hop, spelled, follow_symlinks=False)
+    staged = tmp_path / "inline.json"
+    staged.symlink_to(spelled.name)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert result.exit_code == 0, result.output
+    assert hop.is_symlink()
+
+
 def test_a_directory_at_the_sidecar_path_is_left_alone_without_the_pass(tmp_path: Path) -> None:
     staged = _written(tmp_path, (3, 30))
     (tmp_path / "inline.speakers.json").mkdir()
