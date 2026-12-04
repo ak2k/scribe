@@ -1619,3 +1619,23 @@ def test_call_sweep_checks_each_call_again_just_before_it_finishes_it(
     assert result.exit_code == 0, result.output
     left = {"marker": second, "touch": second, "merged": published}[change]
     assert [(m, a) for m, a, _ in seen] == [p for p in (first, second, published) if p != left]
+
+
+def test_call_sweep_finishes_a_published_pair_whose_merged_md_is_a_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    # Only a file is the turns a finished call wrote; a newer directory there is not.
+    turns = published[0].with_suffix(".merged.md")
+    turns.mkdir()
+    stamp = published[0].stat().st_mtime_ns + 10**9
+    os.utime(turns, ns=(stamp, stamp))
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(*published, None)]

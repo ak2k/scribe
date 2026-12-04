@@ -107,8 +107,10 @@ def _file_mtime(path: Path) -> float | None:
 
 
 def _merged(job: Unfinished) -> bool:
+    # Only a file is the turns a finished call wrote.
     try:
-        return job.mic.with_suffix(".merged.md").stat().st_mtime_ns > job.mic.stat().st_mtime_ns
+        turns = job.mic.with_suffix(".merged.md").stat()
+        return stat.S_ISREG(turns.st_mode) and turns.st_mtime_ns > job.mic.stat().st_mtime_ns
     except OSError:
         return False
 
