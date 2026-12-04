@@ -119,6 +119,17 @@ def test_a_word_level_split_keeps_a_number_with_its_unit_or_sign(text: str, max_
     assert (diff.missing, diff.added) == ([], [])
 
 
+@pytest.mark.parametrize("max_words", [3, 4])
+def test_a_word_level_split_reads_a_line_break_as_parting_two_amounts(max_words: int) -> None:
+    turn = _turns([("A", "we saw twenty\nfive dollars today")])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=max_words) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= max_words for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
+
+
 def test_a_turn_longer_than_the_ceiling_splits_between_sentences() -> None:
     turns = _turns([("A", "One two three. Four five. Six seven eight nine ten. Eleven.")])
 
