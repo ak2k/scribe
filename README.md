@@ -24,7 +24,9 @@ or adds a word of xAI's only where both agree. Three or more words added in a
 row inside a pause of 2 s or more in xAI's words get no speaker (`turns` labels
 them `Speaker ?`), since xAI may have dropped another speaker's turn there.
 `--out` holds the voted transcript, and each engine's own goes beside it
-(`talk.parakeet.json`, `talk.xai.json`, `talk.gemini.json`). It needs local
+(`talk.parakeet.json`, `talk.xai.json`, `talk.gemini.json`). A run that fails
+after writing one of them removes an earlier run's `--out`, so it does not sit
+beside files it was not voted from. It needs local
 Parakeet (below), `ffmpeg` and `GEMINI_API_KEY` as well, sends the audio to
 Google too, and adds about $0.55 per audio hour, capped by `--max-usd`
 (default $3).
