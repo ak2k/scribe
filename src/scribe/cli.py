@@ -14,6 +14,7 @@ import stat
 import sys
 import tempfile
 import time
+import unicodedata
 from contextlib import contextmanager, redirect_stdout
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -1240,13 +1241,13 @@ def _resolves_through(input_path: Path, path: Path) -> bool:
             # A /proc fd link to a pipe, as <(...) passes, or to a removed file
             # names no path; the input's data was compared above.
             return False
-        # unlink removes a name, and a file replaced under the sidecar's name keeps it.
-        if part == path.name and os.path.samestat(resolved.stat(), directory):
-            return True
-        # A link's relative target resolves from its own directory, so a hard
-        # link to it in another directory is a different link.
-        if os.path.samestat(entry, found) and (
-            not stat.S_ISLNK(entry.st_mode) or os.path.samestat(resolved.stat(), directory)
+        # unlink removes a name, and a file replaced under the sidecar's name keeps
+        # it. A case-insensitive file system finds the sidecar's own entry under
+        # another case or Unicode form of the name, so that form needs its inode.
+        if (
+            _folded(part) == _folded(path.name)
+            and os.path.samestat(resolved.stat(), directory)
+            and (part == path.name or os.path.samestat(entry, found))
         ):
             return True
         if not stat.S_ISLNK(entry.st_mode):
@@ -1258,6 +1259,10 @@ def _resolves_through(input_path: Path, path: Path) -> bool:
         # An absolute target's first part is "/", which the join restarts from.
         pending.extend(reversed(here.readlink().parts))
     return False
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFD", name).casefold()
 
 
 def _write_turn_artifacts(

@@ -653,6 +653,45 @@ def test_a_sidecar_the_input_links_to_is_kept_when_its_link_path_breaks_mid_run(
     assert result.exit_code == 2, result.output
 
 
+def test_a_stale_sidecar_hard_linked_to_a_directory_link_on_the_input_path_goes(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    store.mkdir()
+    _written(store, (3, 30)).rename(store / "talk.json")
+    alias = tmp_path / "alias"
+    alias.symlink_to(store)
+    sidecar = tmp_path / "talk.speakers.json"
+    os.link(alias, sidecar, follow_symlinks=False)
+
+    result = runner.invoke(
+        app, ["turns", str(alias / "talk.json"), "--no-llm-speakers", "--out-dir", str(tmp_path)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert not sidecar.is_symlink()
+    assert (alias / "talk.json").is_file()
+
+
+def test_a_stale_sidecar_link_the_input_names_in_another_case_is_not_removed(
+    tmp_path: Path,
+) -> None:
+    _written(tmp_path, (3, 30)).rename(tmp_path / "data.json")
+    hop = tmp_path / "inline.speakers.json"
+    hop.symlink_to("data.json")
+    spelled = tmp_path / "Inline.Speakers.json"
+    if not spelled.is_symlink():
+        # What a case-insensitive file system finds there: the same entry.
+        os.link(hop, spelled, follow_symlinks=False)
+    staged = tmp_path / "inline.json"
+    staged.symlink_to(spelled.name)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert result.exit_code == 0, result.output
+    assert hop.is_symlink()
+
+
 def test_a_directory_at_the_sidecar_path_is_left_alone_without_the_pass(tmp_path: Path) -> None:
     staged = _written(tmp_path, (3, 30))
     (tmp_path / "inline.speakers.json").mkdir()
