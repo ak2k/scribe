@@ -145,6 +145,48 @@ def test_a_device_given_to_a_file_option_exits_2(
     assert sum(len(backend.calls) for backend in made) == 0
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_holding_bytes_given_to_a_file_option_is_refused_unread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = patch_backend(monkeypatch)
+    staged = _staged(tmp_path)
+    pipe = tmp_path / "pipe.txt"
+    os.mkfifo(pipe)
+    queued = b"Speaker 1=Alice\n"
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    # With both ends open the queued bytes stay readable, as /dev/zero's do
+    # without end: a reader that reads before it checks the type takes them.
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+    writer = os.open(pipe, os.O_WRONLY)
+    codes: dict[str, int] = {}
+    previous = signal.signal(signal.SIGALRM, hung)
+    try:
+        os.write(writer, queued)
+        for option, extra in [
+            ("--speakers-file", ["--speakers-file", str(pipe)]),
+            ("--glossary-file", ["--glossary-file", str(pipe)]),
+            ("--front", ["--curated", str(tmp_path / "copy.md"), "--front", str(pipe)]),
+        ]:
+            signal.alarm(20)
+            try:
+                codes[option] = runner.invoke(app, ["cleanup", str(staged), *extra]).exit_code
+            finally:
+                signal.alarm(0)
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+        os.close(writer)
+    left = os.read(reader, len(queued) + 1)
+    os.close(reader)
+
+    assert codes == {"--speakers-file": 2, "--glossary-file": 2, "--front": 2}
+    assert left == queued
+    assert sum(len(backend.calls) for backend in made) == 0
+
+
 def test_words_no_engine_diarized_are_cleaned_under_speaker_question(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
