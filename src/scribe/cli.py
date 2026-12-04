@@ -2552,6 +2552,69 @@ def call_finish_command(
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
 
 
+@app.command(name="call-sweep")
+def call_sweep_command(
+    folder: Path = typer.Argument(..., metavar="FOLDER", help="The recorder's folder."),
+    to: Path = typer.Option(
+        ..., "--to", metavar="DIR", help="The folder to publish stranded pairs into."
+    ),
+    session: str = typer.Option(
+        "Call", "--session", help="The call-watch session whose recording is left alone."
+    ),
+) -> None:
+    """Finish the calls FOLDER left unfinished, one call-finish each.
+
+    A pair of "Call * mic.mp4" and "... app.mp4" stems whose mic stem was last
+    modified over 10 min ago is finished with --to, unless the call-watch marker of
+    --session says its recording is on. A "*.published.json" receipt under 7 days
+    old whose published mic stem has no "<mic stem>.merged.md" newer than it is
+    finished with its published paths. After a stranded pair publishes, the
+    transcripts, merged.json and merged.md a failed publish left beside it are
+    removed. One call's failure is logged and the sweep goes on. Exits 0, or 2
+    when FOLDER cannot be listed.
+    """
+    # Imported here so no other command pays for what it loads.
+    from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above
+
+    configure()
+    marker = call_watch.marker_path(
+        session_terms.state_dir(os.environ, home=Path.home()) / "call-watch", session
+    )
+    try:
+        raw: bytes | None = marker.read_bytes()
+    except OSError:
+        # No marker, or none readable: no call is known to be on.
+        raw = None
+    match raw:
+        case b"sent" | b"confirmed":
+            recording = True
+        case b"stopping" | None:
+            recording = False
+        case _:
+            typer.echo(f"scribe: call-sweep: {marker} is not a call-watch marker", err=True)
+            recording = False
+    try:
+        jobs = call_sweep.find(folder.expanduser().absolute(), now=time.time(), recording=recording)
+    except OSError as exc:
+        _fail(InputValidationError(f"cannot list {folder}: {exc}"))
+    for job in jobs:
+        try:
+            _call_with_defaults(
+                call_finish_command,
+                mic_path=job.mic,
+                app_path=job.app,
+                to=to if job.stranded else None,
+            )
+        except typer.Exit as exc:
+            if exc.exit_code:
+                typer.echo(f"scribe: call-sweep: {job.mic} exited {exc.exit_code}", err=True)
+        except AppError as exc:
+            typer.echo(f"scribe: call-sweep: {job.mic}: {' '.join(str(exc).split())}", err=True)
+        if job.stranded and not job.mic.exists():
+            for leftover in call_sweep.leftovers(job):
+                leftover.unlink(missing_ok=True)
+
+
 @app.command(name="serve")
 def serve_command(
     host: str = typer.Option("127.0.0.1", "--host", help="Loopback address to listen on."),

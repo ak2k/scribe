@@ -307,6 +307,23 @@ for the pair (`Call 20261118 0958.json` for `Call 20261118 0958 mic.mp4` and
                    "md5": "e4d909c290d0fb1ca068ffaddf22cbd0", "duration_ms": 2595034}}}
 ```
 
+`scribe call-sweep FOLDER --to DIR` runs `call-finish` once on each call that
+FOLDER, the recorder's folder, left unfinished, and exits 0 (2 when FOLDER
+cannot be listed). A `Call ... mic.mp4` file whose `app` partner is there and
+whose modification time is over 10 min old is a pair whose publish failed: it
+is finished with `--to DIR`, unless the call-watch marker of `--session`
+(default `Call`) reads `sent` or `confirmed`, which means a recording is on. A
+`*.published.json` receipt under 7 days old (by its own modification time)
+whose sources are gone and whose published mic file has no `.merged.md` newer
+than it is finished where the receipt says, with no `--to`. One call's failure
+is logged to stderr and the sweep goes on. Once a pair whose publish failed has
+published, the `.transcript.json`, `.merged.json` and `.merged.md` files a run
+in place left beside it in FOLDER are removed. With `PUBLISH_TO` set, the Stop
+script runs the sweep on the mic file's folder after `call-finish`'s end line,
+in the same detached shell, so the sweep never starts a second `call-finish` (a
+paid transcribe) of the call that `call-finish` is still working on. When that
+call published and a later step failed, the sweep tries it once more at once.
+
 `start` is the mic file's creation time (on Linux, its modification time less
 its length), `end` the later of the two modification times. A reader of the
 synced folder knows it holds the whole pair when both files' size and md5
