@@ -2612,7 +2612,10 @@ def call_sweep_command(
             typer.echo(f"scribe: call-sweep: {job.mic}: {' '.join(str(exc).split())}", err=True)
         if job.stranded and not job.mic.exists():
             for leftover in call_sweep.leftovers(job):
-                leftover.unlink(missing_ok=True)
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError as exc:
+                    typer.echo(f"scribe: call-sweep: cannot remove {leftover}: {exc}", err=True)
 
 
 @app.command(name="serve")

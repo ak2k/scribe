@@ -1432,3 +1432,29 @@ def test_call_sweep_leaves_what_call_finish_could_not_finish(
     assert len(seen) == 2
     assert set(seen) == {(*done, None), (*stranded, out)}
     assert missing.exit_code == 2, missing.output
+
+
+def test_call_sweep_goes_on_after_a_leftover_it_cannot_remove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    pairs = [
+        recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        for n in (1, 2)
+    ]
+    (rec / "Call 20261111 0900 mic.transcript.json").mkdir()
+    seen: list[tuple[Path, Path, Path | None]] = []
+
+    def effect(mic: Path, far: Path) -> None:
+        mic.unlink()
+        far.unlink()
+
+    _sweep_fake(monkeypatch, seen, effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen] == pairs
+    assert "cannot remove" in result.stderr
