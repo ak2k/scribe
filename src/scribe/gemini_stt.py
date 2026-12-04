@@ -272,7 +272,7 @@ def _token_time(
     pairs: Mapping[int, int],
     aligned: Sequence[int],
     starts: Sequence[float],
-    offset: float,
+    fallback: float,
 ) -> float:
     if index in pairs:
         return starts[pairs[index]]
@@ -285,7 +285,7 @@ def _token_time(
         return starts[pairs[aligned[0]]] - _SECONDS_PER_UNALIGNED_TOKEN * (aligned[0] - index)
     if aligned:
         return starts[pairs[aligned[-1]]] + _SECONDS_PER_UNALIGNED_TOKEN * (index - aligned[-1])
-    return offset
+    return fallback
 
 
 def retime(
@@ -295,9 +295,11 @@ def retime(
 
     A token aligned to an anchor token takes that anchor word's start; one between
     two aligned tokens is interpolated between them; one before the first or after
-    the last is spaced 0.3 s per token outward; in a chunk with nothing aligned it
-    takes the chunk's offset. Each chunk keeps the tokens timed inside its own half
-    of the overlaps with its neighbors. Gemini's own segment times are not used.
+    the last is spaced 0.3 s per token outward; in a chunk with nothing aligned they
+    all take the start of the chunk's kept span (the chunk's offset for the first
+    chunk, else half an overlap past it), in reply order. Each chunk keeps the
+    tokens timed inside its own half of the overlaps with its neighbors. Gemini's own
+    segment times are not used.
 
     Args:
         chunks: The windows the replies answer, in order.
@@ -329,11 +331,12 @@ def retime(
             for step in range(block.size)
         }
         aligned = sorted(pairs)
-        first = chunk.offset + overlap / 2 if index else -math.inf
+        keep_start = chunk.offset + overlap / 2 if index else chunk.offset
+        first = keep_start if index else -math.inf
         # The last chunk has no neighbor to hand its tail to.
         last = chunk.offset + STEP_SECONDS + overlap / 2 if index < len(chunks) - 1 else math.inf
         for position, token in enumerate(tokens):
-            start = _token_time(position, pairs, aligned, starts, chunk.offset)
+            start = _token_time(position, pairs, aligned, starts, keep_start)
             if first <= start < last:
                 timed.append((start, token))
     timed.sort(key=lambda item: item[0])
