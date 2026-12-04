@@ -10,7 +10,9 @@ import os
 import re
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import partial
 from http import HTTPStatus
 from pathlib import Path
@@ -26,7 +28,7 @@ from scribe.errors import AppError, ExternalServiceError, InputValidationError, 
 from scribe.schema import Engine, FiniteFloat, Transcript, Word
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Generator, Mapping, Sequence
 
     from structlog.stdlib import BoundLogger
 
@@ -214,17 +216,40 @@ def expected_usd(chunks: Sequence[Chunk]) -> float:
     )
 
 
+def _micro_usd(usd: float) -> int:
+    return round(usd * 1_000_000)
+
+
 class Spend:
-    """Money committed to calls so far, checked against a cap before each one."""
+    """Money committed to calls so far, checked against a cap before each one.
+
+    The cap is checked in whole micro-dollars, as every per-token price is, so float sums
+    grouped differently cannot land on opposite sides of a cap they meet exactly.
+    """
 
     def __init__(self, cap_usd: float) -> None:
         """Start at nothing spent under `cap_usd`."""
         self.cap_usd = cap_usd
+        # What is reported: the charges summed in dollars. Only the cap check counts micro-dollars.
         self.committed_usd = 0.0
+        # Rounded down from the decimal the cap was given as, so no worst case admitted passes it,
+        # in exact fractions, which no decimal context the caller set can round.
+        self._cap_micro = math.floor(Fraction(repr(cap_usd)) * 1_000_000)
+        self._committed_micro = 0
+        self._held_micro = 0
+
+    @contextmanager
+    def holding(self, usd: float) -> Generator[None]:
+        """Keep `usd` of the cap out of reach of every attempt reserved meanwhile."""
+        self._held_micro += _micro_usd(usd)
+        try:
+            yield
+        finally:
+            self._held_micro -= _micro_usd(usd)
 
     def reserve(self, worst_usd: float) -> None:
         """Refuse an attempt whose worst case would take spending past the cap."""
-        if self.committed_usd + worst_usd > self.cap_usd:
+        if self._committed_micro + self._held_micro + _micro_usd(worst_usd) > self._cap_micro:
             raise SpendCapError(
                 f"the next Gemini call's worst case of ${worst_usd:.2f} "
                 f"would pass the --max-usd cap of ${self.cap_usd:.2f}"
@@ -233,6 +258,7 @@ class Spend:
     def charge(self, usd: float) -> None:
         """Record what one attempt cost."""
         self.committed_usd += usd
+        self._committed_micro += _micro_usd(usd)
 
 
 def norm_tokens(text: str) -> list[str]:
@@ -246,7 +272,7 @@ def _token_time(
     pairs: Mapping[int, int],
     aligned: Sequence[int],
     starts: Sequence[float],
-    offset: float,
+    fallback: float,
 ) -> float:
     if index in pairs:
         return starts[pairs[index]]
@@ -259,7 +285,7 @@ def _token_time(
         return starts[pairs[aligned[0]]] - _SECONDS_PER_UNALIGNED_TOKEN * (aligned[0] - index)
     if aligned:
         return starts[pairs[aligned[-1]]] + _SECONDS_PER_UNALIGNED_TOKEN * (index - aligned[-1])
-    return offset
+    return fallback
 
 
 def retime(
@@ -269,9 +295,11 @@ def retime(
 
     A token aligned to an anchor token takes that anchor word's start; one between
     two aligned tokens is interpolated between them; one before the first or after
-    the last is spaced 0.3 s per token outward; in a chunk with nothing aligned it
-    takes the chunk's offset. Each chunk keeps the tokens timed inside its own half
-    of the overlaps with its neighbors. Gemini's own segment times are not used.
+    the last is spaced 0.3 s per token outward; in a chunk with nothing aligned they
+    all take the start of the chunk's kept span (the chunk's offset for the first
+    chunk, else half an overlap past it), in reply order. Each chunk keeps the
+    tokens timed inside its own half of the overlaps with its neighbors. Gemini's own
+    segment times are not used.
 
     Args:
         chunks: The windows the replies answer, in order.
@@ -314,11 +342,12 @@ def retime(
                 for step in range(block.size)
             }
         aligned = sorted(pairs)
-        first = chunk.offset + overlap / 2 if index else -math.inf
+        keep_start = chunk.offset + overlap / 2 if index else chunk.offset
+        first = keep_start if index else -math.inf
         # The last chunk has no neighbor to hand its tail to.
         last = chunk.offset + STEP_SECONDS + overlap / 2 if index < len(chunks) - 1 else math.inf
         for position, token in enumerate(tokens):
-            start = _token_time(position, pairs, aligned, starts, chunk.offset)
+            start = _token_time(position, pairs, aligned, starts, keep_start)
             if first <= start < last:
                 timed.append((start, token))
     timed.sort(key=lambda item: item[0])
@@ -417,7 +446,8 @@ class _Gemini:
                 for index, (path, chunk) in enumerate(zip(paths, chunks, strict=True)):
                     label = f"chunk {index + 1} of {len(chunks)}"
                     texts = self._chunk(client, path.read_bytes(), chunk, label)
-                    texts += self._tail(client, tail_for(index, texts), label)
+                    later = chunks[index + 1 :]
+                    texts += self._tail(client, tail_for(index, texts), label, later)
                     replies.append(texts)
                     _logger().debug(
                         "gemini.chunk",
@@ -437,12 +467,24 @@ class _Gemini:
             raise ExternalServiceError(f"cannot read a cut chunk: {exc}") from exc
         return replies
 
-    def _tail(self, client: httpx.Client, cut: tuple[Path, Chunk] | None, label: str) -> list[str]:
+    def _tail(
+        self,
+        client: httpx.Client,
+        cut: tuple[Path, Chunk] | None,
+        label: str,
+        later: Sequence[Chunk],
+    ) -> list[str]:
         if cut is None:
             return []
         path, tail = cut
+        # The tail is extra, so every attempt at it leaves the chunks still to come the
+        # room preflight counts for them: their expected cost, the last at its worst.
+        room = 0.0
+        if later:
+            room = expected_usd(later) - expected_usd(later[-1:]) + WORST_CASE_USD
         try:
-            return self._chunk(client, path.read_bytes(), tail, f"the tail of {label}")
+            with self._spend.holding(room):
+                return self._chunk(client, path.read_bytes(), tail, f"the tail of {label}")
         except SpendCapError as exc:
             # The run keeps what it has: the tail is extra.
             _logger().warning("gemini.tail_skipped", label=label, reason=str(exc))
