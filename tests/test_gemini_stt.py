@@ -747,6 +747,25 @@ def test_a_chunk_with_nine_anchor_words_past_its_reply_is_not_asked_again() -> N
     assert transcript.text == "hello there"
 
 
+def test_an_anchor_whose_starts_decrease_is_refused_before_anything_runs() -> None:
+    transport, seen = _serve(_reply("alpha mid zebra"))
+    calls: list[list[str]] = []
+    refusal = ""
+
+    try:
+        _transcribe(
+            transport,
+            run=_runner(calls=calls),
+            anchor=_anchor(("zebra", 50.0), ("alpha", 1.0), ("mid", 25.0)),
+        )
+    except InputValidationError as exc:
+        refusal = str(exc)
+
+    assert calls == []
+    assert seen == []
+    assert "word 1 starts" in refusal
+
+
 def test_a_chunk_whose_reply_has_no_words_is_not_asked_for_its_tail() -> None:
     words = [f"w{i}" for i in range(12)]
     anchor = _anchor(("Hello", 1.0), *((w, 40.0 + i) for i, w in enumerate(words)))
