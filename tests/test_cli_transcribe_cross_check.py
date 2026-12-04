@@ -607,3 +607,20 @@ def test_a_fifo_out_whose_reader_removes_it_once_written_is_not_cross_checked(
     skipped = f"scribe: not cross-checking: {fifo} is not a regular file"
     assert skipped in result.stderr.splitlines(), result.stderr
     assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.wav"]
+
+
+def test_the_skip_line_names_the_fifo_out_as_it_is_spelled_on_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _setup(monkeypatch)
+    folder = tmp_path / "two  spaces\nand a line break"
+    folder.mkdir()
+    fifo = folder / "out.json"
+
+    result, _sent = _transcribe_to_fifo(tmp_path, fifo)
+
+    assert result.exit_code == 0, result.output
+    assert calls == Calls()
+    shown = str(fifo).replace("\n", "\\n")
+    skipped = f"scribe: not cross-checking: {shown} is not a regular file"
+    assert skipped in result.stderr.splitlines(), result.stderr
