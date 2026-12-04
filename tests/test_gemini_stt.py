@@ -210,6 +210,16 @@ def test_retime_lets_the_last_chunk_keep_a_tail_too_short_for_its_own_chunk() ->
     ]
 
 
+def test_retime_keeps_a_later_chunk_with_no_anchor_words_inside_its_own_span() -> None:
+    anchor = _anchor(("one", 1.0)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 600.0)]
+
+    words = retime(chunks, [["One"], ["late words here"]], anchor)
+
+    assert [word.text for word in words] == ["one", "late", "words", "here"]
+    assert all(597.5 <= word.start < 1195.0 for word in words[1:])
+
+
 @pytest.mark.parametrize(
     ("duration", "planned"),
     [
