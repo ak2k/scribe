@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import inspect
@@ -1524,3 +1525,49 @@ def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_sa
         "receipt under 7 days old (by its own modification time) whose mic source is gone "
         "from FOLDER and whose published mic file has no `.merged.md` newer than it is finished"
     ) in " ".join(readme.split())
+
+
+def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    hidden = publish(
+        *recorded(rec, "Call 20261110 0900 mic.mp4", "Call 20261110 0900 app.mp4", call=b"0"),
+        out,
+        run=ffprobe(),
+    )
+    pairs = [
+        recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        for n in (1, 2, 3)
+    ]
+    stem = {"path": "Call 20261109 0900 mic\0.mp4", "md5": "0" * 32}
+    (rec / "Call 20261109 0900.published.json").write_text(json.dumps({"mic": stem, "app": stem}))
+    kept = rec / "Call 20261112 0900 mic.merged.json"
+    kept.write_text("x")
+    denied = {hidden[0], rec / "Call 20261110 0900 mic.mp4", pairs[2][1]}
+    real_stat = Path.stat
+
+    def stat(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self in denied:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    def effect(mic: Path, _app: Path) -> None:
+        if mic == pairs[0][0]:
+            raise PermissionError(errno.EACCES, "Permission denied", str(mic))
+        # Whether this mic stem is gone can no longer be told, so its leftovers stay.
+        denied.add(mic)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen, effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(*pairs[0], out), (*pairs[1], out)]
+    assert f"call-sweep: {pairs[0][0]}: [Errno 13] Permission denied" in result.stderr
+    assert kept.exists()

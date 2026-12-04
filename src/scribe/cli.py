@@ -2609,9 +2609,10 @@ def call_sweep_command(
         except typer.Exit as exc:
             if exc.exit_code:
                 typer.echo(f"scribe: call-sweep: {job.mic} exited {exc.exit_code}", err=True)
-        except AppError as exc:
+        # Any failure of one call, an OSError call-finish lets through included, stops only it.
+        except Exception as exc:  # noqa: BLE001  # see above
             typer.echo(f"scribe: call-sweep: {job.mic}: {' '.join(str(exc).split())}", err=True)
-        if job.stranded and not job.mic.exists():
+        if job.stranded and call_sweep.gone(job.mic):
             for leftover in call_sweep.leftovers(job):
                 try:
                     leftover.unlink(missing_ok=True)

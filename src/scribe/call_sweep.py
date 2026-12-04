@@ -47,7 +47,7 @@ def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
             continue
         partner = folder / f"{match[1]} app{match[3] or ''}.mp4"
         mtime = _file_mtime(path)
-        if mtime is not None and now - mtime >= AGE_SECONDS and partner.is_file():
+        if mtime is not None and now - mtime >= AGE_SECONDS and _file_mtime(partner) is not None:
             found.append(Unfinished(path, partner, stranded=True))
     for path in names:
         if not path.name.endswith(RECEIPT_SUFFIX):
@@ -59,7 +59,7 @@ def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
             base is None
             or mtime is None
             or now - mtime >= RECEIPT_SECONDS
-            or (folder / f"{base[1]} mic{base[2] or ''}.mp4").exists()
+            or folder / f"{base[1]} mic{base[2] or ''}.mp4" in names
         ):
             continue
         try:
@@ -67,16 +67,29 @@ def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
         except (OSError, ValidationError):
             continue
         job = Unfinished(folder / ticket.mic.path, folder / ticket.app.path, stranded=False)
-        if job.mic.is_file() and job.app.is_file() and not _merged(job):
+        stems = (_file_mtime(job.mic), _file_mtime(job.app))
+        if None not in stems and not _merged(job):
             found.append(job)
     return found
 
 
+def gone(path: Path) -> bool:
+    """Say whether `path` is known to be absent: one that cannot be looked at may still be there."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _file_mtime(path: Path) -> float | None:
-    # Another call's publish can delete a file between the listing and this look.
+    # Another call's publish can delete a file between the listing and this look, and a path that
+    # cannot be looked at holds back only its own call.
     try:
         found = path.stat()
-    except OSError:
+    except (OSError, ValueError):
         return None
     return found.st_mtime if stat.S_ISREG(found.st_mode) else None
 
