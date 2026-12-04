@@ -50,6 +50,10 @@ jobs:
             const repo = context.repo.repo;
             // Check-run names: ci.yml's `check` job and gitleaks.yml's `scan` job.
             const requiredChecks = ["check", "scan"];
+            const workflowOf = {
+              check: ".github/workflows/ci.yml",
+              scan: ".github/workflows/gitleaks.yml",
+            };
 
             // Mergeability is computed lazily: pulls.get answers null while it
             // runs, and a draft-to-ready flip restarts it. Unpolled, null passes
@@ -105,15 +109,10 @@ jobs:
 
               // Every required check must have a completed+successful run on the
               // PR's CURRENT head — a stale green on an old sha never merges.
-              const checkRuns = await github.paginate(github.rest.checks.listForRef, {
-                owner,
-                repo,
-                ref: pr.head.sha,
-                per_page: 100,
-              });
               // Only pull_request runs test the PR merged into main. A manual
               // run on the branch tests the head alone, and must not stand in
-              // for a red PR run.
+              // for a red PR run. The runs are read before their check runs, so
+              // a re-run requested between the two reads shows in the second.
               const prRuns = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
                 owner,
                 repo,
@@ -121,29 +120,31 @@ jobs:
                 event: "pull_request",
                 per_page: 100,
               });
-              const prSuites = new Set(prRuns.map((run) => run.check_suite_id));
-              // A re-run adds check runs beside the old ones under the same
-              // name, and the API does not list them by recency. Sort oldest
-              // first so the newest attempt wins the map; a queued run has no
-              // started_at and loses to any started one.
-              const byName = new Map(
-                checkRuns
-                  .filter((run) => run.app?.slug === "github-actions" && prSuites.has(run.check_suite?.id))
-                  .sort(
-                    (a, b) =>
-                      new Date(a.started_at || 0) - new Date(b.started_at || 0) || a.id - b.id
-                  )
-                  .map((run) => [run.name, run])
-              );
-              const allGreen = requiredChecks.every((name) => {
-                const run = byName.get(name);
-                return run && run.status === "completed" && run.conclusion === "success";
+              const checkRuns = await github.paginate(github.rest.checks.listForRef, {
+                owner,
+                repo,
+                ref: pr.head.sha,
+                // The default lists only the latest completed run of each name,
+                // which hides a queued re-run behind the success it replaces.
+                filter: "all",
+                per_page: 100,
               });
-              if (!allGreen) {
-                core.info(`PR #${pr.number}: waiting on checks (${requiredChecks.filter((n) => {
-                  const run = byName.get(n);
-                  return !(run && run.status === "completed" && run.conclusion === "success");
-                }).join(", ")})`);
+              const newest = (runs) => runs.reduce((a, b) => (!a || b.id > a.id ? b : a), undefined);
+              const isGreen = (run) => run && run.status === "completed" && run.conclusion === "success";
+              const unmet = requiredChecks.filter((name) => {
+                // A re-run keeps its run id and reports the new attempt's status;
+                // a reopen adds a run with a higher id. Either way the newest run
+                // of the workflow decides, whatever an earlier attempt concluded.
+                const run = newest(prRuns.filter((r) => r.path === workflowOf[name]));
+                if (!isGreen(run)) return true;
+                // Check-run ids grow in creation order, and a re-run adds its
+                // check runs to the same suite beside the earlier attempt's.
+                return !isGreen(newest(checkRuns.filter(
+                  (c) => c.name === name && c.app?.slug === "github-actions" && c.check_suite?.id === run.check_suite_id
+                )));
+              });
+              if (unmet.length) {
+                core.info(`PR #${pr.number}: waiting on checks (${unmet.join(", ")})`);
                 continue;
               }
 
