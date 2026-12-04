@@ -499,3 +499,18 @@ def test_the_help_says_what_the_cross_check_costs_and_how_to_turn_it_off() -> No
     shown = " ".join(result.stdout.split())
     for needed in ["about 45 s per audio hour", "~1.2 GB model", "locally", "--no-cross-check"]:
         assert needed in shown, needed
+
+
+def test_an_out_that_is_not_a_regular_file_is_not_cross_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _setup(monkeypatch)
+
+    result = _transcribe(tmp_path, "--out", os.devnull)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{os.devnull}\n"
+    assert calls == Calls()
+    skipped = f"scribe: not cross-checking: {os.devnull} is not a regular file"
+    assert skipped in result.stderr.splitlines(), result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.wav"]
