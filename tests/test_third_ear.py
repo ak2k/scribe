@@ -358,6 +358,29 @@ def test_only_a_name_or_term_of_the_background_holds_a_flip_wherever_it_sits(
     assert json.loads(str(params["ear_record"]))[0][3:] == held
 
 
+def test_a_possessive_of_a_background_name_holds_a_flip() -> None:
+    # Both ears heard "Kago's"; the pick's "Keigo's" is the background's "Keigo" with 's.
+    flipped: list[str] = []
+    for apostrophe in ("'", "\u2019"):
+        said = _timed(f"we met Kago{apostrophe}s team today")
+        heard = _timed(f"we met Keigo{apostrophe}s team today")
+        text = (f"we met Kago{apostrophe}s team today",)
+
+        sides, params = vote(
+            transcript(said),
+            transcript(heard),
+            find_spots(said, heard),
+            ["reference"],
+            _heard(text, text),
+            background="People: Keigo",
+        )
+
+        if sides != ("reference",) or json.loads(str(params["ear_record"]))[0][3:] != ["context"]:
+            flipped.append(apostrophe)
+
+    assert flipped == []
+
+
 @pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
 @pytest.mark.parametrize("stacked", ["I'd've", "We'd've", "Shouldn't've"])
 def test_no_stacked_contraction_of_the_background_holds_a_flip(
