@@ -94,8 +94,10 @@ jobs:
               // ak2k is the only committer; agents push under the same identity,
               // and non-draft means ready to merge.
               const isAuthoredByOwner = pr.user.login === "ak2k";
+              // A fork's owner can push to a head branch ak2k opened from it.
+              const isSameRepo = pr.head.repo?.full_name === `${owner}/${repo}`;
 
-              if (!isAuthoredByOwner || pr.state !== "open" || pr.draft || pr.base.ref !== "main") continue;
+              if (!isAuthoredByOwner || !isSameRepo || pr.state !== "open" || pr.draft || pr.base.ref !== "main") continue;
               if (candidate.expectedSha && pr.head.sha !== candidate.expectedSha) continue;
               if (pr.mergeable !== true || ["behind", "blocked", "dirty", "draft"].includes(pr.mergeable_state)) continue;
 
@@ -147,12 +149,9 @@ jobs:
                   sha: pr.head.sha,
                 });
                 core.info(`Merged PR #${pr.number}`);
-                // Best-effort branch cleanup (skip forks).
-                if (pr.head.repo && pr.head.repo.full_name === `${owner}/${repo}`) {
-                  await github.rest.git
+                await github.rest.git
                     .deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` })
                     .catch(() => core.info(`branch ${pr.head.ref} already gone`));
-                }
               } catch (error) {
                 core.warning(`PR #${pr.number}: merge failed: ${error.message}`);
               }
