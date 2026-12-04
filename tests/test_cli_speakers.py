@@ -610,6 +610,49 @@ def test_a_sidecar_the_input_links_to_is_kept_when_replaced_during_the_check(
     assert target.is_file()
 
 
+def test_a_stale_sidecar_that_is_the_last_name_of_a_descriptor_input_is_not_removed(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    written = _written(tmp_path, (3, 30))
+    descriptor = os.open(written, os.O_RDONLY)
+    sidecar = out / f"{descriptor}.speakers.json"
+    os.link(written, sidecar)
+    written.unlink()
+    try:
+        result = runner.invoke(
+            app, ["turns", f"/dev/fd/{descriptor}", "--no-llm-speakers", "--out-dir", str(out)]
+        )
+    finally:
+        os.close(descriptor)
+
+    assert sidecar.is_file()
+    assert result.exit_code == 0, result.output
+
+
+def test_a_sidecar_the_input_links_to_is_kept_when_its_link_path_breaks_mid_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "inline.speakers.json"
+    _written(tmp_path, (3, 30)).rename(target)
+    hop = tmp_path / "hop"
+    hop.mkdir()
+    staged = tmp_path / "inline.json"
+    staged.symlink_to("hop/../inline.speakers.json")
+
+    def hop_removed(_plan: object) -> None:
+        # After the read, a directory only the link's text names goes away.
+        hop.rmdir()
+
+    monkeypatch.setattr("scribe.cli.prove_writable", hop_removed)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert target.is_file()
+    assert result.exit_code == 2, result.output
+
+
 def test_a_directory_at_the_sidecar_path_is_left_alone_without_the_pass(tmp_path: Path) -> None:
     staged = _written(tmp_path, (3, 30))
     (tmp_path / "inline.speakers.json").mkdir()

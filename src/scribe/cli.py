@@ -1217,12 +1217,16 @@ _MAX_LINKS = 40
 
 
 def _resolves_through(input_path: Path, path: Path) -> bool:
-    """Whether resolving input_path, one component at a time, meets the entry at path."""
+    """Whether the entry at path holds the input's data or is met resolving input_path."""
     try:
         found, directory = path.lstat(), path.parent.stat()
     except FileNotFoundError:
         # Another run removed it after the caller checked.
         return False
+    # The walk cannot follow a descriptor whose file lost its other name, so the
+    # data is compared first. The stat raises if the input no longer resolves.
+    if os.path.samestat(found, input_path.stat()):
+        return True
     resolved, pending, links = Path("/"), list(reversed(input_path.absolute().parts)), 0
     while pending:
         part = pending.pop()
@@ -1233,7 +1237,8 @@ def _resolves_through(input_path: Path, path: Path) -> bool:
         try:
             entry = here.lstat()
         except FileNotFoundError:
-            # A /proc fd link to a pipe, as <(...) passes, names no path.
+            # A /proc fd link to a pipe, as <(...) passes, or to a removed file
+            # names no path; the input's data was compared above.
             return False
         # unlink removes a name, and a file replaced under the sidecar's name keeps it.
         if part == path.name and os.path.samestat(resolved.stat(), directory):
