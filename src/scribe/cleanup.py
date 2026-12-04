@@ -350,15 +350,23 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
     counts once stays in one piece. It reads the text as written, since a line
     break already parts "twenty" from a "five" after it. The piece is read from
     its first word: read from inside a value, its end can read differently
-    ("point one four ... nine | thirty" as "9:30"). The cut moves back to the
-    value's first word; a value longer than the ceiling is still cut.
+    ("point one four ... nine | thirty" as "9:30"). The digitized text has to
+    stay the same as well: the number check reads a lone "one" as no value, so
+    it alone would pass "one | hundred". The cut moves back to the value's
+    first word; a value longer than the ceiling is still cut.
     """
 
-    def values(start: int, stop: int) -> list[str]:
-        return _numeric_tokens(text[words[start].start() : words[stop - 1].end()])
-
     def parts_nothing(cut: int, stop: int) -> bool:
-        return values(0, stop) == values(0, cut) + values(cut, stop)
+        first, left, right, last = (
+            words[0].start(),
+            words[cut - 1].end(),
+            words[cut].start(),
+            words[stop - 1].end(),
+        )
+        whole, before, after = text[first:last], text[first:left], text[right:last]
+        return _numeric_tokens(whole) == _numeric_tokens(before) + _numeric_tokens(after) and (
+            digitize(whole) == digitize(before) + text[left:right] + digitize(after)
+        )
 
     def beyond(stop: int) -> int:
         return min(stop + _NUMBER_WINDOW, len(words))

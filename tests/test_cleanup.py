@@ -200,6 +200,30 @@ def test_a_split_piece_keeps_a_line_break_inside_it(text: str, max_words: int) -
     assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
 
 
+@pytest.mark.parametrize(
+    ("text", "max_words", "expected"),
+    [
+        (
+            "the cost was one hundred and fifty dollars before tax",
+            5,
+            ["the cost was", "one hundred and fifty dollars", "before tax"],
+        ),
+        ("one hundred and forty two dollars", 3, ["one hundred and", "forty two dollars"]),
+    ],
+    ids=["fits", "over-ceiling"],
+)
+def test_a_word_level_split_keeps_a_leading_one_with_its_number(
+    text: str, max_words: int, expected: list[str]
+) -> None:
+    # The number check reads a lone "one" as no value, so only the pieces show
+    # a cut after it.
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece.text for chunk in chunk_turns([turn], max_words=max_words) for piece in chunk]
+
+    assert pieces == expected
+
+
 def test_a_turn_longer_than_the_ceiling_splits_between_sentences() -> None:
     turns = _turns([("A", "One two three. Four five. Six seven eight nine ten. Eleven.")])
 
