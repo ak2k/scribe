@@ -325,8 +325,9 @@ is finished with `--to DIR`, unless the call-watch marker of `--session`
 whose mic source is gone from FOLDER and whose published mic file has no
 `.merged.md` newer than it is finished where the receipt says, with no `--to`. One call's failure
 is logged to stderr and the sweep goes on. Once a pair whose publish failed has
-published, the `.transcript.json`, `.merged.json` and `.merged.md` files a run
-in place left beside it in FOLDER are removed. With `PUBLISH_TO` set, the Stop
+published and its `call-finish` has succeeded, the `.transcript.json`,
+`.merged.json` and `.merged.md` files a run in place left beside it in FOLDER are
+removed; when its `call-finish` fails, they stay. With `PUBLISH_TO` set, the Stop
 script runs the sweep on the mic file's folder after `call-finish`'s end line,
 in the same detached shell, so the sweep never starts a second `call-finish` (a
 paid transcribe) of the call that `call-finish` is still working on. When that

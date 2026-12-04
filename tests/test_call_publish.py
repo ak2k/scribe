@@ -1663,3 +1663,38 @@ def test_call_sweep_finishes_a_receipt_up_to_7_days_old_and_no_older(
 
     assert result.exit_code == 0, result.output
     assert [(m, a) for m, a, _ in seen] == [pairs[604_799], pairs[604_800]]
+
+
+@pytest.mark.parametrize("failure", ["exit", "error"])
+def test_call_sweep_keeps_the_in_place_leftovers_when_a_published_pair_fails_to_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Literal["exit", "error"]
+) -> None:
+    rec = tmp_path / "rec"
+    recorded(rec)
+    mine = [
+        rec / "Call 20261118 0958 mic.transcript.json",
+        rec / "Call 20261118 0958 app.transcript.json",
+        rec / "Call 20261118 0958 mic.merged.json",
+        rec / "Call 20261118 0958 mic.merged.md",
+    ]
+    for path in mine:
+        path.write_text("corrected turns\n")
+
+    # The pair publishes, so its sources are gone, and then its transcribe fails.
+    def effect(mic: Path, far: Path) -> None:
+        mic.unlink()
+        far.unlink()
+        match failure:
+            case "exit":
+                raise typer.Exit(4)
+            case "error":
+                raise ExternalServiceError("xAI down")
+            case _:
+                assert_never(failure)
+
+    _sweep_fake(monkeypatch, [], effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert [path.read_text() for path in mine if path.exists()] == ["corrected turns\n"] * 4

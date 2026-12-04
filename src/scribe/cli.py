@@ -2569,10 +2569,10 @@ def call_sweep_command(
     modified at least 10 min ago is finished with --to, unless the call-watch marker of
     --session says its recording is on. A "*.published.json" receipt at most 7 days
     old whose published mic stem has no "<mic stem>.merged.md" newer than it is
-    finished with its published paths. After a stranded pair publishes, the
-    transcripts, merged.json and merged.md a failed publish left beside it are
-    removed. One call's failure is logged and the sweep goes on. Exits 0, or 2
-    when FOLDER cannot be listed.
+    finished with its published paths. After a stranded pair publishes and its
+    call-finish succeeds, the transcripts, merged.json and merged.md a failed
+    publish left beside it are removed. One call's failure is logged, keeps those
+    files, and the sweep goes on. Exits 0, or 2 when FOLDER cannot be listed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above
@@ -2615,12 +2615,16 @@ def call_sweep_command(
                 app_path=job.app,
                 to=to if job.stranded else None,
             )
+        # A call-finish that fails after its publish leaves the in-place outputs the only
+        # transcript of the call, so they are kept.
         except typer.Exit as exc:
             if exc.exit_code:
                 typer.echo(f"scribe: call-sweep: {job.mic} exited {exc.exit_code}", err=True)
+                continue
         # Any failure of one call, an OSError call-finish lets through included, stops only it.
         except Exception as exc:  # noqa: BLE001  # see above
             typer.echo(f"scribe: call-sweep: {job.mic}: {' '.join(str(exc).split())}", err=True)
+            continue
         if job.stranded and call_sweep.gone(job.mic):
             for leftover in call_sweep.leftovers(job):
                 try:
