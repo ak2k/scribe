@@ -1632,6 +1632,22 @@ def _voter(path: Path, role: str, *, ordered: bool) -> Transcript:
     return transcript
 
 
+def _one_recording(*loaded: tuple[str, Path, Transcript]) -> None:
+    """Refuse inputs that record different audio sha256; one without a sha256 is not compared."""
+    first: tuple[str, Path, str] | None = None
+    for role, path, transcript in loaded:
+        digest = transcript.source.sha256
+        if not digest:
+            continue
+        if first is None:
+            first = (role, path, digest)
+        elif digest != first[2]:
+            raise InputValidationError(
+                f"{role} {path} was made from other audio than {first[0]} {first[1]}: "
+                "their sha256 differ"
+            )
+
+
 @app.command()
 def vote(
     backbone_path: Path = typer.Argument(
@@ -1669,6 +1685,11 @@ def vote(
         backbone = _voter(backbone_path, "BACKBONE", ordered=False)
         primary = _voter(primary_path, "PRIMARY", ordered=True)
         secondary = _voter(secondary_path, "SECONDARY", ordered=True)
+        _one_recording(
+            ("BACKBONE", backbone_path, backbone),
+            ("PRIMARY", primary_path, primary),
+            ("SECONDARY", secondary_path, secondary),
+        )
         destination = sibling(backbone_path, ".voted.json") if out is None else out
         plan = plan_outputs(
             {"--out": destination},
@@ -2441,10 +2462,11 @@ def gaps(
 
     A hole is a stretch of at least 6 s with no word, the start and end of the
     audio included; a word counts for at most its first 2 s. A hole is flagged
-    when its loudest tenth of 50 ms frames is within 25 dB of the level of the
-    transcript's words: speech the engine may have dropped, worth a listen.
-    Prints one line per flag: its span, its length, and that level relative to
-    speech. A transcript with no words is one hole, flagged on length alone.
+    when, in some 6 s stretch of it, the loudest tenth of the 50 ms frames is
+    within 25 dB of the level of the transcript's words: speech the engine may
+    have dropped, worth a listen. Prints one line per flag: the whole hole's
+    span, its length, and that loudest stretch's level relative to speech. A
+    transcript with no words is one hole, flagged on length alone.
 
     Needs ffmpeg on PATH. Writes no file and sends nothing over the network.
     """
