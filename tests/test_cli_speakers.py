@@ -474,6 +474,18 @@ def test_a_stale_sidecar_link_goes_and_its_target_stays(tmp_path: Path) -> None:
     assert target.read_text(encoding="utf-8") == "{}\n"
 
 
+def test_a_stale_sidecar_that_is_the_input_is_not_removed(tmp_path: Path) -> None:
+    written = _written(tmp_path, (3, 30))
+    target = tmp_path / "inline.speakers.json"
+    written.rename(target)
+    staged = tmp_path / "inline.json"
+    staged.symlink_to(target)
+
+    runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert target.is_file()
+
+
 def test_a_directory_at_the_sidecar_path_is_left_alone_without_the_pass(tmp_path: Path) -> None:
     staged = _written(tmp_path, (3, 30))
     (tmp_path / "inline.speakers.json").mkdir()
