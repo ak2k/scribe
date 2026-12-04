@@ -352,12 +352,13 @@ class _Ballot:
         # word between the two; inside one word the run follows that whole word.
         between = self.backbone[before.word + 1 : after.word]
         preceding = [self.backbone[before.word], *(w for w in between if w.start <= first.start)]
-        # Rounded to the microsecond: subtraction can leave a pause of exactly
-        # _PAUSE_S just short.
+        # Rounded to the nanosecond, finer than word times are given and coarser
+        # than subtraction's error: that can leave a pause of exactly _PAUSE_S
+        # just short.
         return (
             any(word.text.endswith((".", "?", "!")) for word in preceding)
-            or round(first.start - before.end, 6) >= _PAUSE_S
-            or round(after.start - last.end, 6) >= _PAUSE_S
+            or round(first.start - before.end, 9) >= _PAUSE_S
+            or round(after.start - last.end, 9) >= _PAUSE_S
         )
 
     def insertions(self) -> dict[int, list[int]]:

@@ -137,6 +137,21 @@ def test_a_backchannel_after_a_pause_of_exactly_the_threshold_is_not_inserted() 
     assert vote_words(after, heard, heard) == after
 
 
+@pytest.mark.parametrize(
+    ("right", "file"),
+    [((0.6999996, 0.9), (1.0, 1.3)), ((0.45, 0.8), (1.0999996, 1.3))],
+    ids=["short-before", "short-after"],
+)
+def test_a_backchannel_just_short_of_the_pause_is_inserted(
+    right: tuple[float, float], file: tuple[float, float]
+) -> None:
+    # A pause of 0.2999996 s on one side of the run, under 0.1 s on the other.
+    backbone = _words(("the", 0.0, 0.4), ("file", *file))
+    said = _words(("the", 0.0, 0.4), ("right", *right), ("file", *file))
+
+    assert _texts(vote_words(backbone, said, said)) == ["the", "right", "file"]
+
+
 @pytest.mark.parametrize("mark", [".", "...", "?", "!"])
 def test_a_backchannel_after_a_sentence_end_written_as_its_own_word_is_not_inserted(
     mark: str,
