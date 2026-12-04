@@ -102,6 +102,9 @@ _PRIOR_TAIL_WORDS = 200
 _TAG = re.compile(r'<t\s+id\s*=\s*"?(\d+)"?[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>', re.S)
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
+# Words after a cut that are read with the piece before it, to tell whether the
+# cut parts a value ("twenty | five dollars").
+_NUMBER_WINDOW = 12
 _NON_SPACE = re.compile(r"\S+")
 _NOT_ALNUM = re.compile(r"[\W_]+")
 _BLANKS = re.compile(r"[ \t]+")
@@ -337,23 +340,75 @@ def _escape(text: str, *, quote: bool = False) -> str:
     return escaped.replace('"', "&quot;") if quote else escaped
 
 
+def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
+    """The index to cut `words` of `text` at, at most `ceiling`, that falls inside no spoken number.
+
+    A cut inside "twenty | five" leaves "20" and "5" where the transcript says
+    "25", and the number check reports a faithful cleanup as changed. A cut
+    holds when the number check finds the same values in the two sides as in
+    the text uncut, so a unit, a sign or a spaced symbol stays with its number
+    ("twenty five | dollars", "minus | five", "$ | twenty"), and a repeat it
+    counts once stays in one piece. It reads the text as written, since a line
+    break already parts "twenty" from a "five" after it. The piece is read from
+    its first word: read from inside a value, its end can read differently
+    ("point one four ... nine | thirty" as "9:30"). The digitized text has to
+    stay the same as well: the number check reads a lone "one" as no value, so
+    it alone would pass "one | hundred". The cut moves back to the value's
+    first word; a value longer than the ceiling is still cut.
+    """
+
+    def parts_nothing(cut: int, stop: int) -> bool:
+        first, left, right, last = (
+            words[0].start(),
+            words[cut - 1].end(),
+            words[cut].start(),
+            words[stop - 1].end(),
+        )
+        whole, before, after = text[first:last], text[first:left], text[right:last]
+        return _numeric_tokens(whole) == _numeric_tokens(before) + _numeric_tokens(after) and (
+            digitize(whole) == digitize(before) + text[left:right] + digitize(after)
+        )
+
+    def beyond(stop: int) -> int:
+        return min(stop + _NUMBER_WINDOW, len(words))
+
+    for cut in range(ceiling, 0, -1):
+        stop = beyond(cut)
+        # The window ends where it parts no value either: a value it cuts short
+        # can read as a repeat of the one before the cut.
+        while stop < len(words) and not parts_nothing(stop, beyond(stop)):
+            stop = beyond(stop)
+        if parts_nothing(cut, stop):
+            return cut
+    return ceiling
+
+
 def _split_turn(turn: Turn, max_words: int) -> list[Turn]:
     """Cut a turn over `max_words` into pieces under it, each keeping the label."""
-    if len(turn.text.split()) <= max_words:
+    text = turn.text
+    if len(text.split()) <= max_words:
         return [turn]
-    pieces: list[list[str]] = [[]]
-    for sentence in _SENTENCE_BREAK.split(turn.text.strip()):
-        words = sentence.split()
+    bounds = [0, *(end for gap in _SENTENCE_BREAK.finditer(text) for end in gap.span()), len(text)]
+    pieces: list[list[re.Match[str]]] = [[]]
+    for start, end in zip(bounds[::2], bounds[1::2], strict=True):
+        words = list(_NON_SPACE.finditer(text, start, end))
         if len(pieces[-1]) + len(words) <= max_words:
             pieces[-1].extend(words)
             continue
         # A sentence over the ceiling on its own, or text with no sentence
         # punctuation at all, can only be cut between words.
         while len(words) > max_words:
-            pieces.extend([words[:max_words], []])
-            words = words[max_words:]
+            cut = _word_cut(text, words, max_words)
+            pieces.extend([words[:cut], []])
+            words = words[cut:]
         pieces.append(words)
-    return [turn.model_copy(update={"text": " ".join(piece)}) for piece in pieces if piece]
+    # A piece keeps the turn's own text between its words: a line break inside
+    # it still parts the values on either side.
+    return [
+        turn.model_copy(update={"text": text[piece[0].start() : piece[-1].end()]})
+        for piece in pieces
+        if piece
+    ]
 
 
 def _word_count(turns: Iterable[Turn]) -> int:
