@@ -10,7 +10,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from typer.testing import CliRunner
 
-from scribe import gaps
+from scribe import cli, gaps
 from scribe.cli import app
 from scribe.errors import ExternalServiceError, InputValidationError, ToolMissingError
 from scribe.gaps import Gap, find_gaps, format_gap, frame_levels
@@ -134,6 +134,53 @@ def test_a_hole_is_judged_by_the_inclusive_90th_percentile_of_its_frames() -> No
     levels = _with(_with([SPEECH] * 160, 20, 140, -40.0), 60, 72, SPEECH)
 
     assert find_gaps(_words((0.0, 1.0), (7.0, 8.0)), levels) == [Gap(1.0, 7.0, -18.0)]
+
+
+def test_a_hole_whose_loud_stretch_is_diluted_by_a_long_quiet_tail_is_flagged() -> None:
+    # Eight seconds of dropped speech, then 111 s of quiet: under a tenth of the hole.
+    levels = _with([-60.0] * 2400, 0, 8, SPEECH)
+    levels = _with(_with(levels, 10, 170, SPEECH), 2390, 2398, SPEECH)
+
+    flagged = find_gaps(_words((0.0, 0.4), (119.5, 119.9)), levels)
+
+    assert [(gap.start, gap.end) for gap in flagged] == [(0.4, 119.5)]
+
+
+def test_a_flagged_long_hole_reports_the_level_of_its_loudest_window() -> None:
+    # The loud stretch (frames 10..170) sits 3 dB under speech; the rest of the hole is quiet.
+    levels = _with(_with([-60.0] * 2400, 0, 8, SPEECH), 2390, 2398, SPEECH)
+    levels = _with(levels, 10, 170, SPEECH - 3.0)
+
+    flagged = find_gaps(_words((0.0, 0.4), (119.5, 119.9)), levels)
+
+    assert flagged == [Gap(0.4, 119.5, -3.0)]
+
+
+def test_a_burst_straddling_two_stretches_of_a_hole_is_flagged() -> None:
+    # 15 loud frames, 7 and 8 either side of frame 128, where tiling the hole into 6 s
+    # windows from its start would cut them; only a window stepping one frame holds all 15.
+    levels = _with(_with([-60.0] * 2400, 0, 8, SPEECH), 121, 136, SPEECH)
+    levels = _with(levels, 2390, 2398, SPEECH)
+
+    flagged = find_gaps(_words((0.0, 0.4), (119.5, 119.9)), levels)
+
+    assert [(gap.start, gap.end) for gap in flagged] == [(0.4, 119.5)]
+
+
+def test_the_gaps_help_says_the_flag_is_a_six_second_stretch_of_the_hole() -> None:
+    assert "in some 6 s stretch of it, the loudest tenth" in " ".join(
+        (cli.gaps.__doc__ or "").split()
+    )
+
+
+def test_find_gaps_documents_the_window_rule() -> None:
+    assert "any MIN_HOLE_SECONDS window inside it, stepping one frame" in " ".join(
+        (find_gaps.__doc__ or "").split()
+    )
+
+
+def test_a_gap_documents_its_level_as_its_loudest_windows() -> None:
+    assert "the hole's loudest MIN_HOLE_SECONDS window" in " ".join((Gap.__doc__ or "").split())
 
 
 def test_a_stretched_word_covers_only_its_first_two_seconds() -> None:
