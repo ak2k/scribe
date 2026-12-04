@@ -4,6 +4,8 @@ import hashlib
 import inspect
 import os
 import signal
+import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -305,6 +307,79 @@ def test_a_device_given_as_the_keyterm_file_exits_two(
     assert result.exit_code == 2
     assert _one_line_failure(result.output)
     assert "--keyterm-file" in result.output
+    assert calls == []
+
+
+# Takes a write lease on argv[1] and gives it up when an open breaks it.
+_LEASE_HOLDER = """
+import fcntl, os, signal, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY)
+signal.signal(signal.SIGIO, lambda *_: fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK))
+try:
+    fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+except OSError:
+    print("refused", flush=True)
+else:
+    print("leased", flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux has file leases")
+def test_a_keyterm_file_another_process_leases_is_read_once_the_lease_is_given_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    terms = tmp_path / "terms.txt"
+    terms.write_text("Ann Lee\n", encoding="utf-8")
+    argv = [sys.executable, "-c", _LEASE_HOLDER, str(terms)]
+    # S603: this interpreter, a constant program and a test-chosen path.
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as holder:  # noqa: S603
+        try:
+            assert holder.stdout is not None
+            if holder.stdout.readline() != "leased\n":
+                pytest.skip("the file system grants no lease")
+            result = runner.invoke(
+                app, ["transcribe", str(clip), "--keyterm-file", str(terms), "--no-cross-check"]
+            )
+        finally:
+            holder.kill()
+
+    assert result.exit_code == 0, result.output
+    assert calls[1]["keyterms"] == ["Ann Lee"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux retries a refused open")
+def test_a_fifo_refusing_a_non_blocking_open_exits_two_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    pipe = tmp_path / "pipe.txt"
+    os.mkfifo(pipe)
+    real_open = os.open
+
+    # Stands in for a special file whose driver refuses a non-blocking open.
+    def refuse(file: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        if flags & os.O_NONBLOCK and Path(file) == pipe:
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+        return real_open(file, flags, mode)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    monkeypatch.setattr(os, "open", refuse)
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)
+    try:
+        result = runner.invoke(app, ["transcribe", str(clip), "--keyterm-file", str(pipe)])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2
+    assert "not a regular file" in result.output
     assert calls == []
 
 
