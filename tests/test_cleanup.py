@@ -180,6 +180,26 @@ def test_a_word_level_split_reads_a_value_past_the_window_whole() -> None:
     assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
 
 
+@pytest.mark.parametrize(
+    ("text", "max_words"),
+    [
+        ("we saw five five before six\nthirty that afternoon", 3),
+        ("pad word three point one two\nthree more words here", 5),
+        ("we saw twenty\nfive dollars today", 5),
+        ("we saw twenty\nfive dollars. Then more words here.", 6),
+    ],
+    ids=["clock", "decimal", "amount", "sentence"],
+)
+def test_a_split_piece_keeps_a_line_break_inside_it(text: str, max_words: int) -> None:
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=max_words) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= max_words for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
+
+
 def test_a_turn_longer_than_the_ceiling_splits_between_sentences() -> None:
     turns = _turns([("A", "One two three. Four five. Six seven eight nine ten. Eleven.")])
 

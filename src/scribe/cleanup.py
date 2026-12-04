@@ -376,23 +376,30 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
 
 def _split_turn(turn: Turn, max_words: int) -> list[Turn]:
     """Cut a turn over `max_words` into pieces under it, each keeping the label."""
-    if len(turn.text.split()) <= max_words:
+    text = turn.text
+    if len(text.split()) <= max_words:
         return [turn]
-    pieces: list[list[str]] = [[]]
-    for sentence in _SENTENCE_BREAK.split(turn.text.strip()):
-        words = sentence.split()
+    bounds = [0, *(end for gap in _SENTENCE_BREAK.finditer(text) for end in gap.span()), len(text)]
+    pieces: list[list[re.Match[str]]] = [[]]
+    for start, end in zip(bounds[::2], bounds[1::2], strict=True):
+        words = list(_NON_SPACE.finditer(text, start, end))
         if len(pieces[-1]) + len(words) <= max_words:
             pieces[-1].extend(words)
             continue
         # A sentence over the ceiling on its own, or text with no sentence
         # punctuation at all, can only be cut between words.
-        spans = list(_NON_SPACE.finditer(sentence))
-        while len(spans) > max_words:
-            cut = _word_cut(sentence, spans, max_words)
-            pieces.extend([[word.group() for word in spans[:cut]], []])
-            spans = spans[cut:]
-        pieces.append([word.group() for word in spans])
-    return [turn.model_copy(update={"text": " ".join(piece)}) for piece in pieces if piece]
+        while len(words) > max_words:
+            cut = _word_cut(text, words, max_words)
+            pieces.extend([words[:cut], []])
+            words = words[cut:]
+        pieces.append(words)
+    # A piece keeps the turn's own text between its words: a line break inside
+    # it still parts the values on either side.
+    return [
+        turn.model_copy(update={"text": text[piece[0].start() : piece[-1].end()]})
+        for piece in pieces
+        if piece
+    ]
 
 
 def _word_count(turns: Iterable[Turn]) -> int:
