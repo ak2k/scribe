@@ -78,13 +78,25 @@ jobs:
 
               // Every required check must have a completed+successful run on the
               // PR's CURRENT head — a stale green on an old sha never merges.
-              const { data: checkRuns } = await github.rest.checks.listForRef({
+              const checkRuns = await github.paginate(github.rest.checks.listForRef, {
                 owner,
                 repo,
                 ref: pr.head.sha,
                 per_page: 100,
               });
-              const byName = new Map(checkRuns.check_runs.map((run) => [run.name, run]));
+              // A re-run adds check runs beside the old ones under the same
+              // name, and the API does not list them by recency. Sort oldest
+              // first so the newest attempt wins the map; a queued run has no
+              // started_at and loses to any started one.
+              const byName = new Map(
+                checkRuns
+                  .filter((run) => run.app?.slug === "github-actions")
+                  .sort(
+                    (a, b) =>
+                      new Date(a.started_at || 0) - new Date(b.started_at || 0) || a.id - b.id
+                  )
+                  .map((run) => [run.name, run])
+              );
               const allGreen = requiredChecks.every((name) => {
                 const run = byName.get(name);
                 return run && run.status === "completed" && run.conclusion === "success";
