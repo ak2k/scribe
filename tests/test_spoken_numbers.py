@@ -180,6 +180,110 @@ def test_zero_is_checked_on_its_own() -> None:
     assert verify_numbers("zero", "") == NumberDiff(missing=["0"], checked=1)
 
 
+def test_a_bare_hundred_after_a_quantifier_decimal_or_zero_is_not_a_separate_100() -> None:
+    for text in (
+        "a couple hundred people",
+        "a few hundred people",
+        "one point five hundred",
+        "zero hundred",
+    ):
+        assert "100" not in verify_numbers(text, "").missing, text
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("1.5 hundred", "one point five hundred"),
+        ("one point five hundred", "1.5 hundred"),
+        ("0 hundred", "zero hundred"),
+        ("zero hundred", "0 hundred"),
+    ],
+)
+def test_a_written_zero_or_decimal_before_a_bare_hundred_matches_its_spoken_form(
+    before: str, after: str
+) -> None:
+    assert verify_numbers(before, after) == NumberDiff(checked=1)
+
+
+def test_a_hundred_hyphenated_to_the_next_word_after_a_quantifier_is_checked() -> None:
+    assert verify_numbers(
+        "I brought a few hundred-dollar bills", "I brought a few bills"
+    ) == NumberDiff(missing=["100"], checked=1)
+
+
+def test_a_hundred_hyphenated_to_a_zero_before_it_is_checked_as_a_range_end() -> None:
+    assert verify_numbers("Use the zero-hundred scale", "Use the zero scale") == NumberDiff(
+        missing=["100"], checked=2
+    )
+
+
+@pytest.mark.parametrize("hyphen", ["\u2010", "\u2011"], ids=["hyphen", "no_break_hyphen"])
+def test_a_hundred_joined_by_a_unicode_hyphen_to_the_next_word_after_a_quantifier_is_checked(
+    hyphen: str,
+) -> None:
+    assert verify_numbers(
+        f"I brought a few hundred{hyphen}dollar bills", "I brought a few bills"
+    ) == NumberDiff(missing=["100"], checked=1)
+
+
+def test_a_repeated_bare_hundred_after_a_quantifier_is_not_a_100() -> None:
+    assert verify_numbers(
+        "A couple hundred hundred people came.", "A couple hundred people came."
+    ) == NumberDiff(checked=0)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        (
+            "a few hundred thousand people",
+            "a few people",
+            NumberDiff(missing=["100000"], checked=1),
+        ),
+        (
+            "a few hundred and fifty thousand",
+            "fifty thousand",
+            NumberDiff(missing=["150000"], added=["50000"], checked=1),
+        ),
+        ("1.5 hundred thousand", "1.5", NumberDiff(missing=["100000"], checked=2)),
+        ("zero hundred and five", "zero", NumberDiff(missing=["105"], checked=2)),
+    ],
+)
+def test_a_hundred_that_opens_a_longer_number_after_a_quantifier_or_number_is_checked(
+    before: str, after: str, expected: NumberDiff
+) -> None:
+    assert verify_numbers(before, after) == expected
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            "A couple hundred - maybe more - showed up.",
+            "A couple hundred \u2014 maybe more \u2014 showed up.",
+        ),
+        ("a several hundred page report", "a several-hundred-page report"),
+    ],
+)
+def test_a_spaced_dash_or_a_hyphen_from_its_quantifier_keeps_a_bare_hundred_approximate(
+    before: str, after: str
+) -> None:
+    assert verify_numbers(before, after) == NumberDiff(checked=0)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "checked"),
+    [
+        ("one point five hundred", "1.5\u00a0hundred", 1),
+        ("a couple hundred people", "a couple\u00a0hundred people", 0),
+    ],
+)
+def test_a_no_break_space_before_a_bare_hundred_reads_as_a_space(
+    before: str, after: str, checked: int
+) -> None:
+    assert verify_numbers(before, after) == NumberDiff(checked=checked)
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 
@@ -397,3 +501,10 @@ def test_a_sign_dropped_after_any_word_but_a_tolerance_is_reported(
 def test_a_hyphen_between_numbers_is_not_a_sign(before: str, after: str, tokens: list[str]) -> None:
     assert verify_numbers(before, after) == NumberDiff(checked=len(tokens))
     assert verify_numbers(before, "") == NumberDiff(missing=tokens, checked=len(tokens))
+
+
+def test_negative_after_a_number_is_a_sign_whose_loss_is_reported() -> None:
+    assert verify_numbers("five negative three", "5, -3") == NumberDiff(checked=2)
+    assert verify_numbers("five negative three", "5, 3") == NumberDiff(
+        missing=["-3"], added=["3"], checked=2
+    )

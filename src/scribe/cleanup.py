@@ -125,14 +125,15 @@ _NUMERIC_TOKEN = re.compile(
 # how cleanup writes a spoken "fifty fifty", which collapses the same way.
 _STUTTER_GAP = re.compile(r"[ \t,/-]*")
 _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
-# A spoken "minus" signs the number after it ("minus five" is "-5"), except as
-# subtraction after an amount ("$10 minus $5", "5% minus 3%") or in a tolerance
-# ("plus or minus 5%"). Any other word before it ("zero or negative five") leaves
-# it a sign. It runs after amount folding, so "ten dollars" already reads "$10"
-# and one rule covers both sides.
+# A spoken "negative" always signs the number after it, also right after a number
+# ("five negative three" is 5 and -3). A spoken "minus" signs it too ("minus five"
+# is "-5"), except as subtraction after an amount ("$10 minus $5", "5% minus 3%")
+# or in a tolerance ("plus or minus 5%"). Any other word before it ("zero or
+# negative five") leaves it a sign. It runs after amount folding, so "ten dollars"
+# already reads "$10" and one rule covers both sides.
 _SPOKEN_SIGN = re.compile(
-    r"(?<![\d%][ \t])"
-    r"\b(?:(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)|(?i:negative))"
+    r"\b(?:(?<![\d%][ \t])(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
+    r"|(?i:negative))"
     rf"(?:[ \t]+|-)(?=(?:{_CURRENCY})?\d)"
 )
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
