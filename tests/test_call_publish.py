@@ -1477,3 +1477,25 @@ def test_the_stop_script_gives_the_sweep_the_mic_files_folder_as_its_third_argum
     assert folder is not None, words
     mic = "/Users/x/Audio Hijack's/Call 20261118 0958 mic.mp4"
     assert re.sub(folder[1], "", mic, count=1) == "/Users/x/Audio Hijack's"
+
+
+def test_call_sweep_finishes_a_stranded_pair_once_its_mic_stem_is_10_min_old(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    now = 1_795_100_000
+    pairs: dict[int, tuple[Path, Path]] = {}
+    for n, age in enumerate((599, 600, 660), start=1):
+        mic, far = recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        os.utime(mic, ns=((now - age) * 10**9, (now - age) * 10**9))
+        pairs[age] = (mic, far)
+    monkeypatch.setattr(time, "time", lambda: float(now))
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen] == [pairs[600], pairs[660]]
