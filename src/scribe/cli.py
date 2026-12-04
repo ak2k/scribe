@@ -967,7 +967,7 @@ def turns(
         except AppError as exc:
             _fail(exc)
         if not relabeling:
-            _remove_stale_sidecar(sidecar)
+            _remove_stale_sidecar(sidecar, input_path)
     relabeled = (
         None
         if backend is None
@@ -1197,11 +1197,14 @@ def _make_directory(directory: Path) -> None:
         _fail(InputValidationError(f"cannot write artifacts to {directory}: {exc}"))
 
 
-def _remove_stale_sidecar(path: Path) -> None:
+def _remove_stale_sidecar(path: Path, input_path: Path) -> None:
     # This run writes no sidecar, so one an earlier run left would describe the
     # artifacts about to replace its own. A link goes, never what it points
-    # to, and a directory there is not one scribe wrote.
+    # to, and a directory there is not one scribe wrote. A sidecar file that
+    # the input is a link or hard link to is the input's own data: it stays.
     if not (path.is_symlink() or path.is_file()):
+        return
+    if not path.is_symlink() and input_path.samefile(path):
         return
     try:
         path.unlink(missing_ok=True)
