@@ -16,11 +16,21 @@ on:
     branches: [main]
     # A draft marked ready after its checks went green gets no other event.
     types: [ready_for_review]
+  # Sweeps every open PR, the same path as workflow_dispatch. An evaluation
+  # can read a required check as still running after its job finished, and
+  # no later event names that PR. Off the top of the hour, where GitHub
+  # delays scheduled runs most.
+  schedule:
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
 
+# One group serializes merges. `queue: max` keeps every pending run; the
+# default keeps only the newest and cancels the rest, so a displaced PR
+# would not be evaluated again.
 concurrency:
   group: automerge
   cancel-in-progress: false
+  queue: max
 
 permissions:
   checks: read
