@@ -457,14 +457,19 @@ def test_a_terminating_signal_kills_the_group_and_exits(monkeypatch: pytest.Monk
     for signum in (signal.SIGTERM, signal.SIGHUP):
         Child.signum = signum
         killed.clear()
-        before = signal.getsignal(signum)
+        # The default disposition, whatever pytest inherited: nohup ignores SIGHUP.
+        inherited = signal.signal(signum, signal.SIG_DFL)
         exits: list[object] = []
         try:
-            run_in_own_group(["uvx"], env={}, timeout=5.0)
-        except SystemExit as exc:
-            exits.append(exc.code)
+            try:
+                run_in_own_group(["uvx"], env={}, timeout=5.0)
+            except SystemExit as exc:
+                exits.append(exc.code)
+            after = signal.getsignal(signum)
+        finally:
+            signal.signal(signum, inherited)
         seen.append((exits, killed[:]))
-        assert signal.getsignal(signum) == before
+        assert after == signal.SIG_DFL
     assert seen == [([143], [(4242, signal.SIGKILL)]), ([129], [(4242, signal.SIGKILL)])]
 
     # A worker thread cannot install a handler: it runs as before, with none.
