@@ -336,6 +336,8 @@ def test_no_flip_goes_away_from_a_reading_holding_a_capitalized_background_word_
         ("so Ed's queue grew", "so IT's queue grew", "IT's queue is long.", "reference"),
         ("we asked Mae today", "we asked May today", "May joins the call.", "reference"),
         ("we met O'Brian today", "we met O'Brien today", "With Siobhan O\u2019Brien.", "reference"),
+        # A possessive in the background guards its name.
+        ("we met Kago today", "we met Keigo today", "Keigo's team leads.", "reference"),
     ],
 )
 def test_only_a_name_or_term_of_the_background_holds_a_flip_wherever_it_sits(
@@ -379,6 +381,35 @@ def test_a_possessive_of_a_background_name_holds_a_flip() -> None:
             flipped.append(apostrophe)
 
     assert flipped == []
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "background"),
+    [
+        ("so Keigo's going now", "so Keigo is going now", "People: Keigo"),
+        ("so IT's queue grew", "so IT queue grew", "IT owns the servers."),
+        ("we met Keigo team today", "we met Keigo's team today", "Keigo's team leads"),
+    ],
+    ids=["possessive-heard", "acronym-possessive-heard", "possessive-in-background"],
+)
+def test_a_flip_between_a_name_as_written_and_its_possessive_still_holds(
+    said: str, heard: str, background: str
+) -> None:
+    # Both readings hold the name once "'s" is dropped; as written, only the pick's does.
+    words, other = _timed(said), _timed(heard)
+    text = (said,)
+
+    sides, params = vote(
+        transcript(words),
+        transcript(other),
+        find_spots(words, other),
+        ["reference"],
+        _heard(text, text),
+        background=background,
+    )
+
+    assert sides == ("reference",)
+    assert json.loads(str(params["ear_record"]))[0][3:] == ["context"]
 
 
 @pytest.mark.parametrize("apostrophe", ["'", "\u2019"])

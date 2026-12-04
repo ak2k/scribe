@@ -194,13 +194,15 @@ def deliver(side: Side, verdicts: Sequence[Verdict | None], *, guard: bool, rest
 
 
 def guard_words(background: str | None) -> frozenset[str]:
-    """Return the names and terms of `background`, each as written, punctuation aside.
+    """Return the names and terms of `background`, punctuation aside.
 
     They are the words the recognizers cannot know, which both engines
-    capitalize: its capitalized words, function words aside.
+    capitalize: its capitalized words, function words aside, each as written
+    and with a possessive "'s" dropped.
     """
+    written = _written(background or "")
     return frozenset(
-        word for word in _written(background or "") if word[0].isupper() and not _function(word)
+        word for word in written | _stems(written) if word[0].isupper() and not _function(word)
     )
 
 
@@ -217,8 +219,9 @@ def vote(
 
     The recognizers never see `background`, the pick's: no spot is flipped
     away from a reading holding a name or term of it (`guard_words`) that the
-    other reading does not hold, each word compared as written, punctuation
-    aside and a curly apostrophe a straight one.
+    other reading does not hold, each word compared as written and again with
+    a possessive "'s" dropped, punctuation aside and a curly apostrophe a
+    straight one.
 
     Returns:
         The side delivered at each spot, and the ear_* engine params: the
@@ -299,8 +302,10 @@ def own_sides(transcript: Transcript, path: Path) -> list[Side] | None:
 
 
 def _holds(reading: Sequence[str], other: Sequence[str], words: frozenset[str]) -> bool:
-    """Whether `reading` holds one of `words` that `other` lacks, each as written."""
-    return not words.isdisjoint(_written(" ".join(reading)) - _written(" ".join(other)))
+    """Whether `reading` holds one of `words` that `other` lacks, as written or both stemmed."""
+    mine, theirs = _written(" ".join(reading)), _written(" ".join(other))
+    # Stemming both sides alone would lose a hold between "Keigo" and "Keigo's".
+    return not words.isdisjoint((mine - theirs) | (_stems(mine) - _stems(theirs)))
 
 
 def _function(word: str) -> bool:
@@ -319,9 +324,13 @@ def _function(word: str) -> bool:
 def _written(text: str) -> set[str]:
     """Return the words of `text` as written, punctuation at their edges aside.
 
-    A curly apostrophe is taken for the straight one, and a possessive "'s" is
-    dropped from a word.
+    A curly apostrophe is taken for the straight one.
     """
     # A pasted background may carry the curly one where the engines write it straight.
     folded = text.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
-    return {_POSSESSIVE.sub("", bare) for word in folded.split() if (bare := _EDGES.sub("", word))}
+    return {bare for word in folded.split() if (bare := _EDGES.sub("", word))}
+
+
+def _stems(words: set[str]) -> set[str]:
+    """Return `words`, a possessive "'s" dropped from each."""
+    return {_POSSESSIVE.sub("", word) for word in words}
