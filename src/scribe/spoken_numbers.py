@@ -269,15 +269,16 @@ def _replacements(
             index = last_end = paired[1]
             continue
         # A bare "hundred" right after a quantifier, a number, a decimal or
-        # "zero" modifies what came before; it is not a new 100. A hyphen to
-        # either neighbor makes it a range end ("zero-hundred") or part of a
-        # compound ("a few hundred-dollar bills"), which is a 100.
+        # "zero" modifies what came before; it is not a new 100, and neither is
+        # a repeat of it ("a couple hundred hundred"). A hyphen to either
+        # neighbor makes it a range end ("zero-hundred") or part of a compound
+        # ("a few hundred-dollar bills"), which is a 100.
         if (
             _at(words, index) == "hundred"
             and (last_end == index or (index > 0 and words[index - 1].text in _QUANTIFIERS))
             and not (_hyphen_after(text, words, index - 1) or _hyphen_after(text, words, index))
         ):
-            index += 1
+            index = last_end = index + 1
             continue
         parsed = _cardinal(words, index)
         if parsed is None:

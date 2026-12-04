@@ -226,6 +226,12 @@ def test_a_hundred_joined_by_a_unicode_hyphen_to_the_next_word_after_a_quantifie
     ) == NumberDiff(missing=["100"], checked=1)
 
 
+def test_a_repeated_bare_hundred_after_a_quantifier_is_not_a_100() -> None:
+    assert verify_numbers(
+        "A couple hundred hundred people came.", "A couple hundred people came."
+    ) == NumberDiff(checked=0)
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 
