@@ -155,13 +155,31 @@ jobs:
                 });
                 return data.behind_by > 0;
               };
+              const mergeMainIn = async () => {
+                try {
+                  await github.rest.pulls.updateBranch({
+                    owner,
+                    repo,
+                    pull_number: pr.number,
+                    expected_head_sha: pr.head.sha,
+                  });
+                  core.info(`PR #${pr.number}: behind main; merged main into ${pr.head.ref}`);
+                } catch (error) {
+                  // The same workflow-file rule as the merge below applies here.
+                  core.warning(`PR #${pr.number}: behind main and not updated: ${error.message}`);
+                }
+              };
 
               // A push made with this job's token starts no pull_request run, so
               // a branch this job brought up to date has no runs until they are
               // requested.
+              // If main moved again first, merge it in again: nothing else would
+              // start runs on this head.
               const missing = requiredChecks.filter((name) => runsOf(name).length === 0);
               if (missing.length) {
-                if (!(await behindMain())) {
+                if (await behindMain()) {
+                  await mergeMainIn();
+                } else {
                   for (const name of missing) {
                     try {
                       await github.rest.actions.createWorkflowDispatch({
@@ -224,18 +242,7 @@ jobs:
               // branch and the checks run again on the result. Checked here,
               // after earlier candidates in this run may have merged.
               if (await behindMain()) {
-                try {
-                  await github.rest.pulls.updateBranch({
-                    owner,
-                    repo,
-                    pull_number: pr.number,
-                    expected_head_sha: pr.head.sha,
-                  });
-                  core.info(`PR #${pr.number}: behind main; merged main into ${pr.head.ref}`);
-                } catch (error) {
-                  // The same workflow-file rule as the merge below applies here.
-                  core.warning(`PR #${pr.number}: behind main and not updated: ${error.message}`);
-                }
+                await mergeMainIn();
                 continue;
               }
 
