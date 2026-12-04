@@ -367,11 +367,15 @@ def retime(
         pairs, moved = _matched_pairs(tokens, anchor_tokens[low:high], starts, first, last)
         aligned = sorted(pairs)
         for position, token in enumerate(tokens):
-            # A word past either end of the matched runs has an anchor on one side only.
-            # Where that run moved over a seam, the neighbor has the word between the
-            # anchors it skipped, so the word keeps the forward match's time.
-            inner = bool(aligned) and aligned[0] <= position <= aligned[-1]
-            start = _token_time(position, moved if inner else pairs, aligned, starts, keep_start)
+            # A word moves with the matched word before it when that one moved later, or with
+            # the one after it when that one moved earlier. A word a move left between its run
+            # and the seam is the neighbor's to time, so it keeps the forward match's time.
+            before = bisect.bisect_right(aligned, position) - 1
+            after = bisect.bisect_left(aligned, position)
+            later = before >= 0 and moved[aligned[before]] > pairs[aligned[before]]
+            earlier = after < len(aligned) and moved[aligned[after]] < pairs[aligned[after]]
+            use = moved if later or earlier else pairs
+            start = _token_time(position, use, aligned, starts, keep_start)
             if first <= start < last:
                 timed.append((start, token))
     timed.sort(key=lambda item: item[0])
