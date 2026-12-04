@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
+import stat
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
@@ -844,6 +846,36 @@ def parse_pairs(items: Iterable[str], option: str) -> dict[str, str]:
     return pairs
 
 
+def read_regular_bytes(path: Path, option: str) -> bytes:
+    """Read a regular file's bytes, refusing a FIFO, device or directory.
+
+    Args:
+        path: File to read.
+        option: Option name to name in an error message.
+
+    Returns:
+        The file's bytes.
+
+    Raises:
+        InputValidationError: the file is unreadable or not a regular file.
+
+    """
+    try:
+        # O_NONBLOCK: opening a FIFO with no writer would block forever.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            # Checked on the descriptor before any read: a FIFO or /dev/zero
+            # never ends, and fdopen of a directory raises with fd still open.
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise InputValidationError(f"cannot read {option} {path}: not a regular file")
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                return handle.read()
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise InputValidationError(f"cannot read {option} {path}: {exc}") from exc
+
+
 def read_pairs_file(path: Path, option: str) -> dict[str, str]:
     """Read a `KEY=VALUE` per line file, skipping blanks and `#` comments.
 
@@ -855,14 +887,14 @@ def read_pairs_file(path: Path, option: str) -> dict[str, str]:
         The mapping.
 
     Raises:
-        InputValidationError: the file is unreadable, not UTF-8, or malformed.
+        InputValidationError: the file is unreadable, not a regular file, not
+            UTF-8, or malformed.
 
     """
     try:
         # utf-8-sig: a byte order mark some editors write is not part of a key.
-        raw = path.read_text(encoding="utf-8-sig")
-    # ValueError too: a non-UTF-8 file raises UnicodeDecodeError, not OSError.
-    except (OSError, ValueError) as exc:
+        raw = read_regular_bytes(path, option).decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
         raise InputValidationError(f"cannot read {option} {path}: {exc}") from exc
     lines = [line.strip() for line in raw.splitlines()]
     return parse_pairs([line for line in lines if line and not line.startswith("#")], option)
