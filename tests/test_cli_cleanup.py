@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -92,6 +93,38 @@ def test_it_writes_the_markdown_and_the_sidecar_beside_the_input(
         encoding="utf-8"
     )
     assert len(made[0].calls) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_given_to_a_file_option_exits_2_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = patch_backend(monkeypatch)
+    staged = _staged(tmp_path)
+    pipe = tmp_path / "pipe.txt"
+    os.mkfifo(pipe)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    codes: dict[str, int] = {}
+    previous = signal.signal(signal.SIGALRM, hung)
+    try:
+        for option, extra in [
+            ("--speakers-file", ["--speakers-file", str(pipe)]),
+            ("--glossary-file", ["--glossary-file", str(pipe)]),
+            ("--front", ["--curated", str(tmp_path / "copy.md"), "--front", str(pipe)]),
+        ]:
+            signal.alarm(20)
+            try:
+                codes[option] = runner.invoke(app, ["cleanup", str(staged), *extra]).exit_code
+            finally:
+                signal.alarm(0)
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+    assert codes == {"--speakers-file": 2, "--glossary-file": 2, "--front": 2}
+    assert sum(len(backend.calls) for backend in made) == 0
 
 
 def test_words_no_engine_diarized_are_cleaned_under_speaker_question(

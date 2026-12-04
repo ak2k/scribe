@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import signal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -260,6 +261,32 @@ def test_an_unreadable_keyterm_file_exits_two_before_the_upload(
     result = runner.invoke(
         app, ["transcribe", str(clip), "--keyterm-file", str(tmp_path / "absent.txt")]
     )
+
+    assert result.exit_code == 2
+    assert _one_line_failure(result.output)
+    assert "--keyterm-file" in result.output
+    assert calls == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_given_as_the_keyterm_file_exits_two_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    pipe = tmp_path / "pipe.txt"
+    os.mkfifo(pipe)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)
+    try:
+        result = runner.invoke(app, ["transcribe", str(clip), "--keyterm-file", str(pipe)])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
     assert result.exit_code == 2
     assert _one_line_failure(result.output)
