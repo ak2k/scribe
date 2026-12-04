@@ -462,10 +462,15 @@ def transcribe(
         spoken = "audio" if transcript.duration is None else f"{transcript.duration:.1f} s of audio"
         typer.echo(f"transcribed {spoken} in {time.monotonic() - started:.1f} s", err=True)
         picked = None
-        if cross_check:
-            checked = _cross_check(audio_path, transcript, plan["--out"], inputs)
+        written = plan["--out"]
+        # The fill and the pick swap a temporary file in over --out, which would
+        # turn a FIFO or a device into a plain file.
+        if cross_check and written.exists() and not written.is_file():
+            _warn(f"not cross-checking: {written} is not a regular file")
+        elif cross_check:
+            checked = _cross_check(audio_path, transcript, written, inputs)
             if pick and checked is not None:
-                picked = _pick(*checked, plan["--out"], model=pick_model, context=pick_context)
+                picked = _pick(*checked, written, model=pick_model, context=pick_context)
         _list_disputes(picked, plan["--out"], inputs)
     typer.echo(str(plan["--out"]))
 
