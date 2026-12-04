@@ -6,6 +6,7 @@ import os
 import platform
 import signal
 import subprocess
+import threading
 from itertools import accumulate
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from scribe.parakeet import (
     parakeet_backend,
     parse_output,
     parse_segments,
+    run_in_own_group,
 )
 from scribe.schema import Engine, Source, Transcript, Word
 from tests.child_env_cases import ALL_BUT_THE_WORKER, DROPPED, KEPT, TOKENS
@@ -419,6 +421,80 @@ def test_the_default_runner_starts_its_own_group_and_kills_that_group(
         backend.transcribe(_audio(tmp_path), source=SOURCE)
     assert started[0]["start_new_session"] is True
     assert killed == ([(4242, signal.SIGKILL)] if times_out else [])
+
+
+def test_a_terminating_signal_kills_the_group_and_exits(monkeypatch: pytest.MonkeyPatch) -> None:
+    killed: list[tuple[int, int]] = []
+    seen: list[tuple[object, object]] = []
+
+    class Child:
+        pid, returncode = 4242, 0
+        signum = signal.SIGTERM
+
+        def __init__(self, _argv: list[str], **_kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> Child:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            del timeout
+            # What the signal would run, called directly so a missing handler
+            # cannot kill the test process.
+            handler = signal.getsignal(self.signum)
+            if callable(handler):
+                handler(self.signum, None)
+            return "", ""
+
+    def killpg(pgid: int, sig: int) -> None:
+        killed.append((pgid, sig))
+
+    monkeypatch.setattr(subprocess, "Popen", Child)
+    monkeypatch.setattr(os, "killpg", killpg)
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        Child.signum = signum
+        killed.clear()
+        before = signal.getsignal(signum)
+        exits: list[object] = []
+        try:
+            run_in_own_group(["uvx"], env={}, timeout=5.0)
+        except SystemExit as exc:
+            exits.append(exc.code)
+        seen.append((exits, killed[:]))
+        assert signal.getsignal(signum) == before
+    assert seen == [([143], [(4242, signal.SIGKILL)]), ([129], [(4242, signal.SIGKILL)])]
+
+    # A worker thread cannot install a handler: it runs as before, with none.
+    Child.signum = signal.SIGTERM
+    outcomes: list[object] = []
+
+    def in_a_thread() -> None:
+        try:
+            outcomes.append(run_in_own_group(["uvx"], env={}, timeout=5.0).returncode)
+        except BaseException as exc:  # noqa: BLE001  # the thread reports what escaped
+            outcomes.append(exc)
+
+    worker = threading.Thread(target=in_a_thread)
+    worker.start()
+    worker.join()
+    assert outcomes == [0]
+
+    # Under nohup SIGHUP arrives ignored, and it stays ignored through the run.
+    Child.signum = signal.SIGHUP
+    killed.clear()
+    kept = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        try:
+            outcome: object = run_in_own_group(["uvx"], env={}, timeout=5.0).returncode
+        except SystemExit as exc:
+            outcome = exc.code
+        ignored = signal.getsignal(signal.SIGHUP)
+    finally:
+        signal.signal(signal.SIGHUP, kept)
+    assert (outcome, killed, ignored) == (0, [], signal.SIG_IGN)
 
 
 def test_the_default_host_probe_reads_this_machine(monkeypatch: pytest.MonkeyPatch) -> None:
