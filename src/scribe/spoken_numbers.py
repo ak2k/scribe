@@ -85,6 +85,9 @@ _ORDINALS = frozenset(
     }
 )
 _ARTICLES = frozenset({"a", "an"})
+# A bare "hundred" after one of these is an approximate size ("a couple
+# hundred"), not a separate 100.
+_QUANTIFIERS = frozenset({"couple", "few", "several"})
 _SIGNS = frozenset({"minus", "negative"})
 _LAST_HOUR = 12
 _FIRST_MINUTE = 10
@@ -96,8 +99,17 @@ _CENTURIES = {word: value for word, value in _TEENS.items() if value > _LAST_HOU
 
 _WORD = re.compile(r"[A-Za-z]+")
 # Words join into one number across spaces or one hyphen ("forty-two"), never
-# across punctuation: "five, six" is two numbers.
-_JOIN = re.compile(r"[ \t]+|[ \t]*-[ \t]*")
+# across punctuation: "five, six" is two numbers. A space is a tab or any
+# Unicode space separator, no-break ones included; a Unicode or no-break hyphen
+# is a hyphen; a dash is punctuation.
+_BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
+_HYPHEN = re.compile(r"[-\u2010\u2011]")
+_JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
+# A written zero or decimal leaves a bare "hundred" after it what its spoken
+# form leaves it, so "1.5 hundred" and "one point five hundred" compare equal.
+_WRITTEN_BEFORE_HUNDRED = re.compile(
+    rf"(?:(?<![\d.,])0|\d\.\d+){_BLANK}+(?=(?i:hundred)(?![A-Za-z]))"
+)
 
 
 @dataclass(frozen=True)
@@ -240,14 +252,45 @@ def _is_ordinal_after(words: list[_Word], index: int) -> bool:
     return _at(words, index) in _ORDINALS
 
 
-def _replacements(words: list[_Word]) -> list[tuple[int, int, str]]:
+def _hyphen_after(text: str, words: list[_Word], index: int, *, unspaced: bool = False) -> bool:
+    """Whether a hyphen joins the word at `index` to the next word of its chain."""
+    if not 0 <= index < len(words) - 1:
+        return False
+    find = _HYPHEN.fullmatch if unspaced else _HYPHEN.search
+    return find(text, words[index].end, words[index + 1].start) is not None
+
+
+def _is_bare_hundred(text: str, words: list[_Word], index: int, end: int, last_end: int) -> bool:
+    """Whether the number read from `index` to `end` is a "hundred" sizing what precedes it.
+
+    A bare "hundred" right after a quantifier, a number, a decimal or "zero"
+    modifies what came before; it is not a new 100, and neither is a repeat
+    of it ("a couple hundred hundred"). One that opens a longer number ("a
+    few hundred thousand") is read whole. A hyphen from a number makes it a
+    range end ("zero-hundred") and an unspaced hyphen to the next word a
+    compound ("a few hundred-dollar bills"), both a 100, unless a hyphen
+    ties it to its quantifier ("a several-hundred-page report").
+    """
+    if end != index + 1 or _at(words, index) != "hundred":
+        return False
+    tied = _hyphen_after(text, words, index - 1)
+    compound = _hyphen_after(text, words, index, unspaced=True)
+    if index > 0 and words[index - 1].text in _QUANTIFIERS:
+        return tied or not compound
+    return last_end == index and not (tied or compound)
+
+
+def _replacements(
+    text: str, words: list[_Word], *, after_number: bool
+) -> list[tuple[int, int, str]]:
     found: list[tuple[int, int, str]] = []
     index = 0
+    last_end = 0 if after_number else -1
     while index < len(words):
         paired = _clock(words, index) or _year(words, index)
         if paired is not None:
             found.append((words[index].start, words[paired[1] - 1].end, paired[0]))
-            index = paired[1]
+            index = last_end = paired[1]
             continue
         parsed = _cardinal(words, index)
         if parsed is None:
@@ -260,10 +303,11 @@ def _replacements(words: list[_Word]) -> list[tuple[int, int, str]]:
         # for; "one hundred", "one point five" or "minus one" still count.
         signed = index > 0 and words[index - 1].text in _SIGNS
         lone_one = value == 1 and value_end == index + 1 and not fraction and not signed
+        bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
-        if not lone_one and not _is_ordinal_after(words, end):
+        if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end):
             found.append((words[index].start, words[end - 1].end, f"{value}{fraction}"))
-        index = end
+        index = last_end = end
     return found
 
 
@@ -276,9 +320,14 @@ def digitize(text: str) -> str:
     A "minus" or "negative" stays a word ("minus five" is "minus 5"); the
     number check decides whether it is a sign.
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
-    "oh", and ordinals ("first", "twenty-first"). The rule only has to be
-    the same on both sides of the check; it is deliberately narrow where a
-    word is more often prose than a count.
+    "oh", ordinals ("first", "twenty-first"), and a bare "hundred" right
+    after a quantifier or a number ("a couple hundred", "zero hundred",
+    "1.5 hundred") that opens no longer number ("a few hundred thousand"),
+    ends no range ("zero-hundred") and, unless hyphened to its quantifier
+    ("a several-hundred-page report"), heads no compound ("a few
+    hundred-dollar bills"). The rule only has to be the same on both sides
+    of the check; it is deliberately narrow where a word is more often prose
+    than a count.
 
     Args:
         text: Any text.
@@ -290,8 +339,10 @@ def digitize(text: str) -> str:
     """
     pieces: list[str] = []
     cursor = 0
+    written = {match.end() for match in _WRITTEN_BEFORE_HUNDRED.finditer(text)}
     for chain in _chains(text):
-        for start, end, digits in _replacements(chain):
+        after_number = chain[0].start in written
+        for start, end, digits in _replacements(text, chain, after_number=after_number):
             pieces.extend([text[cursor:start], digits])
             cursor = end
     pieces.append(text[cursor:])
