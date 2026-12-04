@@ -1499,3 +1499,28 @@ def test_call_sweep_finishes_a_stranded_pair_once_its_mic_stem_is_10_min_old(
 
     assert result.exit_code == 0, result.output
     assert [(m, a) for m, a, _ in seen] == [pairs[600], pairs[660]]
+
+
+def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    body = far.read_bytes()
+    published = publish(mic, far, out, run=ffprobe())
+    # Only the mic source's absence marks the pair as published; an app source back in FOLDER
+    # does not hold the receipt back.
+    far.write_bytes(body)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(*published, None)]
+    assert (
+        "receipt under 7 days old (by its own modification time) whose mic source is gone "
+        "from FOLDER and whose published mic file has no `.merged.md` newer than it is finished"
+    ) in " ".join(readme.split())

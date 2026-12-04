@@ -322,8 +322,8 @@ whose modification time is over 10 min old is a pair whose publish failed: it
 is finished with `--to DIR`, unless the call-watch marker of `--session`
 (default `Call`) reads `sent` or `confirmed`, which means a recording is on. A
 `*.published.json` receipt under 7 days old (by its own modification time)
-whose sources are gone and whose published mic file has no `.merged.md` newer
-than it is finished where the receipt says, with no `--to`. One call's failure
+whose mic source is gone from FOLDER and whose published mic file has no
+`.merged.md` newer than it is finished where the receipt says, with no `--to`. One call's failure
 is logged to stderr and the sweep goes on. Once a pair whose publish failed has
 published, the `.transcript.json`, `.merged.json` and `.merged.md` files a run
 in place left beside it in FOLDER are removed. With `PUBLISH_TO` set, the Stop
