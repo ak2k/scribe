@@ -597,3 +597,17 @@ def test_a_skipped_tail_ask_is_logged_as_a_warning() -> None:
 
     events = cast("list[dict[str, object]]", logs)
     assert [e["log_level"] for e in events if e["event"] == "gemini.tail_skipped"] == ["warning"]
+
+
+def test_retime_keeps_both_copies_of_a_phrase_on_either_side_of_a_chunk_seam() -> None:
+    anchor = _anchor(("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Ship it, ship it."], ["Ship it."]], anchor)
+
+    assert [(word.text, word.start) for word in words] == [
+        ("ship", 594.2),
+        ("it", 594.5),
+        ("ship", 599.0),
+        ("it", 599.3),
+    ]
