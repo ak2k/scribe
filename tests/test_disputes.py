@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import signal
+import stat
 import subprocess
 from collections import Counter
 from functools import partial
@@ -1015,3 +1017,26 @@ def test_every_row_is_listed_exactly_once_by_band_then_time(
     keys = [(entry.band, entry.start, entry.end) for entry in entries]
     assert keys == sorted(keys)
     assert len(_numbered(render_disputes(found))) == len(entries)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_no_reader_exits_2_without_clips(tmp_path: Path) -> None:
+    path = tmp_path / "meeting.json"
+    _transcript([(1.0, 2.0, "cat", "hat", "transcript")]).dump(path)
+    listed = tmp_path / "list.md"
+    os.mkfifo(listed)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        result = _invoke(path, "--out", str(listed))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {listed}: "), result.stderr
+    assert stat.S_ISFIFO(listed.lstat().st_mode)
