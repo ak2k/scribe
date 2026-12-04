@@ -565,6 +565,28 @@ def test_a_tail_ask_whose_worst_case_passes_the_cap_is_skipped_not_an_error() ->
     assert transcript.engine.params["cost_usd"] == round(REPLY_USD, 4)
 
 
+def test_a_tail_ask_that_would_leave_no_room_for_the_next_chunk_is_skipped() -> None:
+    # 1000 s is two chunks; the cap covers them (preflight needs about $0.5351)
+    # but not them and a tail ask's worst case as well.
+    words = [f"w{i}" for i in range(10)]
+    anchor = _anchor(
+        ("Hello", 1.0), ("there", 1.5), *((w, 40.0 + i) for i, w in enumerate(words)),
+        ("goodbye", 700.0),
+    )  # fmt: skip
+    transport, seen = _serve(_reply("Hello, there."), _reply("goodbye"))
+
+    cost: object = None
+    try:
+        cost = _transcribe(
+            transport, max_usd=0.5559, anchor=anchor, run=_runner("1000.0")
+        ).engine.params["cost_usd"]
+    except SpendCapError as exc:
+        cost = str(exc)
+
+    assert cost == round(2 * REPLY_USD, 4)
+    assert len(seen) == 2
+
+
 def test_a_chunk_with_nine_anchor_words_past_its_reply_is_not_asked_again() -> None:
     words = [f"w{i}" for i in range(9)]
     anchor = _anchor(("Hello", 1.0), ("there", 1.5), *((w, 40.0 + i) for i, w in enumerate(words)))
