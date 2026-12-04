@@ -205,6 +205,12 @@ def test_a_written_zero_or_decimal_before_a_bare_hundred_matches_its_spoken_form
     assert verify_numbers(before, after) == NumberDiff(checked=1)
 
 
+def test_a_hundred_hyphenated_to_the_next_word_after_a_quantifier_is_checked() -> None:
+    assert verify_numbers(
+        "I brought a few hundred-dollar bills", "I brought a few bills"
+    ) == NumberDiff(missing=["100"], checked=1)
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 

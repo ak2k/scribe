@@ -246,7 +246,14 @@ def _is_ordinal_after(words: list[_Word], index: int) -> bool:
     return _at(words, index) in _ORDINALS
 
 
-def _replacements(words: list[_Word], *, after_number: bool) -> list[tuple[int, int, str]]:
+def _hyphen_after(text: str, words: list[_Word], index: int) -> bool:
+    """Whether a hyphen joins the word at `index` to the next word of its chain."""
+    return 0 <= index < len(words) - 1 and "-" in text[words[index].end : words[index + 1].start]
+
+
+def _replacements(
+    text: str, words: list[_Word], *, after_number: bool
+) -> list[tuple[int, int, str]]:
     found: list[tuple[int, int, str]] = []
     index = 0
     last_end = 0 if after_number else -1
@@ -257,9 +264,12 @@ def _replacements(words: list[_Word], *, after_number: bool) -> list[tuple[int, 
             index = last_end = paired[1]
             continue
         # A bare "hundred" right after a quantifier, a number, a decimal or
-        # "zero" modifies what came before; it is not a new 100.
-        if _at(words, index) == "hundred" and (
-            last_end == index or (index > 0 and words[index - 1].text in _QUANTIFIERS)
+        # "zero" modifies what came before; it is not a new 100. Hyphened to
+        # the next word ("a few hundred-dollar bills") it is a size of its own.
+        if (
+            _at(words, index) == "hundred"
+            and (last_end == index or (index > 0 and words[index - 1].text in _QUANTIFIERS))
+            and not _hyphen_after(text, words, index)
         ):
             index += 1
             continue
@@ -292,9 +302,9 @@ def digitize(text: str) -> str:
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first"), and a bare "hundred" right
     after a quantifier or a number ("a couple hundred", "zero hundred",
-    "1.5 hundred"). The rule only has to be the same on both sides of the
-    check; it is deliberately narrow where a word is more often prose than
-    a count.
+    "1.5 hundred") that no hyphen joins to the next word ("hundred-dollar").
+    The rule only has to be the same on both sides of the check; it is
+    deliberately narrow where a word is more often prose than a count.
 
     Args:
         text: Any text.
@@ -308,7 +318,8 @@ def digitize(text: str) -> str:
     cursor = 0
     written = {match.end() for match in _WRITTEN_BEFORE_HUNDRED.finditer(text)}
     for chain in _chains(text):
-        for start, end, digits in _replacements(chain, after_number=chain[0].start in written):
+        after_number = chain[0].start in written
+        for start, end, digits in _replacements(text, chain, after_number=after_number):
             pieces.extend([text[cursor:start], digits])
             cursor = end
     pieces.append(text[cursor:])
