@@ -102,8 +102,8 @@ _PRIOR_TAIL_WORDS = 200
 _TAG = re.compile(r'<t\s+id\s*=\s*"?(\d+)"?[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>', re.S)
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
-# Words either side of a cut that the spoken-number check looks at: a number is
-# at most a dozen words ("one hundred twenty three thousand four hundred fifty six").
+# Words after a cut that are read with the piece before it, to tell whether the
+# cut parts a value ("twenty | five dollars").
 _NUMBER_WINDOW = 12
 _NON_SPACE = re.compile(r"\S+")
 _NOT_ALNUM = re.compile(r"[\W_]+")
@@ -347,18 +347,19 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
     reads values as the number check does, so a unit or sign ("twenty five |
     dollars", "minus | five") stays with its number too. It reads the text as
     written, since a line break already parts "twenty" from a "five" after it.
-    The cut moves back to the value's first word; a value longer than the
-    ceiling is still cut.
+    The piece is read from its first word: read from inside a value, its end
+    can read differently ("point one four ... nine | thirty" as "9:30"). The
+    cut moves back to the value's first word; a value longer than the ceiling
+    is still cut.
     """
 
     def values(start: int, stop: int) -> str:
         return spoken_values(text[words[start].start() : words[stop - 1].end()])
 
     for cut in range(ceiling, 0, -1):
-        start = max(0, cut - _NUMBER_WINDOW)
         stop = min(cut + _NUMBER_WINDOW, len(words))
         gap = _BLANKS.sub(" ", text[words[cut - 1].end() : words[cut].start()])
-        if values(start, stop) == f"{values(start, cut)}{gap}{values(cut, stop)}":
+        if values(0, stop) == f"{values(0, cut)}{gap}{values(cut, stop)}":
             return cut
     return ceiling
 

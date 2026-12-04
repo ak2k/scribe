@@ -130,6 +130,19 @@ def test_a_word_level_split_reads_a_line_break_as_parting_two_amounts(max_words:
     assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
 
 
+def test_a_word_level_split_reads_the_piece_whole_before_the_cut() -> None:
+    # Twelve words back from the cut start inside the decimal, after "point".
+    digits = "one four one five nine two six five three five eight nine"
+    text = f"the readings were three point {digits} thirty and forty on monday"
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=17) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= 17 for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], [])
+
+
 def test_a_turn_longer_than_the_ceiling_splits_between_sentences() -> None:
     turns = _turns([("A", "One two three. Four five. Six seven eight nine ten. Eleven.")])
 
