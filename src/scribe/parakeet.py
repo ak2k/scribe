@@ -126,27 +126,29 @@ def _host() -> tuple[str, str]:
     return platform.system(), platform.machine()
 
 
-def _exit_on_terminating_signals() -> dict[
-    int, Callable[[int, FrameType | None], object] | int | None
-]:
-    """Make SIGTERM and SIGHUP raise `SystemExit(128 + signal)`; return the handlers they replace.
+type _Handlers = dict[int, Callable[[int, FrameType | None], object] | int | None]
+
+
+def _exit_on_terminating_signals(replaced: _Handlers) -> None:
+    """Make SIGTERM and SIGHUP raise `SystemExit(128 + signal)`; `replaced` gets the old handlers.
 
     Python's default for both ends the process on the spot, with the child's
     group running on and `TemporaryDirectory` uncleaned. Only the main thread
     can install a handler, so any other thread gets none.
     """
     if threading.current_thread() is not threading.main_thread():
-        return {}
+        return
 
     def exit_with(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
 
-    return {
-        signum: signal.signal(signum, exit_with)
-        for signum in (signal.SIGTERM, signal.SIGHUP)
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        handler = signal.getsignal(signum)
         # An ignored signal stays ignored: under nohup a SIGHUP must not end the run.
-        if signal.getsignal(signum) != signal.SIG_IGN
-    }
+        if handler != signal.SIG_IGN:
+            # Recorded before the install, so a signal that lands as it goes in is restored too.
+            replaced[signum] = handler
+            signal.signal(signum, exit_with)
 
 
 def run_in_own_group(
@@ -165,8 +167,10 @@ def run_in_own_group(
         errors="replace",
         start_new_session=True,
     ) as process:
-        previous = _exit_on_terminating_signals()
+        previous: _Handlers = {}
         try:
+            # Inside the try: a signal that lands while the handlers go in still kills the group.
+            _exit_on_terminating_signals(previous)
             stdout, stderr = process.communicate(timeout=timeout)
         # BaseException: a Ctrl-C at the terminal no longer reaches a new session,
         # and a SIGTERM or SIGHUP arrives here as the SystemExit its handler raises.

@@ -35,6 +35,7 @@ from tests.child_env_cases import ALL_BUT_THE_WORKER, DROPPED, KEPT, TOKENS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from types import FrameType
 
 UVX = "/opt/nowhere/bin/uvx"
 SOURCE = Source(kind="audio", ref="clip.wav")
@@ -500,6 +501,65 @@ def test_a_terminating_signal_kills_the_group_and_exits(monkeypatch: pytest.Monk
     finally:
         signal.signal(signal.SIGHUP, kept)
     assert (outcome, killed, ignored) == (0, [], signal.SIG_IGN)
+
+
+@pytest.mark.parametrize("landing", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_a_signal_landing_as_its_handler_goes_in_kills_the_group_and_restores(
+    monkeypatch: pytest.MonkeyPatch, landing: int
+) -> None:
+    killed: list[tuple[int, int]] = []
+
+    class Child:
+        pid, returncode = 4242, 0
+
+        def __init__(self, _argv: list[str], **_kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> Child:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            del timeout
+            return "", ""
+
+    def killpg(pgid: int, sig: int) -> None:
+        killed.append((pgid, sig))
+
+    install = signal.signal
+
+    def land_as_installed(
+        signum: int, handler: Callable[[int, FrameType | None], object] | int | None
+    ) -> Callable[[int, FrameType | None], object] | int | None:
+        previous = install(signum, handler)
+        # The signal arrives the moment its handler is in, before the child is waited on.
+        if signum == landing and callable(handler):
+            handler(signum, None)
+        return previous
+
+    monkeypatch.setattr(subprocess, "Popen", Child)
+    monkeypatch.setattr(os, "killpg", killpg)
+    inherited = {
+        signum: install(signum, signal.SIG_DFL) for signum in (signal.SIGTERM, signal.SIGHUP)
+    }
+    monkeypatch.setattr(signal, "signal", land_as_installed)
+    exits: list[object] = []
+    try:
+        try:
+            run_in_own_group(["uvx"], env={}, timeout=5.0)
+        except SystemExit as exc:
+            exits.append(exc.code)
+        after = [signal.getsignal(signum) for signum in inherited]
+    finally:
+        for signum, handler in inherited.items():
+            install(signum, handler)
+    assert (exits, killed, after) == (
+        [128 + landing],
+        [(4242, signal.SIGKILL)],
+        [signal.SIG_DFL] * 2,
+    )
 
 
 def test_the_default_host_probe_reads_this_machine(monkeypatch: pytest.MonkeyPatch) -> None:
