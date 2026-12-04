@@ -267,6 +267,15 @@ def norm_tokens(text: str) -> list[str]:
     return [token.strip("'") for token in kept.split() if token.strip("'")]
 
 
+def _matched_pairs(tokens: Sequence[str], window: Sequence[str]) -> dict[int, int]:
+    matcher = difflib.SequenceMatcher(None, tokens, window, autojunk=False)
+    return {
+        block.a + step: block.b + step
+        for block in matcher.get_matching_blocks()
+        for step in range(block.size)
+    }
+
+
 def _token_time(
     index: int,
     pairs: Mapping[int, int],
@@ -325,29 +334,24 @@ def retime(
         starts = anchor_starts[low:high]
         tokens = [token for text in texts for token in norm_tokens(text)]
         window = anchor_tokens[low:high]
-        # A later chunk opens inside the overlap, so a phrase it holds once is the
-        # later copy: match from the end, where ties go to the later block.
-        if index:
-            matcher = difflib.SequenceMatcher(None, tokens[::-1], window[::-1], autojunk=False)
-            pairs = {
-                len(tokens) - 1 - (block.a + step): len(window) - 1 - (block.b + step)
-                for block in matcher.get_matching_blocks()
-                for step in range(block.size)
-            }
-        else:
-            matcher = difflib.SequenceMatcher(None, tokens, window, autojunk=False)
-            pairs = {
-                block.a + step: block.b + step
-                for block in matcher.get_matching_blocks()
-                for step in range(block.size)
-            }
+        pairs = _matched_pairs(tokens, window)
+        # Matched from the end, ties between equal blocks go to the later one.
+        late_pairs = {
+            len(tokens) - 1 - a: len(window) - 1 - b
+            for a, b in _matched_pairs(tokens[::-1], window[::-1]).items()
+        }
         aligned = sorted(pairs)
+        late_aligned = sorted(late_pairs)
         keep_start = chunk.offset + overlap / 2 if index else chunk.offset
         first = keep_start if index else -math.inf
         # The last chunk has no neighbor to hand its tail to.
         last = chunk.offset + STEP_SECONDS + overlap / 2 if index < len(chunks) - 1 else math.inf
         for position, token in enumerate(tokens):
             start = _token_time(position, pairs, aligned, starts, keep_start)
+            if start < first:
+                # A chunk opens inside the overlap, so a phrase it holds once whose
+                # earlier copy falls before its kept span is the later copy.
+                start = _token_time(position, late_pairs, late_aligned, starts, keep_start)
             if first <= start < last:
                 timed.append((start, token))
     timed.sort(key=lambda item: item[0])

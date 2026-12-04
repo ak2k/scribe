@@ -782,3 +782,23 @@ def test_retime_keeps_both_copies_of_a_phrase_on_either_side_of_a_chunk_seam() -
         ("ship", 599.0),
         ("it", 599.3),
     ]
+
+
+@pytest.mark.parametrize(
+    ("middle", "last"),
+    [
+        (["Ship it."], ["Ship it, ship it."]),
+        (["And so we decided, um, ship it."], ["Decided, ship it, ship it now."]),
+    ],
+)
+def test_retime_keeps_both_copies_of_a_phrase_at_a_middle_chunks_end_seam(
+    middle: list[str], last: list[str]
+) -> None:
+    timed = [("and", 1189.0), ("so", 1189.3), ("we", 1189.6), ("decided", 1190.4)]
+    copies = [("ship", 1191.0), ("it", 1191.3), ("ship", 1195.2), ("it", 1195.5)]
+    anchor = _anchor(("one", 1.0), *timed, *copies, ("now", 1195.8)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 600.0), Chunk(1190.0, 20.0)]
+
+    words = retime(chunks, [["One"], middle, last], anchor)
+
+    assert [(word.text, word.start) for word in words if word.text in {"ship", "it"}] == copies
