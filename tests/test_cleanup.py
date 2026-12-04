@@ -100,6 +100,25 @@ def test_a_word_level_split_keeps_a_spoken_number_in_one_piece() -> None:
     assert (diff.missing, diff.added) == ([], [])
 
 
+@pytest.mark.parametrize(
+    ("text", "max_words"),
+    [
+        ("we paid twenty five dollars for it", 4),
+        ("the rate fell five percent last year", 4),
+        ("it was minus five degrees outside today", 3),
+    ],
+    ids=["dollars", "percent", "minus"],
+)
+def test_a_word_level_split_keeps_a_number_with_its_unit_or_sign(text: str, max_words: int) -> None:
+    turn = _turns([("A", text)])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=max_words) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= max_words for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.added) == ([], [])
+
+
 def test_a_turn_longer_than_the_ceiling_splits_between_sentences() -> None:
     turns = _turns([("A", "One two three. Four five. Six seven eight nine ten. Eleven.")])
 

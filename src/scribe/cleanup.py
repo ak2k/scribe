@@ -343,15 +343,16 @@ def _word_cut(words: list[str], ceiling: int) -> int:
     """The index to cut `words` at, at most `ceiling`, that falls inside no spoken number.
 
     A cut inside "twenty | five" leaves "20" and "5" where the transcript says
-    "25", and the number check reports a faithful cleanup as changed. The cut
-    moves back to the number's first word; a number as long as the ceiling
-    itself is still cut at the ceiling.
+    "25", and the number check reports a faithful cleanup as changed. The check
+    reads values as the number check does, so a unit or sign ("twenty five |
+    dollars", "minus | five") stays with its number too. The cut moves back to
+    the value's first word; a value longer than the ceiling is still cut.
     """
     for cut in range(ceiling, 0, -1):
         left = words[max(0, cut - _NUMBER_WINDOW) : cut]
         right = words[cut : cut + _NUMBER_WINDOW]
-        joined = digitize(" ".join(left + right))
-        if joined == f"{digitize(' '.join(left))} {digitize(' '.join(right))}":
+        joined = spoken_values(" ".join(left + right))
+        if joined == f"{spoken_values(' '.join(left))} {spoken_values(' '.join(right))}":
             return cut
     return ceiling
 
