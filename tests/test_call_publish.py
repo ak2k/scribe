@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -1458,3 +1459,21 @@ def test_call_sweep_goes_on_after_a_leftover_it_cannot_remove(
     assert result.exit_code == 0, result.output
     assert [(m, a) for m, a, _ in seen] == pairs
     assert "cannot remove" in result.stderr
+
+
+def test_the_stop_script_gives_the_sweep_the_mic_files_folder_as_its_third_argument() -> None:
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "contrib/audio-hijack/scribe-call.ahscript").read_text(encoding="utf-8")
+    script = " ".join(script.split())
+    # In `sh -c WORK sh MIC APP FOLDER` the first "sh" is $0, so FOLDER is the "$3" WORK reads.
+    head = '/bin/sh -c " + q(work) + " sh " + '
+    start = script.index(head) + len(head)
+    words = script[start : script.index(' + " < /dev/null', start)].split(' + " " + ')
+    folder = re.fullmatch(r'q\(mic\.filePath\.replace\(/(.+)/, ""\)\)', words[-1])
+
+    assert 'scribe call-sweep \\"$3\\"' in script
+    assert words[:2] == ["q(mic.filePath)", "q(far.filePath)"]
+    assert len(words) == 3, words
+    assert folder is not None, words
+    mic = "/Users/x/Audio Hijack's/Call 20261118 0958 mic.mp4"
+    assert re.sub(folder[1], "", mic, count=1) == "/Users/x/Audio Hijack's"
