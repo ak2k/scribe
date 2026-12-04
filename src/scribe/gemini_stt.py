@@ -296,12 +296,23 @@ def retime(
         high = bisect.bisect_right(anchor_starts, chunk.offset + chunk.duration + 1)
         starts = anchor_starts[low:high]
         tokens = [token for text in texts for token in norm_tokens(text)]
-        matcher = difflib.SequenceMatcher(None, tokens, anchor_tokens[low:high], autojunk=False)
-        pairs = {
-            block.a + step: block.b + step
-            for block in matcher.get_matching_blocks()
-            for step in range(block.size)
-        }
+        window = anchor_tokens[low:high]
+        # A later chunk opens inside the overlap, so a phrase it holds once is the
+        # later copy: match from the end, where ties go to the later block.
+        if index:
+            matcher = difflib.SequenceMatcher(None, tokens[::-1], window[::-1], autojunk=False)
+            pairs = {
+                len(tokens) - 1 - (block.a + step): len(window) - 1 - (block.b + step)
+                for block in matcher.get_matching_blocks()
+                for step in range(block.size)
+            }
+        else:
+            matcher = difflib.SequenceMatcher(None, tokens, window, autojunk=False)
+            pairs = {
+                block.a + step: block.b + step
+                for block in matcher.get_matching_blocks()
+                for step in range(block.size)
+            }
         aligned = sorted(pairs)
         first = chunk.offset + overlap / 2 if index else -math.inf
         # The last chunk has no neighbor to hand its tail to.
