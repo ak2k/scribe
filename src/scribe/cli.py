@@ -2221,11 +2221,12 @@ def disputes_command(
         else:
             inputs.update(_recording_inputs(transcript.source))
         plan = plan_outputs({"--out": destination}, inputs)
+        # Every run, before the clips and the write: a list that cannot be
+        # written after the clips leaves a clips directory that blocks the next
+        # run, and opening a FIFO nobody reads blocks forever.
+        prove_writable(plan)
         linked: dict[int, Path] = {}
         if recording is not None:
-            # Before the clips: a list that cannot be written after them leaves
-            # a clips directory that blocks the next run.
-            prove_writable(plan)
             # Beside --out, never planned with it: plan_outputs refuses a
             # directory that exists, where an empty one is fine here.
             directory = clips_directory(plan["--out"])
