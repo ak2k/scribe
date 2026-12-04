@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 from scribe import gaps, parakeet
 from scribe.cli import app
 from scribe.errors import InputValidationError
+from scribe.outputs import sibling
 from scribe.parakeet import ParakeetMlx
 from scribe.schema import Transcript, Word
 
@@ -54,6 +55,7 @@ def _setup(
     parakeet_hears: bool = True,
     ffmpeg: bool = True,
     ffmpeg_exit: int = 0,
+    uploaded: Callable[[], None] = lambda: None,
 ) -> Calls:
     calls = Calls()
     words = [{"text": text, "start": start, "end": end, "speaker": 0} for text, start, end in SAID]
@@ -64,6 +66,7 @@ def _setup(
             self.api_key = api_key
 
         def transcribe(self, _path: Path, **_options: object) -> dict[str, object]:
+            uploaded()
             return payload
 
     def run_parakeet(
@@ -108,6 +111,18 @@ def _transcribe(tmp_path: Path, *args: str) -> Result:
     clip = tmp_path / "clip.wav"
     clip.write_bytes(b"pretend this is audio")
     return runner.invoke(app, ["transcribe", str(clip), *args])
+
+
+def _transcribe_to_fifo(tmp_path: Path, fifo: Path) -> tuple[Result, bytes]:
+    """Run transcribe with --out a FIFO made at `fifo`; return the result and what was read."""
+    os.mkfifo(fifo)
+    # Without an open reader, the command's open of the FIFO for writing blocks.
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        result = _transcribe(tmp_path, "--out", str(fifo))
+        return result, b"".join(iter(partial(os.read, reader, 65536), b""))
+    finally:
+        os.close(reader)
 
 
 def test_the_cross_check_fills_the_hole_xai_left_with_parakeets_words(
@@ -499,3 +514,120 @@ def test_the_help_says_what_the_cross_check_costs_and_how_to_turn_it_off() -> No
     shown = " ".join(result.stdout.split())
     for needed in ["about 45 s per audio hour", "~1.2 GB model", "locally", "--no-cross-check"]:
         assert needed in shown, needed
+
+
+def test_an_out_that_is_not_a_regular_file_is_not_cross_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _setup(monkeypatch)
+
+    # The files beside --out are named in tmp_path, not beside the real device.
+    def beside(path: Path, suffix: str) -> Path:
+        return sibling(tmp_path / path.name, suffix)
+
+    monkeypatch.setattr("scribe.cli.sibling", beside)
+    (tmp_path / "null.disputes.md").write_text("an earlier run's list\n", encoding="utf-8")
+
+    result = _transcribe(tmp_path, "--out", os.devnull)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{os.devnull}\n"
+    assert calls == Calls()
+    skipped = f"scribe: not cross-checking: {os.devnull} is not a regular file"
+    assert skipped in result.stderr.splitlines(), result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.wav"]
+
+
+def test_a_fifo_out_gets_the_transcript_and_stays_a_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _setup(monkeypatch)
+    fifo = tmp_path / "out.json"
+
+    result, sent = _transcribe_to_fifo(tmp_path, fifo)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{fifo}\n"
+    assert calls == Calls()
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+    assert Transcript.model_validate_json(sent).text == "Hello there. Bye."
+    skipped = f"scribe: not cross-checking: {fifo} is not a regular file"
+    assert skipped in result.stderr.splitlines(), result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.wav", "out.json"]
+
+
+def test_an_out_that_cannot_be_looked_up_after_the_upload_still_prints_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fifo = tmp_path / "out.json"
+    denied: set[Path] = set()
+    calls = _setup(monkeypatch, uploaded=lambda: denied.add(fifo))
+    look_up = Path.stat
+
+    def deny(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self in denied:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return look_up(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", deny)
+
+    result, sent = _transcribe_to_fifo(tmp_path, fifo)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{fifo}\n"
+    assert calls == Calls()
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+    assert Transcript.model_validate_json(sent).text == "Hello there. Bye."
+    denial = PermissionError(errno.EACCES, "Permission denied", str(fifo))
+    skipped = [line for line in result.stderr.splitlines() if "not cross-checking" in line]
+    assert skipped == [f"scribe: not cross-checking: cannot look up {fifo}: {denial}"]
+
+
+def test_a_fifo_out_whose_reader_removes_it_once_written_is_not_cross_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _setup(monkeypatch)
+    fifo = tmp_path / "out.json"
+    dump = Transcript.dump
+
+    def dump_then_remove(self: Transcript, path: Path) -> None:
+        dump(self, path)
+        # The reader holds its end open and removes the name it no longer needs.
+        if path == fifo:
+            path.unlink()
+
+    monkeypatch.setattr(Transcript, "dump", dump_then_remove)
+
+    result, sent = _transcribe_to_fifo(tmp_path, fifo)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{fifo}\n"
+    assert calls == Calls()
+    assert Transcript.model_validate_json(sent).text == "Hello there. Bye."
+    skipped = f"scribe: not cross-checking: {fifo} is not a regular file"
+    assert skipped in result.stderr.splitlines(), result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.wav"]
+
+
+def test_the_skip_line_names_the_fifo_out_as_it_is_spelled_on_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _setup(monkeypatch)
+    folder = tmp_path / "two  spaces\nand a line break"
+    folder.mkdir()
+    fifo = folder / "out.json"
+
+    result, _sent = _transcribe_to_fifo(tmp_path, fifo)
+
+    assert result.exit_code == 0, result.output
+    assert calls == Calls()
+    shown = str(fifo).replace("\n", "\\n")
+    skipped = f"scribe: not cross-checking: {shown} is not a regular file"
+    assert skipped in result.stderr.splitlines(), result.stderr
+
+
+def test_the_readme_says_only_a_run_without_vote_skips_the_cross_check_on_such_an_out() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    shown = " ".join(readme.split())
+    assert shown.count("Without `--vote`, so does an `--out` that exists and is not a regular") == 1

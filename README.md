@@ -24,7 +24,9 @@ or adds a word of xAI's only where both agree. Three or more words added in a
 row inside a pause of 2 s or more in xAI's words get no speaker (`turns` labels
 them `Speaker ?`), since xAI may have dropped another speaker's turn there.
 `--out` holds the voted transcript, and each engine's own goes beside it
-(`talk.parakeet.json`, `talk.xai.json`, `talk.gemini.json`). It needs local
+(`talk.parakeet.json`, `talk.xai.json`, `talk.gemini.json`). A run that fails
+after writing one of them removes an earlier run's `--out`, so it does not sit
+beside files it was not voted from. It needs local
 Parakeet (below), `ffmpeg` and `GEMINI_API_KEY` as well, sends the audio to
 Google too, and adds about $0.55 per audio hour, capped by `--max-usd`
 (default $3).
@@ -58,7 +60,9 @@ Parakeet cannot run, or hears no words where xAI heard some, the holes are
 checked by loudness, as `scribe gaps` does.
 The cross-check never changes the exit code, and a failure in it keeps xAI's
 transcript. With `--vote` the voted words are filled the same way.
-`--no-cross-check` skips it. `scribe fill TRANSCRIPT REFERENCE` runs the fill
+`--no-cross-check` skips it. Without `--vote`, so does an `--out` that exists
+and is not a regular file (`/dev/null`, a FIFO), with one line on stderr.
+`scribe fill TRANSCRIPT REFERENCE` runs the fill
 on transcripts already written. `scribe pick TRANSCRIPT REFERENCE` has a model
 pick, at each spot where the two disagree, which of their two readings was
 said, from the conversation around it (`--context` adds background such as who

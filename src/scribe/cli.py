@@ -448,6 +448,8 @@ def transcribe(
             # Accepted, rather than holding a 500 MB upload in memory to hash it.
             digest = _sha256(audio_path)
             transcript = xai(Source(kind="audio", ref=str(audio_path), sha256=digest))
+            # Told before the write: a FIFO's reader can remove its name once it has read.
+            kept = _kept_as_is(plan["--out"]) if cross_check else None
             try:
                 transcript.dump(plan["--out"])
             # ValueError too: `model_dump_json` raises PydanticSerializationError, a
@@ -462,16 +464,35 @@ def transcribe(
         spoken = "audio" if transcript.duration is None else f"{transcript.duration:.1f} s of audio"
         typer.echo(f"transcribed {spoken} in {time.monotonic() - started:.1f} s", err=True)
         picked = None
-        if cross_check:
-            checked = _cross_check(audio_path, transcript, plan["--out"], inputs)
+        written = plan["--out"]
+        if kept is not None:
+            # Not _warn: folding whitespace would misname a path that holds a run of spaces.
+            typer.echo(f"scribe: not cross-checking: {kept}", err=True)
+        elif cross_check:
+            checked = _cross_check(audio_path, transcript, written, inputs)
             if pick and checked is not None:
-                picked = _pick(*checked, plan["--out"], model=pick_model, context=pick_context)
+                picked = _pick(*checked, written, model=pick_model, context=pick_context)
         _list_disputes(picked, plan["--out"], inputs)
     typer.echo(str(plan["--out"]))
 
 
 def _warn(message: str) -> None:
     typer.echo(f"scribe: {' '.join(message.split())}", err=True)
+
+
+def _kept_as_is(out: Path) -> str | None:
+    """Say in one line why the cross-check must leave `out` as written; None if it may."""
+    # The fill and the pick swap a temporary file in over --out, which would
+    # turn a FIFO or a device into a plain file.
+    shown = "".join(char if char.isprintable() else ascii(char)[1:-1] for char in str(out))
+    try:
+        mode = out.stat().st_mode
+    except FileNotFoundError:
+        return None
+    # The cross-check is optional; a file of a kind that cannot be told may be a FIFO.
+    except OSError as exc:
+        return f"cannot look up {shown}: {exc}"
+    return None if stat.S_ISREG(mode) else f"{shown} is not a regular file"
 
 
 def _replace(transcript: Transcript, path: Path) -> None:
@@ -1117,6 +1138,25 @@ def _source_audio(source: Source, audio: Path | None) -> Path:
     return path
 
 
+def _recording_inputs(source: Source, audio: Path | None = None) -> dict[str, Path]:
+    """The recording a command only reads, named so plan_outputs refuses an --out that is it.
+
+    Only the path is planned: nothing here opens the file, so a recording that
+    is missing, or not the transcript's, is left to the command that needs it.
+    """
+    if audio is not None:
+        return {"the audio file": audio}
+    if source.kind != "audio":
+        return {}
+    path = Path(source.ref)
+    try:
+        found = path.exists()
+    except OSError:
+        # Raised, not False, for a path under a directory this user cannot search.
+        return {}
+    return {"the audio file": path} if found else {}
+
+
 def _name_from_audio(
     words: Sequence[Word],
     speakers: list[int | None],
@@ -1498,6 +1538,7 @@ def cleanup(
             inputs["the --glossary-file"] = glossary_file
         if front is not None:
             inputs["the --front file"] = front
+        inputs.update(_recording_inputs(transcript.source))
         outputs = {"--out": destination, "sidecar": _sidecar(destination)}
         if curated is not None:
             outputs["--curated"] = curated
@@ -1855,7 +1896,12 @@ def fill_command(
         reference = _one_track(Transcript.load(reference_path), f"REFERENCE {reference_path}")
         destination = sibling(transcript_path, ".filled.json") if out is None else out
         plan = plan_outputs(
-            {"--out": destination}, {"TRANSCRIPT": transcript_path, "REFERENCE": reference_path}
+            {"--out": destination},
+            {
+                "TRANSCRIPT": transcript_path,
+                "REFERENCE": reference_path,
+                **_recording_inputs(transcript.source),
+            },
         )
         filled, fill = fill_holes(transcript, reference)
         try:
@@ -2086,7 +2132,12 @@ def pick_command(
         # Either input alone may record the sha256 of the one recording both are of.
         recording = ours or theirs
         destination = sibling(transcript_path, ".picked.json") if out is None else out
-        inputs = {"TRANSCRIPT": transcript_path, "REFERENCE": reference_path}
+        # The source audio as the transcript names it, besides --audio below.
+        inputs = {
+            "TRANSCRIPT": transcript_path,
+            "REFERENCE": reference_path,
+            **_recording_inputs(transcript.source),
+        }
         if sides_from is not None:
             inputs["PICKED"] = sides_from
         if audio is not None:
@@ -2188,12 +2239,15 @@ def disputes_command(
         recording = _source_audio(transcript.source, audio) if clips else None
         if recording is not None:
             inputs["the audio file"] = recording
+        else:
+            inputs.update(_recording_inputs(transcript.source))
         plan = plan_outputs({"--out": destination}, inputs)
+        # Every run, before the clips and the write: a list that cannot be
+        # written after the clips leaves a clips directory that blocks the next
+        # run, and opening a FIFO nobody reads blocks forever.
+        prove_writable(plan)
         linked: dict[int, Path] = {}
         if recording is not None:
-            # Before the clips: a list that cannot be written after them leaves
-            # a clips directory that blocks the next run.
-            prove_writable(plan)
             # Beside --out, never planned with it: plan_outputs refuses a
             # directory that exists, where an empty one is fine here.
             directory = clips_directory(plan["--out"])

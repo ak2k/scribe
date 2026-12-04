@@ -582,6 +582,31 @@ def test_a_transcript_that_cannot_be_written_exits_two_keeping_the_earlier_ones(
     assert not (tmp_path / "clip.transcript.json").exists()
 
 
+def test_a_failed_engine_removes_an_earlier_runs_voted_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engines(monkeypatch, gemini=httpx.Response(400, text="bad request"))
+    out = tmp_path / "clip.transcript.json"
+    out.write_text("an earlier run's transcript\n", encoding="utf-8")
+
+    line = _failure(_vote(_clip(tmp_path)))
+
+    assert "Gemini failed with HTTP 400" in line
+    assert _written(tmp_path) == ["clip.parakeet.json", "clip.wav", "clip.xai.json"]
+
+
+def test_the_readme_says_a_failed_vote_removes_an_earlier_runs_out() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        " ".join(readme.split()).count(
+            "A run that fails after writing one of them removes an earlier run's `--out`,"
+            " so it does not sit beside files it was not voted from."
+        )
+        == 1
+    )
+
+
 @pytest.mark.parametrize(
     ("line", "stop", "stays"),
     [
