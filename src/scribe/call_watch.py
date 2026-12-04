@@ -931,7 +931,8 @@ class _Edges:
         for line in lines:
             _logger().warning("call_watch.session_drift", session=self.session, drift=line)
             # A line whose notification failed stays unshown, so the next check retries it.
-            if line in self.drift_seen or self._notify(line):
+            # Two blocks can give one line, which is notified once.
+            if line in self.drift_seen or line in shown or self._notify(line):
                 shown.add(line)
         self.drift_seen = frozenset(shown)
 

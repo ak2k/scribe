@@ -1559,3 +1559,18 @@ def test_session_drift_refuses_a_null_automation_section() -> None:
     )
     with pytest.raises(ValueError, match=r"Sessions\.plist"):
         call_watch.session_drift(data, "Call")
+
+
+def test_a_drift_line_two_blocks_share_is_notified_once(tmp_path: Path) -> None:
+    session = _pinned_session()
+    blocks = session["sessionData"]["geBlocks"]
+    recorder = next(b for b in blocks if b["geObjectInfo"] == "AudioRecorderBlock")
+    # Two extra recorders whose UUIDs differ only past the eight characters a line shows.
+    blocks.extend({**recorder, "geNodeUuid": f"12345678-{n}"} for n in (1, 2))
+    plist = tmp_path / "Sessions.plist"
+    plist.write_bytes(_sessions_plist(session))
+    mac = FakeMac(tmp_path / "state", lambda _elapsed: QUIET, end=10.0, plist=plist)
+    logs = mac.run()
+    line = "session 'Call': AudioRecorderBlock 12345678 is not in the shape"
+    assert [log["drift"] for log in logs if log.get("drift") == line] == [line, line]
+    assert mac.notifications.count(line) == 1
