@@ -99,13 +99,17 @@ _CENTURIES = {word: value for word, value in _TEENS.items() if value > _LAST_HOU
 
 _WORD = re.compile(r"[A-Za-z]+")
 # Words join into one number across spaces or one hyphen ("forty-two"), never
-# across punctuation: "five, six" is two numbers. A Unicode hyphen or no-break
-# hyphen is a hyphen; a dash is punctuation.
+# across punctuation: "five, six" is two numbers. A space is a tab or any
+# Unicode space separator, no-break ones included; a Unicode or no-break hyphen
+# is a hyphen; a dash is punctuation.
+_BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 _HYPHEN = re.compile(r"[-\u2010\u2011]")
-_JOIN = re.compile(rf"[ \t]+|[ \t]*{_HYPHEN.pattern}[ \t]*")
+_JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 # A written zero or decimal leaves a bare "hundred" after it what its spoken
 # form leaves it, so "1.5 hundred" and "one point five hundred" compare equal.
-_WRITTEN_BEFORE_HUNDRED = re.compile(r"(?:(?<![\d.,])0|\d\.\d+)[ \t]+(?=(?i:hundred)(?![A-Za-z]))")
+_WRITTEN_BEFORE_HUNDRED = re.compile(
+    rf"(?:(?<![\d.,])0|\d\.\d+){_BLANK}+(?=(?i:hundred)(?![A-Za-z]))"
+)
 
 
 @dataclass(frozen=True)

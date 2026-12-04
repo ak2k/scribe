@@ -271,6 +271,19 @@ def test_a_spaced_dash_or_a_hyphen_from_its_quantifier_keeps_a_bare_hundred_appr
     assert verify_numbers(before, after) == NumberDiff(checked=0)
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "checked"),
+    [
+        ("one point five hundred", "1.5\u00a0hundred", 1),
+        ("a couple hundred people", "a couple\u00a0hundred people", 0),
+    ],
+)
+def test_a_no_break_space_before_a_bare_hundred_reads_as_a_space(
+    before: str, after: str, checked: int
+) -> None:
+    assert verify_numbers(before, after) == NumberDiff(checked=checked)
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 
