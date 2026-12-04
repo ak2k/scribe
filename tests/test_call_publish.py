@@ -1522,7 +1522,7 @@ def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_sa
     assert result.exit_code == 0, result.output
     assert seen == [(*published, None)]
     assert (
-        "receipt under 7 days old (by its own modification time) whose mic source is gone "
+        "receipt at most 7 days old (by its own modification time) whose mic source is gone "
         "from FOLDER and whose published mic file has no `.merged.md` newer than it is finished"
     ) in " ".join(readme.split())
 
@@ -1639,3 +1639,27 @@ def test_call_sweep_finishes_a_published_pair_whose_merged_md_is_a_directory(
 
     assert result.exit_code == 0, result.output
     assert seen == [(*published, None)]
+
+
+def test_call_sweep_finishes_a_receipt_up_to_7_days_old_and_no_older(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    now = 1_796_000_000
+    pairs: dict[int, tuple[Path, Path]] = {}
+    for n, age in enumerate((604_799, 604_800, 604_801), start=1):
+        mic, far = recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        pairs[age] = publish(mic, far, out, run=ffprobe())
+        stamp_ns = (now - age) * 10**9
+        os.utime(rec / f"Call 2026111{n} 0900.published.json", ns=(stamp_ns, stamp_ns))
+    monkeypatch.setattr(time, "time", lambda: float(now))
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen] == [pairs[604_799], pairs[604_800]]

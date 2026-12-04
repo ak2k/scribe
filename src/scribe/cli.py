@@ -2566,8 +2566,8 @@ def call_sweep_command(
     """Finish the calls FOLDER left unfinished, one call-finish each.
 
     A pair of "Call * mic.mp4" and "... app.mp4" stems whose mic stem was last
-    modified over 10 min ago is finished with --to, unless the call-watch marker of
-    --session says its recording is on. A "*.published.json" receipt under 7 days
+    modified at least 10 min ago is finished with --to, unless the call-watch marker of
+    --session says its recording is on. A "*.published.json" receipt at most 7 days
     old whose published mic stem has no "<mic stem>.merged.md" newer than it is
     finished with its published paths. After a stranded pair publishes, the
     transcripts, merged.json and merged.md a failed publish left beside it are

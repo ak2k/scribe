@@ -318,10 +318,10 @@ for the pair (`Call 20261118 0958.json` for `Call 20261118 0958 mic.mp4` and
 `scribe call-sweep FOLDER --to DIR` runs `call-finish` once on each call that
 FOLDER, the recorder's folder, left unfinished, and exits 0 (2 when FOLDER
 cannot be listed). A `Call ... mic.mp4` file whose `app` partner is there and
-whose modification time is over 10 min old is a pair whose publish failed: it
+whose modification time is at least 10 min old is a pair whose publish failed: it
 is finished with `--to DIR`, unless the call-watch marker of `--session`
 (default `Call`) reads `sent` or `confirmed`, which means a recording is on. A
-`*.published.json` receipt under 7 days old (by its own modification time)
+`*.published.json` receipt at most 7 days old (by its own modification time)
 whose mic source is gone from FOLDER and whose published mic file has no
 `.merged.md` newer than it is finished where the receipt says, with no `--to`. One call's failure
 is logged to stderr and the sweep goes on. Once a pair whose publish failed has

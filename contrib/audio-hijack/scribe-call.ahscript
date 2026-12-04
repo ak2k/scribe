@@ -54,7 +54,7 @@ const MIC = / mic( \d+)?$/;
     // exit code is the one the end line logs.
     // With PUBLISH_TO, scribe call-sweep then runs on "$3", the recorder's folder. It runs
     // call-finish on each call that folder left unfinished: a pair whose publish failed and whose
-    // mic recording is over 10 min old, and a published pair with no turns newer than its mic.
+    // mic recording is at least 10 min old, and a published pair with no turns newer than its mic.
     // When this call published and a later step failed, it is such a pair and is tried once more
     // at once. The sweep runs after the end line in the same shell, not as a second command beside
     // call-finish, so it never starts a second call-finish (a paid transcribe) of the call this

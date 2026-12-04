@@ -57,7 +57,7 @@ def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
         if (
             base is None
             or mtime is None
-            or now - mtime >= RECEIPT_SECONDS
+            or now - mtime > RECEIPT_SECONDS
             or folder / f"{base[1]} mic{base[2] or ''}.mp4" in names
         ):
             continue
