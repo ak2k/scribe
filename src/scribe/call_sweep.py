@@ -43,12 +43,11 @@ def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
     found: list[Unfinished] = []
     for path in names:
         match = STEM.fullmatch(path.name)
-        if recording or match is None or match[2] != "mic":
+        if match is None or match[2] != "mic":
             continue
-        partner = folder / f"{match[1]} app{match[3] or ''}.mp4"
-        mtime = _file_mtime(path)
-        if mtime is not None and now - mtime >= AGE_SECONDS and _file_mtime(partner) is not None:
-            found.append(Unfinished(path, partner, stranded=True))
+        job = Unfinished(path, folder / f"{match[1]} app{match[3] or ''}.mp4", stranded=True)
+        if due(job, now=now, recording=recording):
+            found.append(job)
     for path in names:
         if not path.name.endswith(RECEIPT_SUFFIX):
             continue
@@ -67,10 +66,23 @@ def find(folder: Path, *, now: float, recording: bool) -> list[Unfinished]:
         except (OSError, ValidationError):
             continue
         job = Unfinished(folder / ticket.mic.path, folder / ticket.app.path, stranded=False)
-        stems = (_file_mtime(job.mic), _file_mtime(job.app))
-        if None not in stems and not _merged(job):
+        if due(job, now=now, recording=recording):
             found.append(job)
     return found
+
+
+def due(job: Unfinished, *, now: float, recording: bool) -> bool:
+    """Say whether `job` is still to finish, by the rules `find` chose it by, looked at now.
+
+    Both stems must be files. A stranded pair also needs a mic stem `AGE_SECONDS` old and no
+    call being recorded; a published one, no `.merged.md` newer than its mic stem.
+    """
+    mtime = _file_mtime(job.mic)
+    if mtime is None or _file_mtime(job.app) is None:
+        return False
+    if job.stranded:
+        return not recording and now - mtime >= AGE_SECONDS
+    return not _merged(job)
 
 
 def gone(path: Path) -> bool:

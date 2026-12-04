@@ -14,7 +14,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, assert_never, cast
 
 import pytest
 import typer
@@ -1571,3 +1571,51 @@ def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
     assert seen == [(*pairs[0], out), (*pairs[1], out)]
     assert f"call-sweep: {pairs[0][0]}: [Errno 13] Permission denied" in result.stderr
     assert kept.exists()
+
+
+@pytest.mark.parametrize("change", ["marker", "touch", "merged"])
+def test_call_sweep_checks_each_call_again_just_before_it_finishes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Literal["marker", "touch", "merged"]
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(
+        *recorded(rec, "Call 20261110 0900 mic.mp4", "Call 20261110 0900 app.mp4", call=b"0"),
+        out,
+        run=ffprobe(),
+    )
+    first, second = (
+        recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        for n in (1, 2)
+    )
+    directory = tmp_path / "state" / "scribe" / "call-watch"
+    directory.mkdir(parents=True)
+
+    # While the first call-finish runs, a call starts, the second pair's mic stem is written, or
+    # another Stop's call-finish renders the published pair's turns.
+    def effect(mic: Path, _app: Path) -> None:
+        if mic != first[0]:
+            return
+        match change:
+            case "marker":
+                marker_path(directory, "Call").write_text("confirmed")
+            case "touch":
+                os.utime(second[0])
+            case "merged":
+                turns = published[0].with_suffix(".merged.md")
+                turns.write_text("turns\n")
+                stamp = published[0].stat().st_mtime_ns + 1
+                os.utime(turns, ns=(stamp, stamp))
+            case _:
+                assert_never(change)
+
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen, effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    left = {"marker": second, "touch": second, "merged": published}[change]
+    assert [(m, a) for m, a, _ in seen] == [p for p in (first, second, published) if p != left]

@@ -2581,24 +2581,33 @@ def call_sweep_command(
     marker = call_watch.marker_path(
         session_terms.state_dir(os.environ, home=Path.home()) / "call-watch", session
     )
+
+    def recording() -> bool:
+        try:
+            raw: bytes | None = marker.read_bytes()
+        except OSError:
+            # No marker, or none readable: no call is known to be on.
+            raw = None
+        match raw:
+            case b"sent" | b"confirmed":
+                return True
+            case b"stopping" | None:
+                return False
+            case _:
+                typer.echo(f"scribe: call-sweep: {marker} is not a call-watch marker", err=True)
+                return False
+
     try:
-        raw: bytes | None = marker.read_bytes()
-    except OSError:
-        # No marker, or none readable: no call is known to be on.
-        raw = None
-    match raw:
-        case b"sent" | b"confirmed":
-            recording = True
-        case b"stopping" | None:
-            recording = False
-        case _:
-            typer.echo(f"scribe: call-sweep: {marker} is not a call-watch marker", err=True)
-            recording = False
-    try:
-        jobs = call_sweep.find(folder.expanduser().absolute(), now=time.time(), recording=recording)
+        jobs = call_sweep.find(
+            folder.expanduser().absolute(), now=time.time(), recording=recording()
+        )
     except OSError as exc:
         _fail(InputValidationError(f"cannot list {folder}: {exc}"))
     for job in jobs:
+        # Each call-finish before this one can take minutes, in which a call can start, a stem
+        # be written, or another Stop finish this call.
+        if not call_sweep.due(job, now=time.time(), recording=recording()):
+            continue
         try:
             _call_with_defaults(
                 call_finish_command,
