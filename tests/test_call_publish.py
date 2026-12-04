@@ -1805,3 +1805,12 @@ def test_call_sweep_tells_the_10_min_and_7_day_bounds_apart_to_the_nanosecond(
 
     assert result.exit_code == 0, result.output
     assert [(m, a) for m, a, _ in seen] == [stems[600 * 10**9], stems[week]]
+
+
+def test_call_sweep_exits_2_on_a_folder_under_an_unknown_user(tmp_path: Path) -> None:
+    folder = "~scribe-no-such-local-user/rec"
+
+    result = cli.invoke(app, ["call-sweep", folder, "--to", str(tmp_path)])
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot list {folder}" in result.stderr

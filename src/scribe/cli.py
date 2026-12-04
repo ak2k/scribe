@@ -2603,7 +2603,8 @@ def call_sweep_command(
         jobs = call_sweep.find(
             folder.expanduser().absolute(), now_ns=time.time_ns(), recording=recording()
         )
-    except OSError as exc:
+    # RuntimeError: expanduser finds no home for a ~user.
+    except (OSError, RuntimeError) as exc:
         _fail(InputValidationError(f"cannot list {folder}: {exc}"))
     for job in jobs:
         # Each call-finish before this one can take minutes, in which a call can start, a stem
