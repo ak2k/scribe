@@ -406,7 +406,8 @@ class _Gemini:
                 for index, (path, chunk) in enumerate(zip(paths, chunks, strict=True)):
                     label = f"chunk {index + 1} of {len(chunks)}"
                     texts = self._chunk(client, path.read_bytes(), chunk, label)
-                    texts += self._tail(client, tail_for(index, texts), label)
+                    later = chunks[index + 1 :]
+                    texts += self._tail(client, tail_for(index, texts), label, later)
                     replies.append(texts)
                     _logger().debug(
                         "gemini.chunk",
@@ -426,11 +427,23 @@ class _Gemini:
             raise ExternalServiceError(f"cannot read a cut chunk: {exc}") from exc
         return replies
 
-    def _tail(self, client: httpx.Client, cut: tuple[Path, Chunk] | None, label: str) -> list[str]:
+    def _tail(
+        self,
+        client: httpx.Client,
+        cut: tuple[Path, Chunk] | None,
+        label: str,
+        later: Sequence[Chunk],
+    ) -> list[str]:
         if cut is None:
             return []
         path, tail = cut
         try:
+            # The tail is extra, so it is asked only while the chunks still to come keep
+            # the room preflight counts for them: their expected cost, the last at its worst.
+            room = WORST_CASE_USD
+            if later:
+                room += expected_usd(later) - expected_usd(later[-1:]) + WORST_CASE_USD
+            self._spend.reserve(room)
             return self._chunk(client, path.read_bytes(), tail, f"the tail of {label}")
         except SpendCapError as exc:
             # The run keeps what it has: the tail is extra.
