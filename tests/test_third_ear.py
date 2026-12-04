@@ -413,6 +413,25 @@ def test_a_flip_between_a_name_as_written_and_its_possessive_still_holds(
 
 
 @pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_a_background_possessive_holds_no_flip_to_itself(apostrophe: str) -> None:
+    # Both ears heard the background's own "Trader Joe's" over the pick's "Trader Joe".
+    said, heard = _timed("we shop at Trader Joe's today"), _timed("we shop at Trader Joe today")
+    text = ("we shop at Trader Joe's today",)
+
+    sides, params = vote(
+        transcript(said),
+        transcript(heard),
+        find_spots(said, heard),
+        ["reference"],
+        _heard(text, text),
+        background=f"Shops: Trader Joe{apostrophe}s",
+    )
+
+    assert sides == ("transcript",)
+    assert json.loads(str(params["ear_record"]))[0][3:] == []
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
 @pytest.mark.parametrize("stacked", ["I'd've", "We'd've", "Shouldn't've"])
 def test_no_stacked_contraction_of_the_background_holds_a_flip(
     stacked: str, apostrophe: str

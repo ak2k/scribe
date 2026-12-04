@@ -22,7 +22,7 @@ from scribe.schema import Word
 from scribe.vote import align_words, norm_tokens
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
     from pathlib import Path
 
     from scribe.ear import Heard
@@ -194,15 +194,13 @@ def deliver(side: Side, verdicts: Sequence[Verdict | None], *, guard: bool, rest
 
 
 def guard_words(background: str | None) -> frozenset[str]:
-    """Return the names and terms of `background`, punctuation aside.
+    """Return the names and terms of `background`, each as written, punctuation aside.
 
     They are the words the recognizers cannot know, which both engines
-    capitalize: its capitalized words, function words aside, each as written
-    and with a possessive "'s" dropped.
+    capitalize: its capitalized words, function words aside.
     """
-    written = _written(background or "")
     return frozenset(
-        word for word in written | _stems(written) if word[0].isupper() and not _function(word)
+        word for word in _written(background or "") if word[0].isupper() and not _function(word)
     )
 
 
@@ -302,10 +300,13 @@ def own_sides(transcript: Transcript, path: Path) -> list[Side] | None:
 
 
 def _holds(reading: Sequence[str], other: Sequence[str], words: frozenset[str]) -> bool:
-    """Whether `reading` holds one of `words` that `other` lacks, as written or both stemmed."""
+    """Whether `reading` holds one of `words` that `other` lacks, as written or all stemmed."""
     mine, theirs = _written(" ".join(reading)), _written(" ".join(other))
-    # Stemming both sides alone would lose a hold between "Keigo" and "Keigo's".
-    return not words.isdisjoint((mine - theirs) | (_stems(mine) - _stems(theirs)))
+    # Stemming only the readings loses a hold between "Keigo" and "Keigo's";
+    # stemming only `words` holds "Joe" against the background's own "Joe's".
+    return not words.isdisjoint(mine - theirs) or not _stems(words).isdisjoint(
+        _stems(mine) - _stems(theirs)
+    )
 
 
 def _function(word: str) -> bool:
@@ -331,6 +332,6 @@ def _written(text: str) -> set[str]:
     return {bare for word in folded.split() if (bare := _EDGES.sub("", word))}
 
 
-def _stems(words: set[str]) -> set[str]:
+def _stems(words: Iterable[str]) -> set[str]:
     """Return `words`, a possessive "'s" dropped from each."""
     return {_POSSESSIVE.sub("", word) for word in words}
