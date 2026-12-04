@@ -180,6 +180,11 @@ def test_zero_is_checked_on_its_own() -> None:
     assert verify_numbers("zero", "") == NumberDiff(missing=["0"], checked=1)
 
 
+def test_a_bare_hundred_after_a_quantifier_decimal_or_zero_is_not_a_separate_100() -> None:
+    for text in ("a couple hundred people", "one point five hundred", "zero hundred"):
+        assert "100" not in verify_numbers(text, "").missing, text
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 
