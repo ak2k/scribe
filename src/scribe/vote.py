@@ -10,9 +10,11 @@ order.
 from __future__ import annotations
 
 import bisect
+import heapq
 import math
 import re
 from dataclasses import dataclass
+from fractions import Fraction
 from itertools import groupby
 from typing import TYPE_CHECKING, Literal
 
@@ -36,6 +38,9 @@ BAND_S = 6.0
 # An agreed insertion this near an unpaired backbone token of the same text is
 # that token mistimed, not a word the backbone missed.
 _DUPLICATE_S = 1.0
+# A pause this long, between an agreed backchannel run and the backbone word on
+# either side of it, sets the run apart from the phrase around it.
+_PAUSE_S = 0.3
 FILLERS = frozenset(
     {"uh", "um", "er", "ah", "eh", "hmm", "hm", "mm", "mhm", "uhm", "erm", "mmm", "huh"}
     | {"uhhuh", "mmhmm"}
@@ -241,6 +246,13 @@ def _backchannel_only(tokens: Sequence[str]) -> bool:
     return True
 
 
+def _paused(earlier: float, later: float) -> bool:
+    # Compared exactly in the decimal times as written. Float subtraction can
+    # leave a pause of exactly _PAUSE_S short of it, by more at later times, and
+    # rounding that error away also counts a pause just short as long enough.
+    return Fraction(repr(later)) - Fraction(repr(earlier)) >= Fraction(repr(_PAUSE_S))
+
+
 def _runs(indices: Sequence[int]) -> list[list[int]]:
     runs: list[list[int]] = []
     for index in indices:
@@ -332,6 +344,29 @@ class _Ballot:
                 chosen[slot] = primary
         return chosen
 
+    def _stands_alone(self, gap: int, run: Sequence[int]) -> bool:
+        """Tell whether an agreed run in a gap is set apart from the backbone around it.
+
+        It is when a backbone word before it ends a sentence, a pause of
+        _PAUSE_S or more lies between it and the backbone token on either side,
+        or the gap has no backbone token on a side. The words before it are the
+        word of the token before the gap and each word between that word and
+        the token after the gap that starts no later than the run.
+        """
+        if gap == 0 or gap == len(self.slots):
+            return True
+        before, after = self.slots[gap - 1], self.slots[gap]
+        first, last = self.primary_tokens[run[0]], self.primary_tokens[run[-1]]
+        # A punctuation-only word has no slot, so a sentence end can sit in a
+        # word between the two; inside one word the run follows that whole word.
+        between = self.backbone[before.word + 1 : after.word]
+        preceding = [self.backbone[before.word], *(w for w in between if w.start <= first.start)]
+        return (
+            any(word.text.endswith((".", "?", "!")) for word in preceding)
+            or _paused(before.end, first.start)
+            or _paused(last.end, after.start)
+        )
+
     def insertions(self) -> dict[int, list[int]]:
         """Return the primary tokens inserted in each gap that gains any."""
         unpaired: dict[str, list[float]] = {}
@@ -355,6 +390,7 @@ class _Ballot:
                 index
                 for run in _runs(agreed)
                 if not _backchannel_only([self.primary_tokens[index].text for index in run])
+                or not self._stands_alone(gap, run)
                 for index in run
                 if _insertable(self.primary_tokens[index], unpaired)
             ]
@@ -454,6 +490,17 @@ def _placed(
     return placed
 
 
+def _interleaved(kept: Sequence[Word], inserted: Sequence[Word]) -> list[tuple[Word, bool]]:
+    """Merge a gap's slot-less backbone and inserted words by start, backbone first on a tie."""
+    return list(
+        heapq.merge(
+            ((word, False) for word in kept),
+            ((word, True) for word in inserted),
+            key=lambda pair: pair[0].start,
+        )
+    )
+
+
 def _cast_votes(
     backbone: Sequence[Word], primary: Sequence[Word], secondary: Sequence[Word]
 ) -> list[tuple[Word, bool]]:
@@ -470,16 +517,20 @@ def _cast_votes(
         first.setdefault(token.word, slot)
         last[token.word] = slot
     sequence: list[tuple[Word, bool]] = []
+    # A word with no token, such as a lone mark, has no slot and lies in the gap
+    # before the next word that has one.
+    slotless: list[Word] = []
     for index, word in enumerate(backbone):
         if index not in first:
-            sequence.append((word, False))
+            slotless.append(word)
             continue
         head, tail = first[index], last[index]
-        sequence += [(each, True) for each in inserted.get(head, [])]
+        sequence += _interleaved(slotless, inserted.get(head, []))
+        slotless = []
         sequence.append((ballot.slot_word(word, range(head, tail + 1), substitutions), False))
         for gap in range(head + 1, tail + 1):
             sequence += [(each, True) for each in inserted.get(gap, [])]
-    sequence += [(each, True) for each in inserted.get(len(ballot.slots), [])]
+    sequence += _interleaved(slotless, inserted.get(len(ballot.slots), []))
     return sequence
 
 
@@ -491,17 +542,22 @@ def vote_words(
     A slot takes the token both hypotheses pair with it when that token differs
     from the backbone's and is not a filler; the word keeps the backbone's times
     and speaker. A run of tokens both hypotheses place in the same gap is
-    inserted, less its fillers, unless it holds only backchannels; each inserted
-    token must also lie over 1 s from every backbone token of the same text
-    that either hypothesis left unpaired. An inserted word takes the primary's
+    inserted, less its fillers, unless it holds only backchannels and stands
+    alone: the backbone word before it ends a sentence (. ? !), a pause of 0.3 s
+    or more lies between it and the backbone word before or after it, or it has
+    no backbone word on a side; a backchannel run inside a phrase is inserted.
+    Each inserted token must also lie over 1 s from every backbone token of the
+    same text that either hypothesis left unpaired. An inserted word takes the primary's
     times, moved as far as needed to keep it between its neighbors' starts, and
     the speaker of the backbone word nearest in time, the earlier one on a tie.
-    Inserted words in a row whose starts, so moved, lie inside one hole of
-    MIN_DROP_SECONDS or more in the backbone's words, its start included, as
-    `gaps.find_holes` finds them up to the latest backbone word end, take no
-    speaker instead when MIN_DROP_WORDS or more of them are not fillers: the
-    backbone may have dropped a whole turn of another speaker's there. Fewer
-    keep the nearest speaker, as too little speech for its speaker to matter.
+    It goes before each backbone word with no token, such as a lone mark, in
+    its gap that starts after it. Inserted words in a row whose starts, so
+    moved, lie inside one hole of MIN_DROP_SECONDS or more in the backbone's
+    words, its start included, as `gaps.find_holes` finds them up to the latest
+    backbone word end, take no speaker instead when MIN_DROP_WORDS or more of
+    them are not fillers: the backbone may have dropped a whole turn of another
+    speaker's there. Fewer keep the nearest speaker, as too little speech for
+    its speaker to matter.
 
     Args:
         backbone: The words that are the slots, in transcript order.
