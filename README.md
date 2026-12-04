@@ -329,9 +329,12 @@ published and its `call-finish` has succeeded, the `.transcript.json`,
 `.merged.json` and `.merged.md` files a run in place left beside it in FOLDER are
 removed; when its `call-finish` fails, they stay. With `PUBLISH_TO` set, the Stop
 script runs the sweep on the mic file's folder after `call-finish`'s end line,
-in the same detached shell, so the sweep never starts a second `call-finish` (a
-paid transcribe) of the call that `call-finish` is still working on. When that
-call published and a later step failed, the sweep tries it once more at once.
+in the same detached shell. That shell holds a lock (`lockf`, on
+`~/Library/Caches/scribe-call.lock`) until it ends, so the work of overlapping
+Stops runs one after another, and the sweep never starts a second `call-finish`
+(a paid transcribe) of a call that a Stop's `call-finish` is still working on.
+When that call published and a later step failed, the sweep tries it once more
+at once.
 
 `start` is the mic file's creation time (on Linux, its modification time less
 its length), `end` the later of the two modification times. A reader of the

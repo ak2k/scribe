@@ -1698,3 +1698,16 @@ def test_call_sweep_keeps_the_in_place_leftovers_when_a_published_pair_fails_to_
 
     assert result.exit_code == 0, result.output
     assert [path.read_text() for path in mine if path.exists()] == ["corrected turns\n"] * 4
+
+
+def test_the_stop_script_runs_each_stops_finish_and_sweep_under_one_lock() -> None:
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "contrib/audio-hijack/scribe-call.ahscript").read_text(encoding="utf-8")
+    script = " ".join(script.split())
+    # Overlapping Stops then work one after another, so no sweep starts a second call-finish of a
+    # call another Stop's call-finish is still working on.
+    detached = '"nohup /usr/bin/nice -n 19 /usr/bin/lockf -k " + lock + " /bin/sh -c " + q(work) + '
+
+    assert script.count('/bin/sh -c " + q(work)') == 1
+    assert detached in script
+    assert "const lock = '\"$HOME/Library/Caches/scribe-call.lock\"';" in script
