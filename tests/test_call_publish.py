@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import inspect
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, assert_never, cast
 
 import pytest
 import typer
@@ -21,6 +24,7 @@ from typer.testing import CliRunner
 from scribe import call_publish
 from scribe import cli as scribe_cli
 from scribe.call_publish import pair_name, publish
+from scribe.call_watch import marker_path
 from scribe.cli import app
 from scribe.errors import (
     AppError,
@@ -1230,3 +1234,583 @@ def test_call_finish_stops_the_chain_and_exits_with_the_failing_steps_code(
     assert result.exit_code == 4
     assert seen == [mic]
     assert calls == []
+
+
+def test_call_sweep_finishes_each_call_the_recorder_folder_left_unfinished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+
+    def pair(base: str) -> tuple[Path, Path]:
+        return recorded(rec, f"{base} mic.mp4", f"{base} app.mp4", call=base.encode())
+
+    unmerged = publish(*pair("Call 20261116 0900"), out, run=ffprobe())
+    merged = publish(*pair("Call 20261117 0900"), out, run=ffprobe())
+    (out / "Call 20261117 0900 mic.merged.md").write_text("turns\n")
+    stranded = pair("Call 20261118 0958")
+    live = pair("Call 20261202 1700")
+    for path in live:
+        os.utime(path)
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    finished: list[tuple[Path, Path]] = []
+
+    def call_finish_command(mic_path: Path, app_path: Path, to: Path | None = None) -> None:
+        finished.append((mic_path.absolute(), app_path.absolute()))
+
+    monkeypatch.setattr("scribe.cli.call_finish_command", call_finish_command)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert sorted(finished) == sorted([unmerged, stranded])
+    assert merged not in finished
+    assert live not in finished
+
+
+def _sweep_fake(
+    monkeypatch: pytest.MonkeyPatch,
+    seen: list[tuple[Path, Path, Path | None]],
+    effect: Callable[[Path, Path], None] | None = None,
+) -> None:
+    def call_finish_command(mic_path: Path, app_path: Path, to: Path | None = None) -> None:
+        seen.append((mic_path, app_path, to))
+        if effect is not None:
+            effect(mic_path, app_path)
+
+    monkeypatch.setattr("scribe.cli.call_finish_command", call_finish_command)
+
+
+@pytest.mark.parametrize(
+    ("marker", "skipped"),
+    [("sent", True), ("confirmed", True), ("stopping", False), ("sending", False)],
+)
+def test_call_sweep_leaves_a_stranded_pair_while_the_call_watch_marker_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str, skipped: bool
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    stranded = recorded(rec)
+    published = publish(
+        *recorded(rec, "Call 20261116 0900 mic.mp4", "Call 20261116 0900 app.mp4", call=b"x"),
+        out,
+        run=ffprobe(),
+    )
+    directory = tmp_path / "state" / "scribe" / "call-watch"
+    directory.mkdir(parents=True)
+    marker_path(directory, "Call").write_text(marker)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen if (m, a) == stranded] == ([] if skipped else [stranded])
+    assert [to for m, a, to in seen if (m, a) == published] == [None]
+    assert ("not a call-watch marker" in result.stderr) is (marker == "sending")
+
+
+def test_call_sweep_goes_on_after_one_call_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    pairs = [
+        recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        for n in (1, 2, 3)
+    ]
+    seen: list[tuple[Path, Path, Path | None]] = []
+
+    def effect(mic: Path, _app: Path) -> None:
+        if "20261111" in mic.name:
+            raise typer.Exit(5)
+        if "20261112" in mic.name:
+            raise ExternalServiceError("xAI down")
+
+    _sweep_fake(monkeypatch, seen, effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert sorted((m, a) for m, a, _ in seen) == sorted(pairs)
+    assert "exited 5" in result.stderr
+    assert "xAI down" in result.stderr
+    assert {to for _, _, to in seen} == {tmp_path}
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_call_sweep_removes_the_in_place_leftovers_of_a_pair_that_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
+    rec = tmp_path / "rec"
+    mic, far = recorded(rec)
+    mine = [
+        rec / "Call 20261118 0958 mic.transcript.json",
+        rec / "Call 20261118 0958 app.transcript.json",
+        rec / "Call 20261118 0958 mic.merged.json",
+        rec / "Call 20261118 0958 mic.merged.md",
+    ]
+    other = rec / "Call 20261119 0958 mic.merged.md"
+    for path in [*mine, other]:
+        path.write_text("x")
+
+    def effect(mic_path: Path, app_path: Path) -> None:
+        if published:
+            mic_path.unlink()
+            app_path.unlink()
+
+    _sweep_fake(monkeypatch, [], effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert [path.exists() for path in mine] == [not published] * 4
+    assert other.exists()
+    assert mic.exists() is not published
+    assert far.exists() is not published
+
+
+def test_call_sweep_leaves_a_receipt_older_than_seven_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    paths = {}
+    for day, age in (("20261101", 8), ("20261102", 6)):
+        mic, far = recorded(
+            rec, f"Call {day} 0900 mic.mp4", f"Call {day} 0900 app.mp4", call=day.encode()
+        )
+        paths[day] = publish(mic, far, out, run=ffprobe())
+        receipt = rec / f"Call {day} 0900.published.json"
+        stamp_ns = time.time_ns() - age * 86400 * 10**9
+        os.utime(receipt, ns=(stamp_ns, stamp_ns))
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen] == [paths["20261102"]]
+
+
+def test_the_stop_script_and_readme_run_the_sweep() -> None:
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "contrib/audio-hijack/scribe-call.ahscript").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+
+    assert "scribe call-sweep" in script
+    assert script.index("scribe call-sweep") > script.index("scribe call-finish")
+    assert '(PUBLISH_TO\n        ? "; scribe call-sweep \\"$3\\" --to " + q(PUBLISH_TO)' in script
+    assert "scribe call-sweep FOLDER --to DIR" in readme
+
+
+def test_call_sweep_leaves_what_call_finish_could_not_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+
+    def pair(day: str) -> tuple[Path, Path]:
+        return recorded(
+            rec, f"Call {day} 0900 mic.mp4", f"Call {day} 0900 app.mp4", call=day.encode()
+        )
+
+    pair("20261111")[1].unlink()
+    publish(*pair("20261112"), out, run=ffprobe())[0].unlink()
+    (rec / "Call 20261113 0900.published.json").write_text("{}")
+    done = publish(*pair("20261114"), out, run=ffprobe())
+    stranded = recorded(rec)
+    receipt = (rec / "Call 20261114 0900.published.json").read_text()
+    (rec / RECEIPT).write_text(receipt)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    missing = cli.invoke(app, ["call-sweep", str(tmp_path / "none"), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert len(seen) == 2
+    assert set(seen) == {(*done, None), (*stranded, out)}
+    assert missing.exit_code == 2, missing.output
+
+
+def test_call_sweep_goes_on_after_a_leftover_it_cannot_remove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    pairs = [
+        recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        for n in (1, 2)
+    ]
+    (rec / "Call 20261111 0900 mic.transcript.json").mkdir()
+    seen: list[tuple[Path, Path, Path | None]] = []
+
+    def effect(mic: Path, far: Path) -> None:
+        mic.unlink()
+        far.unlink()
+
+    _sweep_fake(monkeypatch, seen, effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen] == pairs
+    assert "cannot remove" in result.stderr
+
+
+def test_the_stop_script_gives_the_sweep_the_mic_files_folder_as_its_third_argument() -> None:
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "contrib/audio-hijack/scribe-call.ahscript").read_text(encoding="utf-8")
+    script = " ".join(script.split())
+    # In `sh -c WORK sh MIC APP FOLDER` the first "sh" is $0, so FOLDER is the "$3" WORK reads.
+    head = '/bin/sh -c " + q(work) + " sh " + '
+    start = script.index(head) + len(head)
+    words = script[start : script.index(' + " < /dev/null', start)].split(' + " " + ')
+    folder = re.fullmatch(r'q\(mic\.filePath\.replace\(/(.+)/, ""\)\)', words[-1])
+
+    assert 'scribe call-sweep \\"$3\\"' in script
+    assert words[:2] == ["q(mic.filePath)", "q(far.filePath)"]
+    assert len(words) == 3, words
+    assert folder is not None, words
+    mic = "/Users/x/Audio Hijack's/Call 20261118 0958 mic.mp4"
+    assert re.sub(folder[1], "", mic, count=1) == "/Users/x/Audio Hijack's"
+
+
+def test_call_sweep_finishes_a_stranded_pair_once_its_mic_stem_is_10_min_old(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    now = 1_795_100_000
+    pairs: dict[int, tuple[Path, Path]] = {}
+    for n, age in enumerate((599, 600, 660), start=1):
+        mic, far = recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        os.utime(mic, ns=((now - age) * 10**9, (now - age) * 10**9))
+        pairs[age] = (mic, far)
+    monkeypatch.setattr(time, "time_ns", lambda: now * 10**9)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen] == [pairs[600], pairs[660]]
+
+
+def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    body = far.read_bytes()
+    published = publish(mic, far, out, run=ffprobe())
+    # Only the mic source's absence marks the pair as published; an app source back in FOLDER
+    # does not hold the receipt back.
+    far.write_bytes(body)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(*published, None)]
+    assert (
+        "receipt at most 7 days old (by its own modification time) whose mic source is gone "
+        "from FOLDER and whose published mic file has no `.merged.md` newer than it is finished"
+    ) in " ".join(readme.split())
+
+
+def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    hidden = publish(
+        *recorded(rec, "Call 20261110 0900 mic.mp4", "Call 20261110 0900 app.mp4", call=b"0"),
+        out,
+        run=ffprobe(),
+    )
+    pairs = [
+        recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        for n in (1, 2, 3)
+    ]
+    stem = {"path": "Call 20261109 0900 mic\0.mp4", "md5": "0" * 32}
+    (rec / "Call 20261109 0900.published.json").write_text(json.dumps({"mic": stem, "app": stem}))
+    kept = rec / "Call 20261112 0900 mic.merged.json"
+    kept.write_text("x")
+    denied = {hidden[0], rec / "Call 20261110 0900 mic.mp4", pairs[2][1]}
+    real_stat = Path.stat
+
+    def stat(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self in denied:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    def effect(mic: Path, _app: Path) -> None:
+        if mic == pairs[0][0]:
+            raise PermissionError(errno.EACCES, "Permission denied", str(mic))
+        # Whether this mic stem is gone can no longer be told, so its leftovers stay.
+        denied.add(mic)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen, effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(*pairs[0], out), (*pairs[1], out)]
+    assert f"call-sweep: {pairs[0][0]}: [Errno 13] Permission denied" in result.stderr
+    assert kept.exists()
+
+
+@pytest.mark.parametrize("change", ["marker", "touch", "merged"])
+def test_call_sweep_checks_each_call_again_just_before_it_finishes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Literal["marker", "touch", "merged"]
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(
+        *recorded(rec, "Call 20261110 0900 mic.mp4", "Call 20261110 0900 app.mp4", call=b"0"),
+        out,
+        run=ffprobe(),
+    )
+    first, second = (
+        recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        for n in (1, 2)
+    )
+    directory = tmp_path / "state" / "scribe" / "call-watch"
+    directory.mkdir(parents=True)
+
+    # While the first call-finish runs, a call starts, the second pair's mic stem is written, or
+    # another Stop's call-finish renders the published pair's turns.
+    def effect(mic: Path, _app: Path) -> None:
+        if mic != first[0]:
+            return
+        match change:
+            case "marker":
+                marker_path(directory, "Call").write_text("confirmed")
+            case "touch":
+                os.utime(second[0])
+            case "merged":
+                turns = published[0].with_suffix(".merged.md")
+                turns.write_text("turns\n")
+                stamp = published[0].stat().st_mtime_ns + 1
+                os.utime(turns, ns=(stamp, stamp))
+            case _:
+                assert_never(change)
+
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen, effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    left = {"marker": second, "touch": second, "merged": published}[change]
+    assert [(m, a) for m, a, _ in seen] == [p for p in (first, second, published) if p != left]
+
+
+def test_call_sweep_finishes_a_published_pair_whose_merged_md_is_a_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    # Only a file is the turns a finished call wrote; a newer directory there is not.
+    turns = published[0].with_suffix(".merged.md")
+    turns.mkdir()
+    stamp = published[0].stat().st_mtime_ns + 10**9
+    os.utime(turns, ns=(stamp, stamp))
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(*published, None)]
+
+
+def test_call_sweep_finishes_a_receipt_up_to_7_days_old_and_no_older(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    now = 1_796_000_000
+    pairs: dict[int, tuple[Path, Path]] = {}
+    for n, age in enumerate((604_799, 604_800, 604_801), start=1):
+        mic, far = recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        pairs[age] = publish(mic, far, out, run=ffprobe())
+        stamp_ns = (now - age) * 10**9
+        os.utime(rec / f"Call 2026111{n} 0900.published.json", ns=(stamp_ns, stamp_ns))
+    monkeypatch.setattr(time, "time_ns", lambda: now * 10**9)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen] == [pairs[604_799], pairs[604_800]]
+
+
+@pytest.mark.parametrize("failure", ["exit", "error"])
+def test_call_sweep_keeps_the_in_place_leftovers_when_a_published_pair_fails_to_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Literal["exit", "error"]
+) -> None:
+    rec = tmp_path / "rec"
+    recorded(rec)
+    mine = [
+        rec / "Call 20261118 0958 mic.transcript.json",
+        rec / "Call 20261118 0958 app.transcript.json",
+        rec / "Call 20261118 0958 mic.merged.json",
+        rec / "Call 20261118 0958 mic.merged.md",
+    ]
+    for path in mine:
+        path.write_text("corrected turns\n")
+
+    # The pair publishes, so its sources are gone, and then its transcribe fails.
+    def effect(mic: Path, far: Path) -> None:
+        mic.unlink()
+        far.unlink()
+        match failure:
+            case "exit":
+                raise typer.Exit(4)
+            case "error":
+                raise ExternalServiceError("xAI down")
+            case _:
+                assert_never(failure)
+
+    _sweep_fake(monkeypatch, [], effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert [path.read_text() for path in mine if path.exists()] == ["corrected turns\n"] * 4
+
+
+def test_the_stop_script_runs_each_stops_finish_and_sweep_under_one_lock() -> None:
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "contrib/audio-hijack/scribe-call.ahscript").read_text(encoding="utf-8")
+    script = " ".join(script.split())
+    # Overlapping Stops then work one after another, so no sweep starts a second call-finish of a
+    # call another Stop's call-finish is still working on.
+    detached = '"nohup /usr/bin/nice -n 19 /usr/bin/lockf -k " + lock + " /bin/sh -c " + q(work) + '
+
+    assert script.count('/bin/sh -c " + q(work)') == 1
+    assert detached in script
+    assert "const lock = '\"$HOME/Library/Caches/scribe-call.lock\"';" in script
+
+
+def test_call_sweep_runs_turns_on_a_published_pair_whose_merge_is_done_and_turns_are_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    # The merge of an earlier call-finish ran and its turns step failed.
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    stamp = mic.stat().st_mtime_ns + 10**9
+    os.utime(merged, ns=(stamp, stamp))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args["input_path"]) for name, args in calls] == [("turns", merged)]
+
+
+@pytest.mark.parametrize("change", ["none", "source", "expired"])
+def test_call_sweep_checks_a_receipt_again_just_before_it_finishes_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: Literal["none", "source", "expired"],
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    source = rec / "Call 20261116 0900 mic.mp4"
+    published = publish(
+        *recorded(rec, source.name, "Call 20261116 0900 app.mp4", call=b"x"), out, run=ffprobe()
+    )
+    stranded = recorded(rec)
+    clock = [1_796_000_000 * 10**9]
+    stamp = clock[0] - (7 * 86400 - 60) * 10**9
+    os.utime(rec / "Call 20261116 0900.published.json", ns=(stamp, stamp))
+    monkeypatch.setattr(time, "time", lambda: clock[0] / 10**9)
+    monkeypatch.setattr(time, "time_ns", lambda: clock[0])
+
+    # While the stranded pair's call-finish runs, the receipt's mic source comes back, or the
+    # receipt's 7 days run out.
+    def effect(mic: Path, _app: Path) -> None:
+        if mic != stranded[0]:
+            return
+        match change:
+            case "none":
+                pass
+            case "source":
+                source.write_bytes(b"x")
+            case "expired":
+                clock[0] += 120 * 10**9
+            case _:
+                assert_never(change)
+
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen, effect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(*stranded, out), *([(*published, None)] if change == "none" else [])]
+
+
+def test_call_sweep_tells_the_10_min_and_7_day_bounds_apart_to_the_nanosecond(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    now = 1_796_000_000 * 10**9
+    week = 7 * 86400 * 10**9
+    stems: dict[int, tuple[Path, Path]] = {}
+    for n, age in enumerate((week, week + 1), start=1):
+        mic, far = recorded(
+            rec, f"Call 2026110{n} 0900 mic.mp4", f"Call 2026110{n} 0900 app.mp4", call=b"%d" % n
+        )
+        stems[age] = publish(mic, far, out, run=ffprobe())
+        os.utime(rec / f"Call 2026110{n} 0900.published.json", ns=(now - age, now - age))
+    for n, age in enumerate((600 * 10**9 - 1, 600 * 10**9), start=1):
+        mic, far = recorded(
+            rec, f"Call 2026111{n} 0900 mic.mp4", f"Call 2026111{n} 0900 app.mp4", call=b"%d" % n
+        )
+        os.utime(mic, ns=(now - age, now - age))
+        stems[age] = (mic, far)
+    monkeypatch.setattr(time, "time", lambda: now / 10**9)
+    monkeypatch.setattr(time, "time_ns", lambda: now)
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m, a) for m, a, _ in seen] == [stems[600 * 10**9], stems[week]]
+
+
+def test_call_sweep_exits_2_on_a_folder_under_an_unknown_user(tmp_path: Path) -> None:
+    folder = "~scribe-no-such-local-user/rec"
+
+    result = cli.invoke(app, ["call-sweep", folder, "--to", str(tmp_path)])
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot list {folder}" in result.stderr

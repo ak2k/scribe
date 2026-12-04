@@ -2556,6 +2556,92 @@ def call_finish_command(
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
 
 
+@app.command(name="call-sweep")
+def call_sweep_command(
+    folder: Path = typer.Argument(..., metavar="FOLDER", help="The recorder's folder."),
+    to: Path = typer.Option(
+        ..., "--to", metavar="DIR", help="The folder to publish stranded pairs into."
+    ),
+    session: str = typer.Option(
+        "Call", "--session", help="The call-watch session whose recording is left alone."
+    ),
+) -> None:
+    """Finish the calls FOLDER left unfinished, one call-finish each.
+
+    A pair of "Call * mic.mp4" and "... app.mp4" stems whose mic stem was last
+    modified at least 10 min ago is finished with --to, unless the call-watch marker of
+    --session says its recording is on. A "*.published.json" receipt at most 7 days
+    old whose published mic stem has no "<mic stem>.merged.md" newer than it is
+    finished with its published paths. When the mic stem call-finish leaves has
+    a merged.json newer than it and no merged.md newer than it, turns runs on
+    that merged.json. After a stranded pair publishes and its call-finish
+    succeeds, the transcripts, merged.json and merged.md a failed publish left
+    beside it are removed. One call's failure is logged, keeps those files, and
+    the sweep goes on. Exits 0, or 2 when FOLDER cannot be listed.
+    """
+    # Imported here so no other command pays for what it loads.
+    from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above
+
+    configure()
+    marker = call_watch.marker_path(
+        session_terms.state_dir(os.environ, home=Path.home()) / "call-watch", session
+    )
+
+    def recording() -> bool:
+        try:
+            raw: bytes | None = marker.read_bytes()
+        except OSError:
+            # No marker, or none readable: no call is known to be on.
+            raw = None
+        match raw:
+            case b"sent" | b"confirmed":
+                return True
+            case b"stopping" | None:
+                return False
+            case _:
+                typer.echo(f"scribe: call-sweep: {marker} is not a call-watch marker", err=True)
+                return False
+
+    try:
+        jobs = call_sweep.find(
+            folder.expanduser().absolute(), now_ns=time.time_ns(), recording=recording()
+        )
+    # RuntimeError: expanduser finds no home for a ~user.
+    except (OSError, RuntimeError) as exc:
+        _fail(InputValidationError(f"cannot list {folder}: {exc}"))
+    for job in jobs:
+        # Each call-finish before this one can take minutes, in which a call can start, a stem
+        # be written, or another Stop finish this call.
+        if not call_sweep.due(job, now_ns=time.time_ns(), recording=recording()):
+            continue
+        try:
+            _call_with_defaults(
+                call_finish_command,
+                mic_path=job.mic,
+                app_path=job.app,
+                to=to if job.stranded else None,
+            )
+            # call-finish skips a call whose merge is done, so turns it left undone are run here.
+            if call_sweep.unrendered(job):
+                _call_with_defaults(turns, input_path=job.mic.with_suffix(".merged.json"))
+        # A call-finish that fails after its publish leaves the in-place outputs the only
+        # transcript of the call, so they are kept.
+        except typer.Exit as exc:
+            if exc.exit_code:
+                typer.echo(f"scribe: call-sweep: {job.mic} exited {exc.exit_code}", err=True)
+                continue
+        # Any failure of one call, an OSError call-finish lets through included, stops only it.
+        except Exception as exc:  # noqa: BLE001  # see above
+            typer.echo(f"scribe: call-sweep: {job.mic}: {' '.join(str(exc).split())}", err=True)
+            continue
+        if job.stranded and call_sweep.gone(job.mic):
+            for leftover in call_sweep.leftovers(job):
+                try:
+                    leftover.unlink(missing_ok=True)
+                except OSError as exc:
+                    typer.echo(f"scribe: call-sweep: cannot remove {leftover}: {exc}", err=True)
+
+
 @app.command(name="serve")
 def serve_command(
     host: str = typer.Option("127.0.0.1", "--host", help="Loopback address to listen on."),

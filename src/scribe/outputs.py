@@ -123,7 +123,9 @@ def prove_writable(plan: OutputPlan) -> None:
             continue
         try:
             # Non-blocking: opened for writing, a FIFO nobody reads waits forever.
-            os.close(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK))
+            # No O_APPEND: an append-only file (macOS uappnd, Linux chattr +a)
+            # opens for appending yet refuses the plain write that fills it.
+            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
         except OSError as exc:
             raise InputValidationError(f"cannot write {path}: {exc}") from exc
     # Resolved: a write through a dangling link creates the file beside its target.
