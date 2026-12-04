@@ -343,23 +343,23 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
     """The index to cut `words` of `text` at, at most `ceiling`, that falls inside no spoken number.
 
     A cut inside "twenty | five" leaves "20" and "5" where the transcript says
-    "25", and the number check reports a faithful cleanup as changed. The check
-    reads values as the number check does, so a unit or sign ("twenty five |
-    dollars", "minus | five") stays with its number too. It reads the text as
-    written, since a line break already parts "twenty" from a "five" after it.
-    The piece is read from its first word: read from inside a value, its end
-    can read differently ("point one four ... nine | thirty" as "9:30"). The
-    cut moves back to the value's first word; a value longer than the ceiling
-    is still cut.
+    "25", and the number check reports a faithful cleanup as changed. A cut
+    holds when the number check finds the same values in the two sides as in
+    the text uncut, so a unit, a sign or a spaced symbol stays with its number
+    ("twenty five | dollars", "minus | five", "$ | twenty"), and a repeat it
+    counts once stays in one piece. It reads the text as written, since a line
+    break already parts "twenty" from a "five" after it. The piece is read from
+    its first word: read from inside a value, its end can read differently
+    ("point one four ... nine | thirty" as "9:30"). The cut moves back to the
+    value's first word; a value longer than the ceiling is still cut.
     """
 
-    def values(start: int, stop: int) -> str:
-        return spoken_values(text[words[start].start() : words[stop - 1].end()])
+    def values(start: int, stop: int) -> list[str]:
+        return _numeric_tokens(text[words[start].start() : words[stop - 1].end()])
 
     for cut in range(ceiling, 0, -1):
         stop = min(cut + _NUMBER_WINDOW, len(words))
-        gap = _BLANKS.sub(" ", text[words[cut - 1].end() : words[cut].start()])
-        if values(0, stop) == f"{values(0, cut)}{gap}{values(cut, stop)}":
+        if values(0, stop) == values(0, cut) + values(cut, stop):
             return cut
     return ceiling
 
