@@ -812,3 +812,18 @@ def test_retime_times_each_copy_of_a_phrase_said_three_times_across_a_chunk_seam
     words = retime(chunks, [["Ship it, ship it, ship it."], ["Ship it, ship it."]], anchor)
 
     assert [(word.text, word.start) for word in words] == [*copies, ("ship", 599.0), ("it", 599.3)]
+
+
+def test_retime_keeps_an_unanchored_word_before_a_seam_copy_of_a_phrase_once() -> None:
+    anchor = _anchor(("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Ship it. Well, ship it."], ["Well, ship it."]], anchor)
+
+    assert [(word.text, word.start) for word in words] == [
+        ("ship", 594.2),
+        ("it", 594.5),
+        ("well", 596.75),
+        ("ship", 599.0),
+        ("it", 599.3),
+    ]

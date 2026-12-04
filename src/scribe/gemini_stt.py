@@ -270,11 +270,12 @@ def norm_tokens(text: str) -> list[str]:
 
 def _matched_pairs(
     tokens: Sequence[str], window: Sequence[str], starts: Sequence[float], first: float, last: float
-) -> dict[int, int]:
+) -> tuple[dict[int, int], dict[int, int]]:
     # A forward match binds a run the window holds twice to its earlier copy, which near a
     # seam can lie in a neighbor's half of the overlap. Each block takes the equal copy, in
     # order with its neighbors, with the most anchors in first..last; a tie keeps its own.
-    pairs: dict[int, int] = {}
+    forward: dict[int, int] = {}
+    moved: dict[int, int] = {}
     floor = 0
     blocks = difflib.SequenceMatcher(None, tokens, window, autojunk=False).get_matching_blocks()
     for block, after in itertools.pairwise(blocks):
@@ -286,8 +287,9 @@ def _matched_pairs(
             key=lambda at: (sum(first <= t < last for t in starts[at : at + size]), at == block.b),
         )
         floor = best + size
-        pairs.update((block.a + step, best + step) for step in range(size))
-    return pairs
+        forward.update((block.a + step, block.b + step) for step in range(size))
+        moved.update((block.a + step, best + step) for step in range(size))
+    return forward, moved
 
 
 def _token_time(
@@ -351,10 +353,14 @@ def retime(
         first = keep_start if index else -math.inf
         # The last chunk has no neighbor to hand its tail to.
         last = chunk.offset + STEP_SECONDS + overlap / 2 if index < len(chunks) - 1 else math.inf
-        pairs = _matched_pairs(tokens, anchor_tokens[low:high], starts, first, last)
+        pairs, moved = _matched_pairs(tokens, anchor_tokens[low:high], starts, first, last)
         aligned = sorted(pairs)
         for position, token in enumerate(tokens):
-            start = _token_time(position, pairs, aligned, starts, keep_start)
+            # A word past either end of the matched runs has an anchor on one side only.
+            # Where that run moved over a seam, the neighbor has the word between the
+            # anchors it skipped, so the word keeps the forward match's time.
+            inner = bool(aligned) and aligned[0] <= position <= aligned[-1]
+            start = _token_time(position, moved if inner else pairs, aligned, starts, keep_start)
             if first <= start < last:
                 timed.append((start, token))
     timed.sort(key=lambda item: item[0])
