@@ -836,4 +836,8 @@ def test_retime_keeps_a_seam_copy_of_a_phrase_that_recurs_at_the_next_seam() -> 
 
     words = retime(chunks, [["Ship it, ship it."], ["Ship it."], ["Ship it."]], anchor)
 
-    assert [(word.text, word.start) for word in words] == [*copies, ("ship", 1195.2), ("it", 1195.5)]
+    assert [(word.text, word.start) for word in words] == [
+        *copies,
+        ("ship", 1195.2),
+        ("it", 1195.5),
+    ]
