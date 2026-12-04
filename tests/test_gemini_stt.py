@@ -128,6 +128,16 @@ def _transcribe(
     )
 
 
+def _cost_or_refusal(
+    transport: httpx.MockTransport, max_usd: float, anchor: Transcript, duration: str
+) -> object:
+    try:
+        transcript = _transcribe(transport, max_usd=max_usd, anchor=anchor, run=_runner(duration))
+    except SpendCapError as exc:
+        return str(exc)
+    return transcript.engine.params["cost_usd"]
+
+
 def _invoke(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -584,6 +594,20 @@ def test_a_tail_ask_that_would_leave_no_room_for_the_next_chunk_is_skipped() -> 
         cost = str(exc)
 
     assert cost == round(2 * REPLY_USD, 4)
+    assert len(seen) == 2
+
+
+def test_a_tail_ask_leaves_the_last_chunk_room_for_its_worst_case_not_its_estimate() -> None:
+    # $0.62 covers chunk 1, a tail ask's worst case and chunk 2's estimate, but not
+    # chunk 2's worst case once the tail is charged.
+    words = [f"w{i}" for i in range(10)]
+    anchor = _anchor(
+        ("Hello", 1.0), ("there", 1.5), *((w, 40.0 + i) for i, w in enumerate(words)),
+        ("goodbye", 700.0),
+    )  # fmt: skip
+    transport, seen = _serve(_reply("Hello, there."), _reply("goodbye"))
+
+    assert _cost_or_refusal(transport, 0.62, anchor, "1000.0") == round(2 * REPLY_USD, 4)
     assert len(seen) == 2
 
 
