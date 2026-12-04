@@ -106,12 +106,21 @@ def _file_mtime(path: Path) -> float | None:
     return found.st_mtime if stat.S_ISREG(found.st_mode) else None
 
 
+def unrendered(job: Unfinished) -> bool:
+    """Say whether `job`'s merge is done and its turns are not, a call call-finish skips."""
+    return _newer(job.mic.with_suffix(".merged.json"), job.mic) and not _merged(job)
+
+
 def _merged(job: Unfinished) -> bool:
-    # Only a file is the turns a finished call wrote.
+    return _newer(job.mic.with_suffix(".merged.md"), job.mic)
+
+
+def _newer(path: Path, than: Path) -> bool:
+    # Only a file is a step's output.
     try:
-        turns = job.mic.with_suffix(".merged.md").stat()
-        return stat.S_ISREG(turns.st_mode) and turns.st_mtime_ns > job.mic.stat().st_mtime_ns
-    except OSError:
+        found = path.stat()
+        return stat.S_ISREG(found.st_mode) and found.st_mtime_ns > than.stat().st_mtime_ns
+    except (OSError, ValueError):
         return False
 
 

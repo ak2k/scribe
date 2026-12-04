@@ -1711,3 +1711,23 @@ def test_the_stop_script_runs_each_stops_finish_and_sweep_under_one_lock() -> No
     assert script.count('/bin/sh -c " + q(work)') == 1
     assert detached in script
     assert "const lock = '\"$HOME/Library/Caches/scribe-call.lock\"';" in script
+
+
+def test_call_sweep_runs_turns_on_a_published_pair_whose_merge_is_done_and_turns_are_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    # The merge of an earlier call-finish ran and its turns step failed.
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    stamp = mic.stat().st_mtime_ns + 10**9
+    os.utime(merged, ns=(stamp, stamp))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args["input_path"]) for name, args in calls] == [("turns", merged)]
