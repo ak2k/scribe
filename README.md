@@ -267,6 +267,14 @@ must record a microphone, which is how the watcher sees that it runs. While
 another Audio Hijack session holds the microphone, the watcher cannot see a
 start or stop take effect, so it may warn and resend.
 
+At start, and before each start it sends, the watcher also reads Audio Hijack's
+`Sessions.plist` (read-only) and compares the session with the shape
+`Call.ah4session` ships: the same blocks, recorder file names and connections,
+and an enabled Stop automation. Each difference is logged as a warning at every
+check and notified once. The devices and the recorder folder are not compared,
+since they differ per Mac. A plist it cannot read is one warning, and the
+watcher carries on.
+
 `contrib/audio-hijack/scribe-call.ahscript`, the session's Session Stop
 script, runs `scribe call-finish MIC APP` (with `--to PUBLISH_TO` when that is
 set), which publishes the call's two files as `call-publish` does, transcribes
@@ -306,6 +314,30 @@ for the pair (`Call 20261118 0958.json` for `Call 20261118 0958 mic.mp4` and
            "app": {"name": "Call 20261118 0958 app.mp4", "size": 41377020,
                    "md5": "e4d909c290d0fb1ca068ffaddf22cbd0", "duration_ms": 2595034}}}
 ```
+
+`scribe call-sweep FOLDER --to DIR` runs `call-finish` once on each call that
+FOLDER, the recorder's folder, left unfinished, and exits 0 (2 when FOLDER
+cannot be listed). A `Call ... mic.mp4` file whose `app` partner is there and
+whose modification time is at least 10 min old is a pair whose publish failed: it
+is finished with `--to DIR`, unless the call-watch marker of `--session`
+(default `Call`) reads `sent` or `confirmed`, which means a recording is on. A
+`*.published.json` receipt at most 7 days old (by its own modification time)
+whose mic source is gone from FOLDER and whose published mic file has no
+`.merged.md` newer than it is finished where the receipt says, with no `--to`.
+`call-finish` skips a call whose `.merged.json` is newer than its mic file, so
+when the mic file it leaves has such a `.merged.json` and no `.merged.md` newer
+than the mic, the sweep runs `turns` on that `.merged.json`. One call's failure
+is logged to stderr and the sweep goes on. Once a pair whose publish failed has
+published and its `call-finish` has succeeded, the `.transcript.json`,
+`.merged.json` and `.merged.md` files a run in place left beside it in FOLDER are
+removed; when its `call-finish` fails, they stay. With `PUBLISH_TO` set, the Stop
+script runs the sweep on the mic file's folder after `call-finish`'s end line,
+in the same detached shell. That shell holds a lock (`lockf`, on
+`~/Library/Caches/scribe-call.lock`) until it ends, so the work of overlapping
+Stops runs one after another, and the sweep never starts a second `call-finish`
+(a paid transcribe) of a call that a Stop's `call-finish` is still working on.
+When that call published and a later step failed, the sweep tries it once more
+at once.
 
 `start` is the mic file's creation time (on Linux, its modification time less
 its length), `end` the later of the two modification times. A reader of the
