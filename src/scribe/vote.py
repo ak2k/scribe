@@ -36,6 +36,9 @@ BAND_S = 6.0
 # An agreed insertion this near an unpaired backbone token of the same text is
 # that token mistimed, not a word the backbone missed.
 _DUPLICATE_S = 1.0
+# A pause this long, between an agreed backchannel run and the backbone word on
+# either side of it, sets the run apart from the phrase around it.
+_PAUSE_S = 0.3
 FILLERS = frozenset(
     {"uh", "um", "er", "ah", "eh", "hmm", "hm", "mm", "mhm", "uhm", "erm", "mmm", "huh"}
     | {"uhhuh", "mmhmm"}
@@ -332,6 +335,23 @@ class _Ballot:
                 chosen[slot] = primary
         return chosen
 
+    def _stands_alone(self, gap: int, run: Sequence[int]) -> bool:
+        """Tell whether an agreed run in a gap is set apart from the backbone around it.
+
+        It is when the backbone word before the gap ends a sentence, a pause of
+        _PAUSE_S or more lies between it and the backbone token on either side,
+        or the gap has no backbone token on a side.
+        """
+        if gap == 0 or gap == len(self.slots):
+            return True
+        before, after = self.slots[gap - 1], self.slots[gap]
+        first, last = self.primary_tokens[run[0]], self.primary_tokens[run[-1]]
+        return (
+            self.backbone[before.word].text.endswith((".", "?", "!"))
+            or first.start - before.end >= _PAUSE_S
+            or after.start - last.end >= _PAUSE_S
+        )
+
     def insertions(self) -> dict[int, list[int]]:
         """Return the primary tokens inserted in each gap that gains any."""
         unpaired: dict[str, list[float]] = {}
@@ -355,6 +375,7 @@ class _Ballot:
                 index
                 for run in _runs(agreed)
                 if not _backchannel_only([self.primary_tokens[index].text for index in run])
+                or not self._stands_alone(gap, run)
                 for index in run
                 if _insertable(self.primary_tokens[index], unpaired)
             ]
@@ -491,9 +512,12 @@ def vote_words(
     A slot takes the token both hypotheses pair with it when that token differs
     from the backbone's and is not a filler; the word keeps the backbone's times
     and speaker. A run of tokens both hypotheses place in the same gap is
-    inserted, less its fillers, unless it holds only backchannels; each inserted
-    token must also lie over 1 s from every backbone token of the same text
-    that either hypothesis left unpaired. An inserted word takes the primary's
+    inserted, less its fillers, unless it holds only backchannels and stands
+    alone: the backbone word before it ends a sentence (. ? !), a pause of 0.3 s
+    or more lies between it and the backbone word before or after it, or it has
+    no backbone word on a side; a backchannel run inside a phrase is inserted.
+    Each inserted token must also lie over 1 s from every backbone token of the
+    same text that either hypothesis left unpaired. An inserted word takes the primary's
     times, moved as far as needed to keep it between its neighbors' starts, and
     the speaker of the backbone word nearest in time, the earlier one on a tie.
     Inserted words in a row whose starts, so moved, lie inside one hole of

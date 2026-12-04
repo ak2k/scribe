@@ -102,6 +102,30 @@ def test_a_backchannel_word_inside_a_phrase_is_inserted() -> None:
     assert _texts(vote_words(backbone, hypothesis, hypothesis)) == ["the", "right", "file"]
 
 
+def test_a_backchannel_after_a_sentence_end_or_at_an_edge_is_not_inserted() -> None:
+    ended = _words(("done.", 0.0, 0.3), ("then", 0.7, 1.0))
+    said = _words(("done.", 0.0, 0.3), ("yeah", 0.35, 0.65), ("then", 0.7, 1.0))
+    assert vote_words(ended, said, said) == ended
+
+    lead = _words(("then", 0.7, 1.0))
+    first = _words(("yeah", 0.4, 0.65), ("then", 0.7, 1.0))
+    assert vote_words(lead, first, first) == lead
+
+    tail = _words(("then", 0.0, 0.3))
+    last = _words(("then", 0.0, 0.3), ("yeah", 0.35, 0.65))
+    assert vote_words(tail, last, last) == tail
+
+
+def test_a_backchannel_after_a_pause_is_not_inserted() -> None:
+    before = _words(("so", 0.0, 0.3), ("then", 0.9, 1.2))
+    after_pause = _words(("so", 0.0, 0.3), ("right", 0.65, 0.85), ("then", 0.9, 1.2))
+    assert vote_words(before, after_pause, after_pause) == before
+
+    next_pause = _words(("so", 0.0, 0.3), ("then", 0.9, 1.2))
+    before_pause = _words(("so", 0.0, 0.3), ("right", 0.32, 0.5), ("then", 0.9, 1.2))
+    assert vote_words(next_pause, before_pause, before_pause) == next_pause
+
+
 def test_a_filler_is_never_inserted_but_its_run_still_is() -> None:
     backbone = _words(("so", 0.0, 0.4), ("then", 3.0, 3.4))
     hypothesis = _words(("so", 0.0, 0.4), ("um", 1.0, 1.3), ("cat", 1.4, 1.7), ("then", 3.0, 3.4))
