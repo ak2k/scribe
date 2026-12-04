@@ -3,7 +3,7 @@
 // writes the merged transcript as speaker turns.
 // #needsSession
 // Where the two finished recordings go. Empty processes them where Audio Hijack wrote them. A
-// folder path, which may start with ~, moves both there whole first, through scribe call-publish:
+// folder path, which may start with ~, moves both there whole first, through scribe call-finish:
 // record into a local folder and name the synced one here, since a sync client watching the
 // recorder's folder uploads partial copies while the call runs.
 const PUBLISH_TO = "";
@@ -41,28 +41,19 @@ const MIC = / mic( \d+)?$/;
   );
   if (mic && far) {
     // runShellCommand blocks Audio Hijack until it returns, so the work runs detached and at low
-    // priority. It skips a pair already merged: a stop that made no new mic recording picks the
-    // previous call again. No shell profile is read, so the scribe found on PATH must supply
-    // XAI_API_KEY itself, such as a wrapper script that reads the key from a file and runs scribe.
-    // call-publish writes the call's sidecar, moves the pair when PUBLISH_TO names a folder, and
-    // prints the mic and app paths it leaves, one per line; its log goes to stderr. Exit 3 means
-    // another publish held the lock, so this work stops and leaves the recordings to that one. On
-    // any other failure the work goes on with the recordings where they are. The skip needs a
-    // merged file beside the path the work runs on that is newer than its recording: one under a
-    // reused name from an earlier call is older. A publish that fails and later succeeds
-    // transcribes again.
-    const publish =
-      "scribe call-publish \"$1\" \"$2\"" + (PUBLISH_TO ? " --to " + q(PUBLISH_TO) : "");
+    // priority. No shell profile is read, so the scribe found on PATH must supply XAI_API_KEY
+    // itself, such as a wrapper script that reads the key from a file and runs scribe.
+    // scribe call-finish does the whole job and logs to stderr: it publishes the pair as
+    // call-publish does (the sidecar, and the move when PUBLISH_TO names a folder), transcribes
+    // both stems, merges them and writes the turns. Exit 3 means another publish held the lock, so
+    // it did nothing and leaves the recordings to that one. A publish that fails otherwise is
+    // logged and the work goes on with the recordings where they are. It skips a pair already
+    // merged, since a stop that made no new mic recording picks the previous call again: the skip
+    // needs a merged file beside the path it works on that is newer than its recording, and one
+    // under a reused name from an earlier call is older. A failing step stops the work, and its
+    // exit code is the one the end line logs.
     const work =
-      "p=$(" + publish + "); r=$?; " +
-      "if [ \"$r\" -eq 0 ]; then " +
-      "set -- \"$(printf '%s\\n' \"$p\" | sed -n 1p)\" \"$(printf '%s\\n' \"$p\" | sed -n 2p)\"; " +
-      "elif [ \"$r\" -eq 3 ]; then printf '%s publish busy: %s\\n' \"$(date)\" \"$1\"; exit 3; " +
-      "else printf '%s publish failed: %s\\n' \"$(date)\" \"$1\"; fi; " +
-      "[ \"${1%.*}.merged.json\" -nt \"$1\" ] && { printf '%s skip: %s is already merged\\n' \"$(date)\" \"$1\"; exit 0; }; " +
-      "scribe transcribe \"$1\" --no-diarize && scribe transcribe \"$2\" && " +
-      "scribe merge \"${1%.*}.transcript.json\" \"${2%.*}.transcript.json\" && " +
-      "scribe turns \"${1%.*}.merged.json\"; " +
+      "scribe call-finish \"$1\" \"$2\"" + (PUBLISH_TO ? " --to " + q(PUBLISH_TO) : "") + "; " +
       "s=$?; printf '%s end %s: %s\\n' \"$(date)\" \"$s\" \"$1\"";
     app.runShellCommand(
       env + "nohup /usr/bin/nice -n 19 /bin/sh -c " + q(work) + " sh " + q(mic.filePath) + " " +
