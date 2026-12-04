@@ -146,6 +146,21 @@ def test_a_backchannel_after_a_sentence_end_written_as_its_own_word_is_not_inser
     assert vote_words(backbone, said, said) == backbone
 
 
+@pytest.mark.parametrize("mark", [".", "...", "?", "!"])
+def test_a_backchannel_before_a_sentence_end_written_as_its_own_word_is_inserted(
+    mark: str,
+) -> None:
+    # The mark starts after the run, so the run ends that sentence.
+    backbone = _words(("turn", 0.0, 0.3), (mark, 0.65, 0.65), ("then", 0.72, 1.0))
+    said = _words(("turn", 0.0, 0.3), ("right", 0.35, 0.6), ("then", 0.72, 1.0))
+
+    voted = _texts(vote_words(backbone, said, said))
+
+    # Where the mark lands among inserted words is not this test's subject.
+    assert [text for text in voted if text != mark] == ["turn", "right", "then"]
+    assert voted.count(mark) == 1
+
+
 def test_a_filler_is_never_inserted_but_its_run_still_is() -> None:
     backbone = _words(("so", 0.0, 0.4), ("then", 3.0, 3.4))
     hypothesis = _words(("so", 0.0, 0.4), ("um", 1.0, 1.3), ("cat", 1.4, 1.7), ("then", 3.0, 3.4))

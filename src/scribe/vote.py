@@ -338,9 +338,11 @@ class _Ballot:
     def _stands_alone(self, gap: int, run: Sequence[int]) -> bool:
         """Tell whether an agreed run in a gap is set apart from the backbone around it.
 
-        It is when a backbone word placed before it, from the token before the
-        gap on, ends a sentence, a pause of _PAUSE_S or more lies between it and
-        the backbone token on either side, or the gap has no backbone token on a side.
+        It is when a backbone word before it ends a sentence, a pause of
+        _PAUSE_S or more lies between it and the backbone token on either side,
+        or the gap has no backbone token on a side. The words before it are the
+        word of the token before the gap and each word between that word and
+        the token after the gap that starts no later than the run.
         """
         if gap == 0 or gap == len(self.slots):
             return True
@@ -348,7 +350,8 @@ class _Ballot:
         first, last = self.primary_tokens[run[0]], self.primary_tokens[run[-1]]
         # A punctuation-only word has no slot, so a sentence end can sit in a
         # word between the two; inside one word the run follows that whole word.
-        preceding = self.backbone[before.word : max(after.word, before.word + 1)]
+        between = self.backbone[before.word + 1 : after.word]
+        preceding = [self.backbone[before.word], *(w for w in between if w.start <= first.start)]
         # Rounded to the microsecond: subtraction can leave a pause of exactly
         # _PAUSE_S just short.
         return (
