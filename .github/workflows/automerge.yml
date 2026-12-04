@@ -49,6 +49,23 @@ jobs:
             // Check-run names: ci.yml's `check` job and gitleaks.yml's `scan` job.
             const requiredChecks = ["check", "scan"];
 
+            // Mergeability is computed lazily: pulls.get answers null while it
+            // runs, and a draft-to-ready flip restarts it. Unpolled, null passes
+            // the guard below and the merge is refused with nothing to retry it.
+            const getPr = async (number) => {
+              for (let attempt = 0; ; attempt++) {
+                const { data } = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: number,
+                });
+                if (data.mergeable !== null || data.state !== "open" || attempt === 5) {
+                  return data;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 2000));
+              }
+            };
+
             const candidates =
               context.eventName === "workflow_run"
                 ? (() => {
@@ -73,18 +90,14 @@ jobs:
                     })).map((pr) => ({ number: pr.number }));
 
             for (const candidate of candidates) {
-              const { data: pr } = await github.rest.pulls.get({
-                owner,
-                repo,
-                pull_number: candidate.number,
-              });
+              const pr = await getPr(candidate.number);
               // ak2k is the only committer; agents push under the same identity,
               // and non-draft means ready to merge.
               const isAuthoredByOwner = pr.user.login === "ak2k";
 
               if (!isAuthoredByOwner || pr.state !== "open" || pr.draft || pr.base.ref !== "main") continue;
               if (candidate.expectedSha && pr.head.sha !== candidate.expectedSha) continue;
-              if (pr.mergeable === false || ["behind", "blocked", "dirty", "draft"].includes(pr.mergeable_state)) continue;
+              if (pr.mergeable !== true || ["behind", "blocked", "dirty", "draft"].includes(pr.mergeable_state)) continue;
 
               // Every required check must have a completed+successful run on the
               // PR's CURRENT head — a stale green on an old sha never merges.
