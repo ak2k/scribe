@@ -194,14 +194,16 @@ def find_holes(words: Sequence[Word], audio_end: float, min_seconds: float) -> l
 
 
 def _loudest_window(span: range, levels: Sequence[float], seconds: float) -> float:
+    # Indexed one frame at a time: a Sequence such as a deque need not slice.
+    frames = [levels[index] for index in span]
     size = round(MIN_HOLE_SECONDS * FRAMES_PER_SECOND)
     # A hole of MIN_HOLE_SECONDS, whose ends truncated to frames can span a frame more than
     # the window, or one the audio's end cuts short, is its own only window.
-    if round(seconds, 6) <= MIN_HOLE_SECONDS or len(span) < size:
-        size = len(span)
+    if round(seconds, 6) <= MIN_HOLE_SECONDS or len(frames) < size:
+        size = len(frames)
     return max(
-        statistics.quantiles(levels[first : first + size], n=10, method="inclusive")[8]
-        for first in range(span.start, span.stop - size + 1)
+        statistics.quantiles(frames[first : first + size], n=10, method="inclusive")[8]
+        for first in range(len(frames) - size + 1)
     )
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from collections import deque
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -175,6 +176,13 @@ def test_a_burst_straddling_two_stretches_of_a_hole_is_flagged() -> None:
     flagged = find_gaps(_words((0.0, 0.4), (119.5, 119.9)), levels)
 
     assert [(gap.start, gap.end) for gap in flagged] == [(0.4, 119.5)]
+
+
+def test_levels_in_a_deque_judge_a_six_second_and_a_longer_hole() -> None:
+    # A deque is a Sequence that indexes but does not slice.
+    flagged = find_gaps(_words((0.0, 1.0), (7.0, 8.0), (20.0, 21.0)), deque([SPEECH] * 440))
+
+    assert flagged == [Gap(1.0, 7.0, 0.0), Gap(8.0, 20.0, 0.0)]
 
 
 def test_the_gaps_help_says_the_flag_is_a_six_second_stretch_of_the_hole() -> None:
