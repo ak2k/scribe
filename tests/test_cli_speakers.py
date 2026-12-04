@@ -486,6 +486,28 @@ def test_a_stale_sidecar_that_is_the_input_is_not_removed(tmp_path: Path) -> Non
     assert target.is_file()
 
 
+@pytest.mark.parametrize(
+    ("hop_to", "staged_to"),
+    [("store/data.json", "inline.speakers.json"), ("store", "inline.speakers.json/data.json")],
+    ids=["as-a-link-in-its-chain", "as-a-directory-on-its-path"],
+)
+def test_a_stale_sidecar_link_the_input_resolves_through_is_not_removed(
+    tmp_path: Path, hop_to: str, staged_to: str
+) -> None:
+    (tmp_path / "store").mkdir()
+    _written(tmp_path, (3, 30)).rename(tmp_path / "store" / "data.json")
+    hop = tmp_path / "inline.speakers.json"
+    hop.symlink_to(hop_to)
+    staged = tmp_path / "inline.json"
+    staged.symlink_to(staged_to)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert result.exit_code == 0, result.output
+    assert hop.is_symlink()
+    assert staged.is_file()
+
+
 def test_a_directory_at_the_sidecar_path_is_left_alone_without_the_pass(tmp_path: Path) -> None:
     staged = _written(tmp_path, (3, 30))
     (tmp_path / "inline.speakers.json").mkdir()
