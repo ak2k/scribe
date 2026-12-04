@@ -8,6 +8,9 @@
 // recorder's folder uploads partial copies while the call runs.
 const PUBLISH_TO = "";
 const log = '"$HOME/Library/Logs/scribe-call.log"';
+// Each Stop's work holds this lock through lockf(1) until it ends, so the work of overlapping Stops
+// runs one after another. lockf waits for the lock, and the lock ends with the process holding it.
+const lock = '"$HOME/Library/Caches/scribe-call.lock"';
 const q = (s) => app.shellEscapeArgument(s);
 const stem = (r) => r.fileName.replace(/\.[^.]*$/, "");
 // Audio Hijack runs each command as /bin/sh -c from / with no environment variables, so every
@@ -52,12 +55,24 @@ const MIC = / mic( \d+)?$/;
     // needs a merged file beside the path it works on that is newer than its recording, and one
     // under a reused name from an earlier call is older. A failing step stops the work, and its
     // exit code is the one the end line logs.
+    // With PUBLISH_TO, scribe call-sweep then runs on "$3", the recorder's folder. It runs
+    // call-finish on each call that folder left unfinished: a pair whose publish failed and whose
+    // mic recording is at least 10 min old, and a published pair with no turns newer than its mic.
+    // When this call published and a later step failed, it is such a pair and is tried once more
+    // at once. The sweep runs after the end line in the same shell, not as a second command beside
+    // call-finish, and under the lock, so it never starts a second call-finish (a paid transcribe)
+    // of a call that this or another Stop's call-finish is still working on. It logs to stderr.
     const work =
       "scribe call-finish \"$1\" \"$2\"" + (PUBLISH_TO ? " --to " + q(PUBLISH_TO) : "") + "; " +
-      "s=$?; printf '%s end %s: %s\\n' \"$(date)\" \"$s\" \"$1\"";
+      "s=$?; printf '%s end %s: %s\\n' \"$(date)\" \"$s\" \"$1\"" +
+      (PUBLISH_TO
+        ? "; scribe call-sweep \"$3\" --to " + q(PUBLISH_TO) + "; " +
+          "s=$?; printf '%s sweep end %s: %s\\n' \"$(date)\" \"$s\" \"$3\""
+        : "");
     app.runShellCommand(
-      env + "nohup /usr/bin/nice -n 19 /bin/sh -c " + q(work) + " sh " + q(mic.filePath) + " " +
-        q(far.filePath) + " < /dev/null >> " + log + " 2>&1 &"
+      env + "nohup /usr/bin/nice -n 19 /usr/bin/lockf -k " + lock + " /bin/sh -c " + q(work) +
+        " sh " + q(mic.filePath) + " " + q(far.filePath) + " " +
+        q(mic.filePath.replace(/\/[^/]*$/, "")) + " < /dev/null >> " + log + " 2>&1 &"
     );
   }
 })();
