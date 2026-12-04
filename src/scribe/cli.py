@@ -1218,7 +1218,11 @@ _MAX_LINKS = 40
 
 def _resolves_through(input_path: Path, path: Path) -> bool:
     """Whether resolving input_path, one component at a time, meets the entry at path."""
-    found, directory = path.lstat(), path.parent.stat()
+    try:
+        found, directory = path.lstat(), path.parent.stat()
+    except FileNotFoundError:
+        # Another run removed it after the caller checked.
+        return False
     resolved, pending, links = Path("/"), list(reversed(input_path.absolute().parts)), 0
     while pending:
         part = pending.pop()

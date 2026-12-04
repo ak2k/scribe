@@ -559,6 +559,30 @@ def test_a_stale_sidecar_goes_when_the_input_is_a_pipe(tmp_path: Path, as_link: 
     assert kept.read_text(encoding="utf-8") == "{}\n"
 
 
+def test_a_stale_sidecar_another_run_removes_first_is_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = _written(tmp_path, (3, 30))
+    sidecar = tmp_path / "inline.speakers.json"
+    sidecar.write_text("{}\n", encoding="utf-8")
+    is_file = Path.is_file
+
+    def raced(self: Path) -> bool:
+        found = is_file(self)
+        if self == sidecar:
+            # The other run's removal lands just after this run's check.
+            self.unlink(missing_ok=True)
+        return found
+
+    monkeypatch.setattr(Path, "is_file", raced)
+
+    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers"])
+
+    assert result.exit_code == 0, result.output
+    assert not sidecar.exists()
+    assert (tmp_path / "inline.md").is_file()
+
+
 def test_a_directory_at_the_sidecar_path_is_left_alone_without_the_pass(tmp_path: Path) -> None:
     staged = _written(tmp_path, (3, 30))
     (tmp_path / "inline.speakers.json").mkdir()
