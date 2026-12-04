@@ -147,6 +147,18 @@ jobs:
                 continue;
               }
 
+              // The merge call pins the head but not the base, so re-read the PR
+              // and skip it if it was retargeted while its checks were read.
+              const { data: current } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: pr.number,
+              });
+              if (current.base.ref !== "main" || current.head.sha !== pr.head.sha) {
+                core.info(`PR #${pr.number}: changed during evaluation; left for the next run`);
+                continue;
+              }
+
               // GitHub refuses a GITHUB_TOKEN merge whose result holds a workflow
               // file neither side wrote: one changed in the PR and also on main
               // since the merge base. Merging main into the branch clears it.
