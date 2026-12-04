@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Sent by automerge.yml after each merge; checks out main.
+  repository_dispatch:
+    types: [automerged]
 
 concurrency:
   group: gitleaks-${{ github.ref }}

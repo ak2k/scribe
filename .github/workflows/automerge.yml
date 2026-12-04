@@ -178,6 +178,19 @@ jobs:
                 core.warning(`PR #${pr.number}: merge failed: ${error.message}`);
                 continue;
               }
+              // A push made with this job's token starts no workflow, so main's
+              // push-triggered CI and scan would skip this merge. A repository
+              // dispatch is the event such a token may start them with.
+              try {
+                await github.rest.repos.createDispatchEvent({
+                  owner,
+                  repo,
+                  event_type: "automerged",
+                  client_payload: { pr: pr.number },
+                });
+              } catch (error) {
+                core.warning(`PR #${pr.number}: main CI not dispatched: ${error.message}`);
+              }
               // Delete the branch only while it still points at the merged head:
               // a commit pushed after the merge is not in main. The API has no
               // compare-and-delete, so this narrows the race to the gap between
