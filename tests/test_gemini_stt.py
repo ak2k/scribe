@@ -611,6 +611,17 @@ def test_a_tail_ask_leaves_the_last_chunk_room_for_its_worst_case_not_its_estima
     assert len(seen) == 2
 
 
+def test_a_tail_ask_leaves_the_chunks_before_the_last_room_for_their_estimate() -> None:
+    # 3400 s is six chunks, which $1.00 covers without a tail ask. After chunk 1 it covers
+    # a tail ask's worst case and the last chunk's, but not chunks 2 to 5 as well.
+    words = [f"w{i}" for i in range(10)]
+    anchor = _anchor(("Hello", 1.0), ("there", 1.5), *((w, 40.0 + i) for i, w in enumerate(words)))
+    transport, seen = _serve(_reply("Hello, there."), _reply("more"))
+
+    assert _cost_or_refusal(transport, 1.0, anchor, "3400.0") == round(6 * REPLY_USD, 4)
+    assert len(seen) == 6
+
+
 def test_a_chunk_with_nine_anchor_words_past_its_reply_is_not_asked_again() -> None:
     words = [f"w{i}" for i in range(9)]
     anchor = _anchor(("Hello", 1.0), ("there", 1.5), *((w, 40.0 + i) for i, w in enumerate(words)))
