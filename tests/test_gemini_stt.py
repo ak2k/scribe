@@ -768,3 +768,131 @@ def test_a_skipped_tail_ask_is_logged_as_a_warning() -> None:
 
     events = cast("list[dict[str, object]]", logs)
     assert [e["log_level"] for e in events if e["event"] == "gemini.tail_skipped"] == ["warning"]
+
+
+def test_retime_keeps_both_copies_of_a_phrase_on_either_side_of_a_chunk_seam() -> None:
+    anchor = _anchor(("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Ship it, ship it."], ["Ship it."]], anchor)
+
+    assert [(word.text, word.start) for word in words] == [
+        ("ship", 594.2),
+        ("it", 594.5),
+        ("ship", 599.0),
+        ("it", 599.3),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("middle", "last"),
+    [
+        (["Ship it."], ["Ship it, ship it."]),
+        (["And so we decided, um, ship it."], ["Decided, ship it, ship it now."]),
+    ],
+)
+def test_retime_keeps_both_copies_of_a_phrase_at_a_middle_chunks_end_seam(
+    middle: list[str], last: list[str]
+) -> None:
+    timed = [("and", 1189.0), ("so", 1189.3), ("we", 1189.6), ("decided", 1190.4)]
+    copies = [("ship", 1191.0), ("it", 1191.3), ("ship", 1195.2), ("it", 1195.5)]
+    anchor = _anchor(("one", 1.0), *timed, *copies, ("now", 1195.8)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 600.0), Chunk(1190.0, 20.0)]
+
+    words = retime(chunks, [["One"], middle, last], anchor)
+
+    assert [(word.text, word.start) for word in words if word.text in {"ship", "it"}] == copies
+
+
+def test_retime_times_each_copy_of_a_phrase_said_three_times_across_a_chunk_seam_once() -> None:
+    copies = [("ship", 594.2), ("it", 594.5), ("ship", 598.0), ("it", 598.3)]
+    anchor = _anchor(*copies, ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Ship it, ship it, ship it."], ["Ship it, ship it."]], anchor)
+
+    assert [(word.text, word.start) for word in words] == [*copies, ("ship", 599.0), ("it", 599.3)]
+
+
+def test_retime_keeps_an_unanchored_word_before_a_seam_copy_of_a_phrase_once() -> None:
+    anchor = _anchor(("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Ship it. Well, ship it."], ["Well, ship it."]], anchor)
+
+    assert [(word.text, word.start) for word in words] == [
+        ("ship", 594.2),
+        ("it", 594.5),
+        ("well", 596.75),
+        ("ship", 599.0),
+        ("it", 599.3),
+    ]
+
+
+def test_retime_keeps_a_seam_copy_of_a_phrase_that_recurs_at_the_next_seam() -> None:
+    copies = [("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)]
+    anchor = _anchor(*copies, ("ship", 1195.2), ("it", 1195.5)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 600.0), Chunk(1190.0, 20.0)]
+
+    words = retime(chunks, [["Ship it, ship it."], ["Ship it."], ["Ship it."]], anchor)
+
+    assert [(word.text, word.start) for word in words] == [
+        *copies,
+        ("ship", 1195.2),
+        ("it", 1195.5),
+    ]
+
+
+SHIP_IT_TWICE = [("ship", 594.2), ("it", 594.5), ("ship", 599.0), ("it", 599.3)]
+
+
+@pytest.mark.parametrize(
+    ("replies", "said", "kept"),
+    [
+        pytest.param(
+            [["Ship it, ship it."], ["Ship it."]],
+            [*SHIP_IT_TWICE[:3], ("uh", 599.2), ("it", 599.4)],
+            [*SHIP_IT_TWICE[:3], ("it", 599.4)],
+            id="anchor-filler-inside-the-later-copy",
+        ),
+        pytest.param(
+            [["Okay, ship it. Yes, please ship it."], ["Okay. Yes, ship it."]],
+            [("okay", 596.0), ("ship", 596.2), ("it", 596.4), ("ship", 599.2), ("it", 599.4)],
+            [
+                ("okay", 596.0),
+                ("ship", 596.2),
+                ("it", 596.4),
+                ("yes", 597.333),
+                ("ship", 599.2),
+                ("it", 599.4),
+            ],
+            id="word-between-a-kept-anchor-and-the-moved-copy",
+        ),
+        pytest.param(
+            [["Ship it. Ship it now."], ["Ship it now."]],
+            [("ship", 597.1), ("it", 597.4), ("ship", 599.4), ("it", 599.7)],
+            [("ship", 597.1), ("it", 597.4), ("ship", 599.4), ("it", 599.7), ("now", 600.0)],
+            id="word-after-the-moved-copy-said-by-both-chunks",
+        ),
+        pytest.param(
+            [["Ship it, ship it."], ["Ship, thanks, it."]],
+            SHIP_IT_TWICE,
+            [*SHIP_IT_TWICE[:3], ("thanks", 599.15), ("it", 599.3)],
+            id="reply-word-inside-the-moved-copy",
+        ),
+        pytest.param(
+            [["Ship it, ship it."], ["Ship it, thanks."]],
+            SHIP_IT_TWICE,
+            [*SHIP_IT_TWICE, ("thanks", 599.6)],
+            id="word-after-the-moved-copy-said-by-the-later-chunk",
+        ),
+    ],
+)
+def test_retime_keeps_each_word_around_a_phrase_said_twice_at_a_chunk_seam_once(
+    replies: list[list[str]], said: list[tuple[str, float]], kept: list[tuple[str, float]]
+) -> None:
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, replies, _anchor(*said).words)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == kept
