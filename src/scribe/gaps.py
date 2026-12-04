@@ -26,7 +26,8 @@ FRAMES_PER_SECOND = 20
 MIN_HOLE_SECONDS = 6.0
 # The engine can stretch one word across a hole, which would otherwise hide the hole.
 MAX_WORD_SECONDS = 2.0
-# A hole's loudest tenth of frames this close to the speech level is taken to be speech.
+# A hole is taken to hold speech when the loudest tenth of the frames of some
+# MIN_HOLE_SECONDS window inside it is this close to the speech level.
 FLAG_DB = -25.0
 # astats reports digital silence as -inf, which no percentile or median can use.
 SILENCE_DB = -120.0
@@ -54,7 +55,10 @@ _EXCERPT_CHARS = 300
 
 @dataclass(frozen=True)
 class Gap:
-    """A flagged hole in seconds, and its loudest tenth's level relative to speech in dB."""
+    """A flagged hole in seconds, and its level relative to speech in dB.
+
+    The level is that of the loudest tenth of the hole's loudest MIN_HOLE_SECONDS window.
+    """
 
     start: float
     end: float
@@ -189,14 +193,25 @@ def find_holes(words: Sequence[Word], audio_end: float, min_seconds: float) -> l
     return holes
 
 
+def _loudest_window(span: range, levels: Sequence[float]) -> float:
+    # A span shorter than the window (a hole cut by the audio's end) is its own only window.
+    size = min(len(span), round(MIN_HOLE_SECONDS * FRAMES_PER_SECOND))
+    return max(
+        statistics.quantiles(levels[first : first + size], n=10, method="inclusive")[8]
+        for first in range(span.start, span.stop - size + 1)
+    )
+
+
 def find_gaps(words: Sequence[Word], levels: Sequence[float]) -> list[Gap]:
     """Flag the holes between `words` where the audio's `levels` stay near speech.
 
     A hole, as `find_holes` finds it up to the audio's end, of at least
-    MIN_HOLE_SECONDS is flagged when the 90th percentile of its frame levels
-    is at least FLAG_DB relative to the speech level, the median level of the
-    frames the words cover. With no words the whole audio is one hole,
-    flagged on its length alone.
+    MIN_HOLE_SECONDS is flagged when the 90th percentile of the frame levels
+    of any MIN_HOLE_SECONDS window inside it, stepping one frame, is at least
+    FLAG_DB relative to the speech level, the median level of the frames the
+    words cover; a hole of exactly that length is its own only window. The
+    Gap spans the whole hole and its relative level is the loudest window's.
+    With no words the whole audio is one hole, flagged on its length alone.
 
     Args:
         words: The transcript's words, in any order.
@@ -217,7 +232,7 @@ def find_gaps(words: Sequence[Word], levels: Sequence[float]) -> list[Gap]:
             flagged.append(Gap(start, end, None))
             continue
         span = _frames(int(start * FRAMES_PER_SECOND), int(end * FRAMES_PER_SECOND), len(levels))
-        loud = statistics.quantiles([levels[i] for i in span], n=10, method="inclusive")[8]
+        loud = _loudest_window(span, levels)
         if loud >= speech + FLAG_DB:
             flagged.append(Gap(start, end, loud - speech))
     return flagged
