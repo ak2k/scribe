@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # Sent by automerge.yml after each merge; checks out main.
+  repository_dispatch:
+    types: [automerged]
 
 concurrency:
   group: ci-${{ github.ref }}

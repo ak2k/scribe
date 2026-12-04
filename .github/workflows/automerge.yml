@@ -1,0 +1,216 @@
+# Merge-when-green for owner PRs. main has no branch protection, so this workflow
+# is the merge path: a non-draft PR authored by ak2k lands only after every
+# required check passes on the PR's current head.
+#
+# No checkout: no PR code runs here, which keeps pull_request_target safe on a
+# public repo.
+name: Merge Eligible PRs
+
+on:
+  workflow_run:
+    # The two required checks come from separate workflows that finish in either
+    # order, so each completion re-evaluates the PR.
+    workflows: ["CI", "gitleaks"]
+    types: [completed]
+  pull_request_target:
+    branches: [main]
+    # A draft marked ready after its checks went green gets no other event.
+    types: [ready_for_review]
+  # Sweeps every open PR, the same path as workflow_dispatch. An evaluation
+  # can read a required check as still running after its job finished, and
+  # no later event names that PR. Off the top of the hour, where GitHub
+  # delays scheduled runs most.
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+# One group serializes merges. `queue: max` keeps every pending run; the
+# default keeps only the newest and cancels the rest, so a displaced PR
+# would not be evaluated again.
+concurrency:
+  group: automerge
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  # Read-only: tells a pull_request run of CI from a manual one on the branch.
+  actions: read
+  checks: read
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            // Check-run names: ci.yml's `check` job and gitleaks.yml's `scan` job.
+            const requiredChecks = ["check", "scan"];
+            const workflowOf = {
+              check: ".github/workflows/ci.yml",
+              scan: ".github/workflows/gitleaks.yml",
+            };
+
+            // Mergeability is computed lazily: pulls.get answers null while it
+            // runs, and a draft-to-ready flip restarts it. Unpolled, null passes
+            // the guard below and the merge is refused with nothing to retry it.
+            const getPr = async (number) => {
+              for (let attempt = 0; ; attempt++) {
+                const { data } = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: number,
+                });
+                if (data.mergeable !== null || data.state !== "open" || attempt === 5) {
+                  return data;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 2000));
+              }
+            };
+
+            const candidates =
+              context.eventName === "workflow_run"
+                ? (() => {
+                    const run = context.payload.workflow_run;
+                    if (run.event !== "pull_request" || run.conclusion !== "success") return [];
+                    return (run.pull_requests || []).map((pr) => ({
+                      number: pr.number,
+                      expectedSha: run.head_sha,
+                    }));
+                  })()
+                : context.eventName === "pull_request_target"
+                  ? [{
+                      number: context.payload.pull_request.number,
+                      expectedSha: context.payload.pull_request.head.sha,
+                    }]
+                  : (await github.paginate(github.rest.pulls.list, {
+                      owner,
+                      repo,
+                      state: "open",
+                      base: "main",
+                      per_page: 100,
+                    })).map((pr) => ({ number: pr.number }));
+
+            for (const candidate of candidates) {
+              const pr = await getPr(candidate.number);
+              // ak2k is the only committer; agents push under the same identity,
+              // and non-draft means ready to merge.
+              const isAuthoredByOwner = pr.user.login === "ak2k";
+              // A fork's owner can push to a head branch ak2k opened from it.
+              const isSameRepo = pr.head.repo?.full_name === `${owner}/${repo}`;
+
+              if (!isAuthoredByOwner || !isSameRepo || pr.state !== "open" || pr.draft || pr.base.ref !== "main") continue;
+              if (candidate.expectedSha && pr.head.sha !== candidate.expectedSha) continue;
+              if (pr.mergeable !== true || ["behind", "blocked", "dirty", "draft"].includes(pr.mergeable_state)) continue;
+
+              // Every required check must have a completed+successful run on the
+              // PR's CURRENT head — a stale green on an old sha never merges.
+              // Only pull_request runs test the PR merged into main. A manual
+              // run on the branch tests the head alone, and must not stand in
+              // for a red PR run. The runs are read before their check runs, so
+              // a re-run requested between the two reads shows in the second.
+              // Another branch at the same commit has runs of its own, for a PR
+              // into another base; only this PR's count.
+              const prRuns = (await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                owner,
+                repo,
+                head_sha: pr.head.sha,
+                event: "pull_request",
+                per_page: 100,
+              })).filter(
+                (run) =>
+                  run.head_branch === pr.head.ref &&
+                  run.head_repository?.full_name === `${owner}/${repo}` &&
+                  (run.pull_requests || []).some((p) => p.number === pr.number)
+              );
+              const checkRuns = await github.paginate(github.rest.checks.listForRef, {
+                owner,
+                repo,
+                ref: pr.head.sha,
+                // The default lists only the latest completed run of each name,
+                // which hides a queued re-run behind the success it replaces.
+                filter: "all",
+                per_page: 100,
+              });
+              const newest = (runs) => runs.reduce((a, b) => (!a || b.id > a.id ? b : a), undefined);
+              const isGreen = (run) => run && run.status === "completed" && run.conclusion === "success";
+              const unmet = requiredChecks.filter((name) => {
+                // A re-run keeps its run id and reports the new attempt's status;
+                // a reopen adds a run with a higher id. Either way the newest run
+                // of the workflow decides, whatever an earlier attempt concluded.
+                const run = newest(prRuns.filter((r) => r.path === workflowOf[name]));
+                if (!isGreen(run)) return true;
+                // Check-run ids grow in creation order, and a re-run adds its
+                // check runs to the same suite beside the earlier attempt's.
+                return !isGreen(newest(checkRuns.filter(
+                  (c) => c.name === name && c.app?.slug === "github-actions" && c.check_suite?.id === run.check_suite_id
+                )));
+              });
+              if (unmet.length) {
+                core.info(`PR #${pr.number}: waiting on checks (${unmet.join(", ")})`);
+                continue;
+              }
+
+              // The merge call pins the head but not the base, so re-read the PR
+              // and skip it if it was retargeted while its checks were read.
+              const { data: current } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: pr.number,
+              });
+              if (current.base.ref !== "main" || current.head.sha !== pr.head.sha) {
+                core.info(`PR #${pr.number}: changed during evaluation; left for the next run`);
+                continue;
+              }
+
+              // GitHub refuses a GITHUB_TOKEN merge whose result holds a workflow
+              // file neither side wrote: one changed in the PR and also on main
+              // since the merge base. Merging main into the branch clears it.
+              // Other PRs that edit workflow files merge normally.
+              try {
+                await github.rest.pulls.merge({
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  merge_method: "squash",
+                  // Refuses the merge if a push moved the head after the checks
+                  // above were read.
+                  sha: pr.head.sha,
+                });
+                core.info(`Merged PR #${pr.number}`);
+              } catch (error) {
+                core.warning(`PR #${pr.number}: merge failed: ${error.message}`);
+                continue;
+              }
+              // A push made with this job's token starts no workflow, so main's
+              // push-triggered CI and scan would skip this merge. A repository
+              // dispatch is the event such a token may start them with.
+              try {
+                await github.rest.repos.createDispatchEvent({
+                  owner,
+                  repo,
+                  event_type: "automerged",
+                  client_payload: { pr: pr.number },
+                });
+              } catch (error) {
+                core.warning(`PR #${pr.number}: main CI not dispatched: ${error.message}`);
+              }
+              // Delete the branch only while it still points at the merged head:
+              // a commit pushed after the merge is not in main. The API has no
+              // compare-and-delete, so this narrows the race to the gap between
+              // the two calls.
+              try {
+                const { data: ref } = await github.rest.git.getRef({ owner, repo, ref: `heads/${pr.head.ref}` });
+                if (ref.object.sha === pr.head.sha) {
+                  await github.rest.git.deleteRef({ owner, repo, ref: `heads/${pr.head.ref}` });
+                } else {
+                  core.warning(`PR #${pr.number}: ${pr.head.ref} moved to ${ref.object.sha} after the merge; branch kept`);
+                }
+              } catch (error) {
+                core.info(`PR #${pr.number}: branch ${pr.head.ref} not deleted: ${error.message}`);
+              }
+            }
