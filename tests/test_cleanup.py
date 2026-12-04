@@ -90,6 +90,16 @@ def test_a_turn_without_sentences_splits_on_words_at_the_ceiling() -> None:
     ]
 
 
+def test_a_word_level_split_keeps_a_spoken_number_in_one_piece() -> None:
+    turn = _turns([("A", "we paid twenty five dollars for it")])[0]
+
+    pieces = [piece for chunk in chunk_turns([turn], max_words=3) for piece in chunk]
+
+    assert all(len(piece.text.split()) <= 3 for piece in pieces)
+    diff = verify_numbers(turn.text, "\n\n".join(piece.text for piece in pieces))
+    assert (diff.missing, diff.added) == ([], [])
+
+
 def test_a_turn_longer_than_the_ceiling_splits_between_sentences() -> None:
     turns = _turns([("A", "One two three. Four five. Six seven eight nine ten. Eleven.")])
 
