@@ -127,6 +127,24 @@ def test_a_fifo_given_to_a_file_option_exits_2_not_a_hang(
     assert sum(len(backend.calls) for backend in made) == 0
 
 
+def test_a_device_given_to_a_file_option_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = patch_backend(monkeypatch)
+    staged = _staged(tmp_path)
+    codes = {
+        option: runner.invoke(app, ["cleanup", str(staged), *extra]).exit_code
+        for option, extra in [
+            ("--speakers-file", ["--speakers-file", "/dev/null"]),
+            ("--glossary-file", ["--glossary-file", "/dev/null"]),
+            ("--front", ["--curated", str(tmp_path / "copy.md"), "--front", "/dev/null"]),
+        ]
+    }
+
+    assert codes == {"--speakers-file": 2, "--glossary-file": 2, "--front": 2}
+    assert sum(len(backend.calls) for backend in made) == 0
+
+
 def test_words_no_engine_diarized_are_cleaned_under_speaker_question(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

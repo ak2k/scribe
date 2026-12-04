@@ -294,6 +294,20 @@ def test_a_fifo_given_as_the_keyterm_file_exits_two_not_a_hang(
     assert calls == []
 
 
+def test_a_device_given_as_the_keyterm_file_exits_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+
+    result = runner.invoke(app, ["transcribe", str(clip), "--keyterm-file", "/dev/null"])
+
+    assert result.exit_code == 2
+    assert _one_line_failure(result.output)
+    assert "--keyterm-file" in result.output
+    assert calls == []
+
+
 def test_an_out_that_is_the_keyterm_file_is_refused_before_the_upload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
