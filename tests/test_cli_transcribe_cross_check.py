@@ -54,6 +54,7 @@ def _setup(
     parakeet_hears: bool = True,
     ffmpeg: bool = True,
     ffmpeg_exit: int = 0,
+    uploaded: Callable[[], None] = lambda: None,
 ) -> Calls:
     calls = Calls()
     words = [{"text": text, "start": start, "end": end, "speaker": 0} for text, start, end in SAID]
@@ -64,6 +65,7 @@ def _setup(
             self.api_key = api_key
 
         def transcribe(self, _path: Path, **_options: object) -> dict[str, object]:
+            uploaded()
             return payload
 
     def run_parakeet(
@@ -108,6 +110,18 @@ def _transcribe(tmp_path: Path, *args: str) -> Result:
     clip = tmp_path / "clip.wav"
     clip.write_bytes(b"pretend this is audio")
     return runner.invoke(app, ["transcribe", str(clip), *args])
+
+
+def _transcribe_to_fifo(tmp_path: Path, fifo: Path) -> tuple[Result, bytes]:
+    """Run transcribe with --out a FIFO made at `fifo`; return the result and what was read."""
+    os.mkfifo(fifo)
+    # Without an open reader, the command's open of the FIFO for writing blocks.
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        result = _transcribe(tmp_path, "--out", str(fifo))
+        return result, b"".join(iter(partial(os.read, reader, 65536), b""))
+    finally:
+        os.close(reader)
 
 
 def test_the_cross_check_fills_the_hole_xai_left_with_parakeets_words(
@@ -521,14 +535,8 @@ def test_a_fifo_out_gets_the_transcript_and_stays_a_fifo(
 ) -> None:
     calls = _setup(monkeypatch)
     fifo = tmp_path / "out.json"
-    os.mkfifo(fifo)
-    # Without an open reader, the command's open of the FIFO for writing blocks.
-    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
-    try:
-        result = _transcribe(tmp_path, "--out", str(fifo))
-        sent = b"".join(iter(partial(os.read, reader, 65536), b""))
-    finally:
-        os.close(reader)
+
+    result, sent = _transcribe_to_fifo(tmp_path, fifo)
 
     assert result.exit_code == 0, result.output
     assert result.stdout == f"{fifo}\n"
@@ -538,3 +546,30 @@ def test_a_fifo_out_gets_the_transcript_and_stays_a_fifo(
     skipped = f"scribe: not cross-checking: {fifo} is not a regular file"
     assert skipped in result.stderr.splitlines(), result.stderr
     assert sorted(path.name for path in tmp_path.iterdir()) == ["clip.wav", "out.json"]
+
+
+def test_an_out_that_cannot_be_looked_up_after_the_upload_still_prints_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fifo = tmp_path / "out.json"
+    denied: set[Path] = set()
+    calls = _setup(monkeypatch, uploaded=lambda: denied.add(fifo))
+    look_up = Path.stat
+
+    def deny(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self in denied:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return look_up(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", deny)
+
+    result, sent = _transcribe_to_fifo(tmp_path, fifo)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{fifo}\n"
+    assert calls == Calls()
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+    assert Transcript.model_validate_json(sent).text == "Hello there. Bye."
+    denial = PermissionError(errno.EACCES, "Permission denied", str(fifo))
+    skipped = [line for line in result.stderr.splitlines() if "not cross-checking" in line]
+    assert skipped == [f"scribe: not cross-checking: cannot look up {fifo}: {denial}"]

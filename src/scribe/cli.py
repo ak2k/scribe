@@ -463,10 +463,8 @@ def transcribe(
         typer.echo(f"transcribed {spoken} in {time.monotonic() - started:.1f} s", err=True)
         picked = None
         written = plan["--out"]
-        # The fill and the pick swap a temporary file in over --out, which would
-        # turn a FIFO or a device into a plain file.
-        if cross_check and written.exists() and not written.is_file():
-            _warn(f"not cross-checking: {written} is not a regular file")
+        if cross_check and (kept := _kept_as_is(written)) is not None:
+            _warn(f"not cross-checking: {kept}")
         elif cross_check:
             checked = _cross_check(audio_path, transcript, written, inputs)
             if pick and checked is not None:
@@ -477,6 +475,20 @@ def transcribe(
 
 def _warn(message: str) -> None:
     typer.echo(f"scribe: {' '.join(message.split())}", err=True)
+
+
+def _kept_as_is(out: Path) -> str | None:
+    """Say why the cross-check must leave `out` as written; None if it may rewrite it."""
+    # The fill and the pick swap a temporary file in over --out, which would
+    # turn a FIFO or a device into a plain file.
+    try:
+        mode = out.stat().st_mode
+    except FileNotFoundError:
+        return None
+    # The cross-check is optional; a file of a kind that cannot be told may be a FIFO.
+    except OSError as exc:
+        return f"cannot look up {out}: {exc}"
+    return None if stat.S_ISREG(mode) else f"{out} is not a regular file"
 
 
 def _replace(transcript: Transcript, path: Path) -> None:
