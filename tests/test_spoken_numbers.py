@@ -190,6 +190,21 @@ def test_a_bare_hundred_after_a_quantifier_decimal_or_zero_is_not_a_separate_100
         assert "100" not in verify_numbers(text, "").missing, text
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("1.5 hundred", "one point five hundred"),
+        ("one point five hundred", "1.5 hundred"),
+        ("0 hundred", "zero hundred"),
+        ("zero hundred", "0 hundred"),
+    ],
+)
+def test_a_written_zero_or_decimal_before_a_bare_hundred_matches_its_spoken_form(
+    before: str, after: str
+) -> None:
+    assert verify_numbers(before, after) == NumberDiff(checked=1)
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 

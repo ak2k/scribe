@@ -101,6 +101,9 @@ _WORD = re.compile(r"[A-Za-z]+")
 # Words join into one number across spaces or one hyphen ("forty-two"), never
 # across punctuation: "five, six" is two numbers.
 _JOIN = re.compile(r"[ \t]+|[ \t]*-[ \t]*")
+# A written zero or decimal leaves a bare "hundred" after it what its spoken
+# form leaves it, so "1.5 hundred" and "one point five hundred" compare equal.
+_WRITTEN_BEFORE_HUNDRED = re.compile(r"(?:(?<![\d.,])0|\d\.\d+)[ \t]+(?=(?i:hundred)(?![A-Za-z]))")
 
 
 @dataclass(frozen=True)
@@ -243,10 +246,10 @@ def _is_ordinal_after(words: list[_Word], index: int) -> bool:
     return _at(words, index) in _ORDINALS
 
 
-def _replacements(words: list[_Word]) -> list[tuple[int, int, str]]:
+def _replacements(words: list[_Word], *, after_number: bool) -> list[tuple[int, int, str]]:
     found: list[tuple[int, int, str]] = []
     index = 0
-    last_end = -1
+    last_end = 0 if after_number else -1
     while index < len(words):
         paired = _clock(words, index) or _year(words, index)
         if paired is not None:
@@ -288,9 +291,10 @@ def digitize(text: str) -> str:
     number check decides whether it is a sign.
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first"), and a bare "hundred" right
-    after a quantifier or a number ("a couple hundred", "zero hundred"). The
-    rule only has to be the same on both sides of the check; it is
-    deliberately narrow where a word is more often prose than a count.
+    after a quantifier or a number ("a couple hundred", "zero hundred",
+    "1.5 hundred"). The rule only has to be the same on both sides of the
+    check; it is deliberately narrow where a word is more often prose than
+    a count.
 
     Args:
         text: Any text.
@@ -302,8 +306,9 @@ def digitize(text: str) -> str:
     """
     pieces: list[str] = []
     cursor = 0
+    written = {match.end() for match in _WRITTEN_BEFORE_HUNDRED.finditer(text)}
     for chain in _chains(text):
-        for start, end, digits in _replacements(chain):
+        for start, end, digits in _replacements(chain, after_number=chain[0].start in written):
             pieces.extend([text[cursor:start], digits])
             cursor = end
     pieces.append(text[cursor:])
