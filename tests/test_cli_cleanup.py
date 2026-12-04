@@ -625,6 +625,26 @@ def test_a_missing_out_directory_is_an_error_and_creates_nothing(
     assert [p.name for p in tmp_path.iterdir()] == [TALK]
 
 
+def test_an_out_that_is_the_source_audio_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = patch_backend(monkeypatch)
+    staged = _staged(tmp_path)
+    audio = tmp_path / "talk.mp3"
+    audio.write_bytes(b"pretend this is audio")
+    Transcript.load(staged).model_copy(
+        update={"source": Source(kind="audio", ref=str(audio))}
+    ).dump(staged)
+
+    result = runner.invoke(app, ["cleanup", str(staged), "--out", str(audio)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.count("\n") == 1
+    assert result.stdout == ""
+    assert made == []
+    assert audio.read_bytes() == b"pretend this is audio"
+
+
 def test_an_out_that_is_the_input_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -774,6 +774,22 @@ def test_fill_writes_beside_the_transcript_and_reports_every_span(tmp_path: Path
     assert filled.engine.params["fill_unresolved_ranges"] == "[[30.0, 60.0]]"
 
 
+def test_fill_refuses_an_out_that_is_the_source_audio(tmp_path: Path) -> None:
+    own, reference = _files(tmp_path)
+    audio = tmp_path / "board.mp3"
+    audio.write_bytes(b"pretend this is audio")
+    Transcript.load(own).model_copy(update={"source": Source(kind="audio", ref=str(audio))}).dump(
+        own
+    )
+
+    result = runner.invoke(app, ["fill", str(own), str(reference), "--out", str(audio)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.count("\n") == 1
+    assert result.stdout == ""
+    assert audio.read_bytes() == b"pretend this is audio"
+
+
 def test_fill_reports_each_run_it_moved_before_the_spans_it_filled(tmp_path: Path) -> None:
     own, reference = tmp_path / "board.transcript.json", tmp_path / "board.parakeet.json"
     _transcript([*_SLID, *_said(("omega", 20.0))], duration=21.0).dump(own)
