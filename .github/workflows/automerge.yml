@@ -113,13 +113,20 @@ jobs:
               // run on the branch tests the head alone, and must not stand in
               // for a red PR run. The runs are read before their check runs, so
               // a re-run requested between the two reads shows in the second.
-              const prRuns = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+              // Another branch at the same commit has runs of its own, for a PR
+              // into another base; only this PR's count.
+              const prRuns = (await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
                 owner,
                 repo,
                 head_sha: pr.head.sha,
                 event: "pull_request",
                 per_page: 100,
-              });
+              })).filter(
+                (run) =>
+                  run.head_branch === pr.head.ref &&
+                  run.head_repository?.full_name === `${owner}/${repo}` &&
+                  (run.pull_requests || []).some((p) => p.number === pr.number)
+              );
               const checkRuns = await github.paginate(github.rest.checks.listForRef, {
                 owner,
                 repo,
