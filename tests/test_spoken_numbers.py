@@ -255,6 +255,22 @@ def test_a_hundred_that_opens_a_longer_number_after_a_quantifier_or_number_is_ch
     assert verify_numbers(before, after) == expected
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            "A couple hundred - maybe more - showed up.",
+            "A couple hundred \u2014 maybe more \u2014 showed up.",
+        ),
+        ("a several hundred page report", "a several-hundred-page report"),
+    ],
+)
+def test_a_spaced_dash_or_a_hyphen_from_its_quantifier_keeps_a_bare_hundred_approximate(
+    before: str, after: str
+) -> None:
+    assert verify_numbers(before, after) == NumberDiff(checked=0)
+
+
 def test_a_digit_time_is_still_one_time() -> None:
     assert verify_numbers("at 6:30", "at 6:30") == NumberDiff(checked=1)
 

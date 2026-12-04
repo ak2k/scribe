@@ -248,12 +248,32 @@ def _is_ordinal_after(words: list[_Word], index: int) -> bool:
     return _at(words, index) in _ORDINALS
 
 
-def _hyphen_after(text: str, words: list[_Word], index: int) -> bool:
+def _hyphen_after(text: str, words: list[_Word], index: int, *, unspaced: bool = False) -> bool:
     """Whether a hyphen joins the word at `index` to the next word of its chain."""
-    return (
-        0 <= index < len(words) - 1
-        and _HYPHEN.search(text, words[index].end, words[index + 1].start) is not None
-    )
+    if not 0 <= index < len(words) - 1:
+        return False
+    find = _HYPHEN.fullmatch if unspaced else _HYPHEN.search
+    return find(text, words[index].end, words[index + 1].start) is not None
+
+
+def _is_bare_hundred(text: str, words: list[_Word], index: int, end: int, last_end: int) -> bool:
+    """Whether the number read from `index` to `end` is a "hundred" sizing what precedes it.
+
+    A bare "hundred" right after a quantifier, a number, a decimal or "zero"
+    modifies what came before; it is not a new 100, and neither is a repeat
+    of it ("a couple hundred hundred"). One that opens a longer number ("a
+    few hundred thousand") is read whole. A hyphen from a number makes it a
+    range end ("zero-hundred") and an unspaced hyphen to the next word a
+    compound ("a few hundred-dollar bills"), both a 100, unless a hyphen
+    ties it to its quantifier ("a several-hundred-page report").
+    """
+    if end != index + 1 or _at(words, index) != "hundred":
+        return False
+    tied = _hyphen_after(text, words, index - 1)
+    compound = _hyphen_after(text, words, index, unspaced=True)
+    if index > 0 and words[index - 1].text in _QUANTIFIERS:
+        return tied or not compound
+    return last_end == index and not (tied or compound)
 
 
 def _replacements(
@@ -279,18 +299,7 @@ def _replacements(
         # for; "one hundred", "one point five" or "minus one" still count.
         signed = index > 0 and words[index - 1].text in _SIGNS
         lone_one = value == 1 and value_end == index + 1 and not fraction and not signed
-        # A bare "hundred" right after a quantifier, a number, a decimal or
-        # "zero" modifies what came before; it is not a new 100, and neither is
-        # a repeat of it ("a couple hundred hundred"). One that opens a longer
-        # number ("a few hundred thousand") is read whole. A hyphen to either
-        # neighbor makes it a range end ("zero-hundred") or part of a compound
-        # ("a few hundred-dollar bills"), which is a 100.
-        bare_hundred = (
-            end == index + 1
-            and _at(words, index) == "hundred"
-            and (last_end == index or (index > 0 and words[index - 1].text in _QUANTIFIERS))
-            and not (_hyphen_after(text, words, index - 1) or _hyphen_after(text, words, index))
-        )
+        bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
         if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end):
             found.append((words[index].start, words[end - 1].end, f"{value}{fraction}"))
@@ -309,10 +318,11 @@ def digitize(text: str) -> str:
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first"), and a bare "hundred" right
     after a quantifier or a number ("a couple hundred", "zero hundred",
-    "1.5 hundred") that opens no longer number ("a few hundred thousand")
-    and that no hyphen joins to a neighbor ("zero-hundred",
-    "hundred-dollar"). The rule only has to be the same on both sides of
-    the check; it is deliberately narrow where a word is more often prose
+    "1.5 hundred") that opens no longer number ("a few hundred thousand"),
+    ends no range ("zero-hundred") and, unless hyphened to its quantifier
+    ("a several-hundred-page report"), heads no compound ("a few
+    hundred-dollar bills"). The rule only has to be the same on both sides
+    of the check; it is deliberately narrow where a word is more often prose
     than a count.
 
     Args:
