@@ -802,3 +802,13 @@ def test_retime_keeps_both_copies_of_a_phrase_at_a_middle_chunks_end_seam(
     words = retime(chunks, [["One"], middle, last], anchor)
 
     assert [(word.text, word.start) for word in words if word.text in {"ship", "it"}] == copies
+
+
+def test_retime_times_each_copy_of_a_phrase_said_three_times_across_a_chunk_seam_once() -> None:
+    copies = [("ship", 594.2), ("it", 594.5), ("ship", 598.0), ("it", 598.3)]
+    anchor = _anchor(*copies, ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Ship it, ship it, ship it."], ["Ship it, ship it."]], anchor)
+
+    assert [(word.text, word.start) for word in words] == [*copies, ("ship", 599.0), ("it", 599.3)]

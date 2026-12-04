@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import bisect
 import difflib
+import itertools
 import math
 import os
 import re
@@ -267,13 +268,26 @@ def norm_tokens(text: str) -> list[str]:
     return [token.strip("'") for token in kept.split() if token.strip("'")]
 
 
-def _matched_pairs(tokens: Sequence[str], window: Sequence[str]) -> dict[int, int]:
-    matcher = difflib.SequenceMatcher(None, tokens, window, autojunk=False)
-    return {
-        block.a + step: block.b + step
-        for block in matcher.get_matching_blocks()
-        for step in range(block.size)
-    }
+def _matched_pairs(
+    tokens: Sequence[str], window: Sequence[str], starts: Sequence[float], first: float, last: float
+) -> dict[int, int]:
+    # A forward match binds a run the window holds twice to its earlier copy, which near a
+    # seam can lie in a neighbor's half of the overlap. Each block takes the equal copy, in
+    # order with its neighbors, with the most anchors in first..last; a tie keeps its own.
+    pairs: dict[int, int] = {}
+    floor = 0
+    blocks = difflib.SequenceMatcher(None, tokens, window, autojunk=False).get_matching_blocks()
+    for block, after in itertools.pairwise(blocks):
+        size = block.size
+        run = tokens[block.a : block.a + size]
+        copies = [at for at in range(floor, after.b - size + 1) if window[at : at + size] == run]
+        best = max(
+            copies,
+            key=lambda at: (sum(first <= t < last for t in starts[at : at + size]), at == block.b),
+        )
+        floor = best + size
+        pairs.update((block.a + step, best + step) for step in range(size))
+    return pairs
 
 
 def _token_time(
@@ -333,25 +347,14 @@ def retime(
         high = bisect.bisect_right(anchor_starts, chunk.offset + chunk.duration + 1)
         starts = anchor_starts[low:high]
         tokens = [token for text in texts for token in norm_tokens(text)]
-        window = anchor_tokens[low:high]
-        pairs = _matched_pairs(tokens, window)
-        # Matched from the end, ties between equal blocks go to the later one.
-        late_pairs = {
-            len(tokens) - 1 - a: len(window) - 1 - b
-            for a, b in _matched_pairs(tokens[::-1], window[::-1]).items()
-        }
-        aligned = sorted(pairs)
-        late_aligned = sorted(late_pairs)
         keep_start = chunk.offset + overlap / 2 if index else chunk.offset
         first = keep_start if index else -math.inf
         # The last chunk has no neighbor to hand its tail to.
         last = chunk.offset + STEP_SECONDS + overlap / 2 if index < len(chunks) - 1 else math.inf
+        pairs = _matched_pairs(tokens, anchor_tokens[low:high], starts, first, last)
+        aligned = sorted(pairs)
         for position, token in enumerate(tokens):
             start = _token_time(position, pairs, aligned, starts, keep_start)
-            if start < first:
-                # A chunk opens inside the overlap, so a phrase it holds once whose
-                # earlier copy falls before its kept span is the later copy.
-                start = _token_time(position, late_pairs, late_aligned, starts, keep_start)
             if first <= start < last:
                 timed.append((start, token))
     timed.sort(key=lambda item: item[0])
