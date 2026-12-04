@@ -1,0 +1,35 @@
+{
+  "blocks": {
+    "74C17565-4963-48E3-8075-BBFBC60E6F66": {
+      "kind": "SystemAudioBlock",
+      "file_name": null,
+      "outputs": [
+        "0DB89735-0A0C-44A0-AD68-BB60B4B16674"
+      ]
+    },
+    "0DB89735-0A0C-44A0-AD68-BB60B4B16674": {
+      "kind": "AudioRecorderBlock",
+      "file_name": "Call %date %time app",
+      "outputs": [
+        "7B50BC44-F2A3-4CA7-BC61-366D6311FA79"
+      ]
+    },
+    "7B50BC44-F2A3-4CA7-BC61-366D6311FA79": {
+      "kind": "AudioDeviceOutputBlock",
+      "file_name": null,
+      "outputs": []
+    },
+    "788702FB-4C42-4CF0-83AE-359CDECF0725": {
+      "kind": "AudioDeviceInputBlock",
+      "file_name": null,
+      "outputs": [
+        "5AF7673B-7A8D-4A0C-964C-C272C8383FAD"
+      ]
+    },
+    "5AF7673B-7A8D-4A0C-964C-C272C8383FAD": {
+      "kind": "AudioRecorderBlock",
+      "file_name": "Call %date %time mic",
+      "outputs": []
+    }
+  }
+}
