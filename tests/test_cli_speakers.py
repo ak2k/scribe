@@ -599,7 +599,7 @@ def test_a_sidecar_the_input_links_to_is_kept_when_replaced_during_the_check(
             # A producer swaps a new transcript in under the name after each look.
             fresh = tmp_path / "fresh.json"
             fresh.write_bytes(data)
-            os.replace(fresh, target)
+            fresh.replace(target)
         return found
 
     monkeypatch.setattr(Path, "lstat", replaced)
