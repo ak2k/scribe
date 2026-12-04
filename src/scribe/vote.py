@@ -346,10 +346,12 @@ class _Ballot:
             return True
         before, after = self.slots[gap - 1], self.slots[gap]
         first, last = self.primary_tokens[run[0]], self.primary_tokens[run[-1]]
+        # Rounded to the microsecond: subtraction can leave a pause of exactly
+        # _PAUSE_S just short.
         return (
             self.backbone[before.word].text.endswith((".", "?", "!"))
-            or first.start - before.end >= _PAUSE_S
-            or after.start - last.end >= _PAUSE_S
+            or round(first.start - before.end, 6) >= _PAUSE_S
+            or round(after.start - last.end, 6) >= _PAUSE_S
         )
 
     def insertions(self) -> dict[int, list[int]]:

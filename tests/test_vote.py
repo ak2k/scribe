@@ -126,6 +126,17 @@ def test_a_backchannel_after_a_pause_is_not_inserted() -> None:
     assert vote_words(next_pause, before_pause, before_pause) == next_pause
 
 
+def test_a_backchannel_after_a_pause_of_exactly_the_threshold_is_not_inserted() -> None:
+    # 0.7 - 0.4 and 2.3 - 2.0 compute just under 0.3 in binary floating point.
+    before = _words(("so", 0.0, 0.4), ("then", 1.2, 1.5))
+    said = _words(("so", 0.0, 0.4), ("yeah", 0.7, 1.0), ("then", 1.2, 1.5))
+    assert vote_words(before, said, said) == before
+
+    after = _words(("so", 0.0, 1.5), ("then", 2.3, 2.6))
+    heard = _words(("so", 0.0, 1.5), ("yeah", 1.7, 2.0), ("then", 2.3, 2.6))
+    assert vote_words(after, heard, heard) == after
+
+
 def test_a_filler_is_never_inserted_but_its_run_still_is() -> None:
     backbone = _words(("so", 0.0, 0.4), ("then", 3.0, 3.4))
     hypothesis = _words(("so", 0.0, 0.4), ("um", 1.0, 1.3), ("cat", 1.4, 1.7), ("then", 3.0, 3.4))
