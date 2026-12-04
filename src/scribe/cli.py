@@ -14,6 +14,7 @@ import stat
 import sys
 import tempfile
 import time
+import unicodedata
 from contextlib import contextmanager, redirect_stdout
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -967,7 +968,7 @@ def turns(
         except AppError as exc:
             _fail(exc)
         if not relabeling:
-            _remove_stale_sidecar(sidecar)
+            _remove_stale_sidecar(sidecar, input_path)
     relabeled = (
         None
         if backend is None
@@ -1197,16 +1198,71 @@ def _make_directory(directory: Path) -> None:
         _fail(InputValidationError(f"cannot write artifacts to {directory}: {exc}"))
 
 
-def _remove_stale_sidecar(path: Path) -> None:
+def _remove_stale_sidecar(path: Path, input_path: Path) -> None:
     # This run writes no sidecar, so one an earlier run left would describe the
     # artifacts about to replace its own. A link goes, never what it points
-    # to, and a directory there is not one scribe wrote.
+    # to, and a directory there is not one scribe wrote. A sidecar that the
+    # input's path resolves through is the input's own data: it stays.
     if not (path.is_symlink() or path.is_file()):
         return
     try:
-        path.unlink(missing_ok=True)
+        if not _resolves_through(input_path, path):
+            path.unlink(missing_ok=True)
     except OSError as exc:
         _fail(InputValidationError(f"cannot remove the stale {path}: {exc}"))
+
+
+# Linux allows 40 links in one path lookup and macOS 32, so a walk past this
+# means the links changed after the input was read.
+_MAX_LINKS = 40
+
+
+def _resolves_through(input_path: Path, path: Path) -> bool:
+    """Whether the entry at path holds the input's data or is met resolving input_path."""
+    try:
+        found, directory = path.lstat(), path.parent.stat()
+    except FileNotFoundError:
+        # Another run removed it after the caller checked.
+        return False
+    # The walk cannot follow a descriptor whose file lost its other name, so the
+    # data is compared first. The stat raises if the input no longer resolves.
+    if os.path.samestat(found, input_path.stat()):
+        return True
+    resolved, pending, links = Path("/"), list(reversed(input_path.absolute().parts)), 0
+    while pending:
+        part = pending.pop()
+        if part == "..":
+            resolved = resolved.parent
+            continue
+        here = resolved / part
+        try:
+            entry = here.lstat()
+        except FileNotFoundError:
+            # A /proc fd link to a pipe, as <(...) passes, or to a removed file
+            # names no path; the input's data was compared above.
+            return False
+        # unlink removes a name, and a file replaced under the sidecar's name keeps
+        # it. A case-insensitive file system finds the sidecar's own entry under
+        # another case or Unicode form of the name, so that form needs its inode.
+        if (
+            _folded(part) == _folded(path.name)
+            and os.path.samestat(resolved.stat(), directory)
+            and (part == path.name or os.path.samestat(entry, found))
+        ):
+            return True
+        if not stat.S_ISLNK(entry.st_mode):
+            resolved = here
+            continue
+        links += 1
+        if links > _MAX_LINKS:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(input_path))
+        # An absolute target's first part is "/", which the join restarts from.
+        pending.extend(reversed(here.readlink().parts))
+    return False
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFD", name).casefold()
 
 
 def _write_turn_artifacts(
