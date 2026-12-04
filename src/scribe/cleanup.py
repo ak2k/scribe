@@ -102,6 +102,9 @@ _PRIOR_TAIL_WORDS = 200
 _TAG = re.compile(r'<t\s+id\s*=\s*"?(\d+)"?[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>', re.S)
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
+# Words either side of a cut that the spoken-number check looks at: a number is
+# at most a dozen words ("one hundred twenty three thousand four hundred fifty six").
+_NUMBER_WINDOW = 12
 _NON_SPACE = re.compile(r"\S+")
 _NOT_ALNUM = re.compile(r"[\W_]+")
 _BLANKS = re.compile(r"[ \t]+")
@@ -336,6 +339,23 @@ def _escape(text: str, *, quote: bool = False) -> str:
     return escaped.replace('"', "&quot;") if quote else escaped
 
 
+def _word_cut(words: list[str], ceiling: int) -> int:
+    """The index to cut `words` at, at most `ceiling`, that falls inside no spoken number.
+
+    A cut inside "twenty | five" leaves "20" and "5" where the transcript says
+    "25", and the number check reports a faithful cleanup as changed. The cut
+    moves back to the number's first word; a number as long as the ceiling
+    itself is still cut at the ceiling.
+    """
+    for cut in range(ceiling, 0, -1):
+        left = words[max(0, cut - _NUMBER_WINDOW) : cut]
+        right = words[cut : cut + _NUMBER_WINDOW]
+        joined = digitize(" ".join(left + right))
+        if joined == f"{digitize(' '.join(left))} {digitize(' '.join(right))}":
+            return cut
+    return ceiling
+
+
 def _split_turn(turn: Turn, max_words: int) -> list[Turn]:
     """Cut a turn over `max_words` into pieces under it, each keeping the label."""
     if len(turn.text.split()) <= max_words:
@@ -349,8 +369,9 @@ def _split_turn(turn: Turn, max_words: int) -> list[Turn]:
         # A sentence over the ceiling on its own, or text with no sentence
         # punctuation at all, can only be cut between words.
         while len(words) > max_words:
-            pieces.extend([words[:max_words], []])
-            words = words[max_words:]
+            cut = _word_cut(words, max_words)
+            pieces.extend([words[:cut], []])
+            words = words[cut:]
         pieces.append(words)
     return [turn.model_copy(update={"text": " ".join(piece)}) for piece in pieces if piece]
 
