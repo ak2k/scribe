@@ -425,7 +425,9 @@ def test_the_default_runner_starts_its_own_group_and_kills_that_group(
     assert killed == ([(4242, signal.SIGKILL)] if times_out else [])
 
 
-def test_a_terminating_signal_kills_the_group_and_exits(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_terminating_signal_kills_the_group_and_exits(  # noqa: PLR0915  # one item, every case
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     killed: list[tuple[int, int]] = []
     seen: list[tuple[object, object]] = []
 
@@ -445,9 +447,9 @@ def test_a_terminating_signal_kills_the_group_and_exits(monkeypatch: pytest.Monk
         def communicate(self, timeout: float) -> tuple[str, str]:
             del timeout
             # What the signal would run, called directly so a missing handler
-            # cannot kill the test process.
+            # cannot kill the test process. Python runs it on the main thread only.
             handler = signal.getsignal(self.signum)
-            if callable(handler):
+            if callable(handler) and threading.current_thread() is threading.main_thread():
                 handler(self.signum, None)
             return "", ""
 
@@ -474,9 +476,13 @@ def test_a_terminating_signal_kills_the_group_and_exits(monkeypatch: pytest.Monk
         assert after == signal.SIG_DFL
     assert seen == [([143], [(4242, signal.SIGKILL)]), ([129], [(4242, signal.SIGKILL)])]
 
-    # A worker thread cannot install a handler: it runs as before, with none.
+    # A worker thread cannot install a handler: it runs as before, with none,
+    # whatever handler the main thread has, as a test runner may.
     Child.signum = signal.SIGTERM
     outcomes: list[object] = []
+
+    def harness(signum: int, _frame: FrameType | None) -> None:
+        raise SystemExit(128 + signum)
 
     def in_a_thread() -> None:
         try:
@@ -484,9 +490,13 @@ def test_a_terminating_signal_kills_the_group_and_exits(monkeypatch: pytest.Monk
         except BaseException as exc:  # noqa: BLE001  # the thread reports what escaped
             outcomes.append(exc)
 
-    worker = threading.Thread(target=in_a_thread)
-    worker.start()
-    worker.join()
+    main_handler = signal.signal(signal.SIGTERM, harness)
+    try:
+        worker = threading.Thread(target=in_a_thread)
+        worker.start()
+        worker.join()
+    finally:
+        signal.signal(signal.SIGTERM, main_handler)
     assert outcomes == [0]
 
     # Under nohup SIGHUP arrives ignored, and it stays ignored through the run.
