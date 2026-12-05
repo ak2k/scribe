@@ -1052,3 +1052,44 @@ def test_an_out_that_is_a_fifo_with_no_reader_exits_2_without_clips(tmp_path: Pa
     assert result.exit_code == 2, result.output
     assert result.stderr.startswith(f"scribe: cannot write {listed}: "), result.stderr
     assert stat.S_ISFIFO(listed.lstat().st_mode)
+
+
+def test_a_rerun_whose_second_clip_fails_leaves_the_earlier_list_and_no_new_clip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _ffmpeg(monkeypatch)
+    path = _recording(tmp_path, CLIPPED)
+    earlier = tmp_path / "meeting.disputes.md"
+    earlier.write_text("the earlier run's list\n", encoding="utf-8")
+    succeeded = fake.run
+
+    def second_fails(argv: list[str], **settings: object) -> subprocess.CompletedProcess[str]:
+        if fake.calls:
+            fake.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="Invalid data")
+        return succeeded(argv, **settings)
+
+    cut = partial(disputes.cut_clips, run=second_fails, which=lambda _name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr("scribe.cli.cut_clips", cut)
+
+    result = _invoke(path, "--clips")
+
+    assert result.exit_code == 2, result.output
+    assert len(fake.calls) == 2
+    assert earlier.read_text(encoding="utf-8") == "the earlier run's list\n"
+    assert sorted(child.name for child in tmp_path.iterdir()) == [
+        "meeting.disputes.md",
+        "meeting.json",
+        "recording.mp3",
+    ]
+
+
+def test_the_help_and_the_readme_say_a_failed_cut_leaves_the_directory_as_it_was() -> None:
+    help_text = " ".join(runner.invoke(app, ["disputes", "--help"]).output.split())
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8").split()
+    )
+
+    assert "A failed cut exits 2 too: it leaves the clips directory" in help_text
+    assert "the clips cut before it stay" not in help_text
+    assert "A failed cut leaves the clips directory and any earlier list as they were." in readme
