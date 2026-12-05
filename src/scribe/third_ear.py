@@ -22,7 +22,7 @@ from scribe.schema import Word
 from scribe.vote import align_words, norm_tokens
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
     from pathlib import Path
 
     from scribe.ear import Heard
@@ -38,6 +38,9 @@ _EARS = 2
 # Flipping these would undo what the guard or the restore kept.
 _UNHEARD = frozenset({"guarded", "restored"})
 _EDGES = re.compile(r"^[\W_]+|[\W_]+$")
+# A possessive names what its stem names, punctuation at the stem's end aside
+# as at a word's: "Keigo's" is the name "Keigo", and "J.R.'s" the name "J.R.".
+_POSSESSIVE = re.compile(r"(?<=\w)[\W_]*'s$", re.IGNORECASE)
 # Capitalized only as "I", opening a sentence or in a title, these name nothing.
 # Where one could be a name or term instead, the guard stays: a word whose stem
 # is two or more capitals (US, IT's) is never one of them, and a word that is
@@ -215,8 +218,9 @@ def vote(
 
     The recognizers never see `background`, the pick's: no spot is flipped
     away from a reading holding a name or term of it (`guard_words`) that the
-    other reading does not hold, each word compared as written, punctuation
-    aside and a curly apostrophe a straight one.
+    other reading does not hold, each word compared as written and again with
+    a possessive "'s" dropped, punctuation aside and a curly apostrophe a
+    straight one.
 
     Returns:
         The side delivered at each spot, and the ear_* engine params: the
@@ -297,8 +301,13 @@ def own_sides(transcript: Transcript, path: Path) -> list[Side] | None:
 
 
 def _holds(reading: Sequence[str], other: Sequence[str], words: frozenset[str]) -> bool:
-    """Whether `reading` holds one of `words` that `other` lacks, each as written."""
-    return not words.isdisjoint(_written(" ".join(reading)) - _written(" ".join(other)))
+    """Whether `reading` holds one of `words` that `other` lacks, as written or all stemmed."""
+    mine, theirs = _written(" ".join(reading)), _written(" ".join(other))
+    # Stemming only the readings loses a hold between "Keigo" and "Keigo's";
+    # stemming only `words` holds "Joe" against the background's own "Joe's".
+    return not words.isdisjoint(mine - theirs) or not _stems(words).isdisjoint(
+        _stems(mine) - _stems(theirs)
+    )
 
 
 def _function(word: str) -> bool:
@@ -322,3 +331,8 @@ def _written(text: str) -> set[str]:
     # A pasted background may carry the curly one where the engines write it straight.
     folded = text.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
     return {bare for word in folded.split() if (bare := _EDGES.sub("", word))}
+
+
+def _stems(words: Iterable[str]) -> set[str]:
+    """Return `words`, a possessive "'s" and any punctuation before it dropped from each."""
+    return {_POSSESSIVE.sub("", word) for word in words}

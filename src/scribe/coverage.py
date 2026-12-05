@@ -20,14 +20,16 @@ import math
 from collections import Counter
 from dataclasses import asdict, dataclass
 from itertools import accumulate, pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
+
+from pydantic import AfterValidator, ConfigDict, NonNegativeInt, TypeAdapter, ValidationError
 
 from scribe.gaps import MIN_DROP_SECONDS, MIN_DROP_WORDS, clock, find_holes
-from scribe.schema import Word
+from scribe.schema import FiniteFloat, Word
 from scribe.vote import first_decrease, is_filler, norm_tokens, word_key
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from scribe.gaps import Hole
     from scribe.schema import Transcript
@@ -465,6 +467,114 @@ def _uncovered(
     return kept
 
 
+def _placed(span: tuple[float, float]) -> tuple[float, float]:
+    if not 0 <= span[0] <= span[1]:
+        raise ValueError("a range must start in the recording and end at or after its start")
+    return span
+
+
+# As strict as the record's readers, so a second fill carries forward no record they refuse.
+_RECORDED_RANGES = TypeAdapter(
+    list[Annotated[tuple[FiniteFloat, FiniteFloat], AfterValidator(_placed)]],
+    config=ConfigDict(strict=True),
+)
+_RECORDED_COUNTS = TypeAdapter(list[NonNegativeInt], config=ConfigDict(strict=True))
+
+
+def _earlier(params: Mapping[str, object]) -> list[Span]:
+    """The spans an earlier fill recorded in `params`; none unless its two records agree."""
+    try:
+        ranges = _RECORDED_RANGES.validate_json(str(params["fill_ranges"]))
+        counts = _RECORDED_COUNTS.validate_json(str(params["fill_counts"]))
+    except (KeyError, ValidationError):
+        return []
+    if len(ranges) != len(counts):
+        return []
+    return [Span(start, end, words) for (start, end), words in zip(ranges, counts, strict=True)]
+
+
+def _bounds(run: Sequence[Word]) -> Span:
+    # A word can end before it starts; the range still holds its start, so its readers accept it.
+    return Span(run[0].start, max(max(word.start, word.end) for word in run), len(run))
+
+
+def _laid(
+    words: Sequence[Word], placed: Mapping[int, Sequence[Word]]
+) -> tuple[list[Word], list[int], list[tuple[int, Span]]]:
+    """`words` with each run of `placed` just before the word its slot names.
+
+    Slot -1 goes before every word and slot `len(words)` after. Also each of
+    `words`' places among them and then the place past them, and each run of
+    `placed` as its span, by the place of its first word.
+    """
+    result: list[Word] = []
+    at: list[int] = []
+    runs: list[tuple[int, Span]] = []
+    for slot in range(-1, len(words) + 1):
+        if run := placed.get(slot):
+            runs.append((len(result), Span(run[0].start, max(word.end for word in run), len(run))))
+            result += run
+        if slot >= 0:
+            at.append(len(result))
+            result += words[slot : slot + 1]
+    return result, at, runs
+
+
+def _carried(
+    earlier: Sequence[Span], before: Sequence[Word], words: Sequence[Word], at: Sequence[int]
+) -> list[tuple[int, Span]]:
+    """Each of `earlier`'s spans by the place `at` gives its first word.
+
+    A span's words are found in `before`, the words it was recorded against,
+    and are `words`, as moved, at the same indices. A span is cut where words
+    went inside its run, and spans its words again where they moved. None
+    if a count runs past `before`, which its readers refuse.
+    """
+    kept: list[tuple[int, Span]] = []
+    for span in earlier:
+        # A reader quotes a range's count of words from the first starting at or after it.
+        first = next(
+            (index for index, word in enumerate(before) if word.start >= span.start), len(before)
+        )
+        if first + span.words > len(before):
+            return []
+        held = range(first, first + span.words)
+        cuts = [index for index in held[1:] if at[index] > at[index - 1] + 1]
+        if not cuts and all(before[index] == words[index] for index in held):
+            kept.append((at[first], span))
+            continue
+        for low, high in pairwise([first, *cuts, held.stop]):
+            kept.append((at[low], _bounds(words[low:high])))
+    return kept
+
+
+def _recorded(runs: Sequence[tuple[int, Span]], words: Sequence[Word]) -> list[Span]:
+    """Each run of `words`, by its place, as a span its readers quote it from.
+
+    A span from which its readers would find another word first starts at
+    its own first word instead. A run whose first word no start can find,
+    since a word before it starts as late, joins the run just before it.
+    """
+    peaks = list(accumulate((word.start for word in words), max, initial=-math.inf))
+    kept: list[Span] = []
+    # Each kept span with words by the place just past its run.
+    ends: dict[int, int] = {}
+    for place, span in sorted(runs, key=lambda run: run[0]):
+        found = span
+        if span.words and not peaks[place] < span.start <= words[place].start:
+            found = _bounds(words[place : place + span.words])
+        if found.words and found.start <= peaks[place] and place in ends:
+            at = ends.pop(place)
+            prior = kept[at]
+            kept[at] = Span(prior.start, max(prior.end, found.end), prior.words + found.words)
+            ends[place + found.words] = at
+            continue
+        if found.words:
+            ends[place + found.words] = len(kept)
+        kept.append(found)
+    return kept
+
+
 def fill_holes(
     transcript: Transcript, reference: Transcript, backbone: Transcript | None = None
 ) -> tuple[Transcript, Fill]:
@@ -510,8 +620,14 @@ def fill_holes(
 
     Returns:
         The transcript with the words moved and inserted, its text rebuilt
-        from them, no turns, and its engine params recording the fill; and
-        the fill.
+        from them, no turns, and its engine params recording the fill, the
+        spans of an earlier fill's `fill_ranges` and `fill_counts` kept in
+        them beside this pass's, ordered by start, unless a count runs past
+        the words: each spanning its words again where this pass moves
+        them, cut where this pass's words go inside it, and starting at its
+        first word where its readers would find another from its start, or
+        joined to the run just before it where they would find another from
+        that word's start; and the fill.
 
     """
     heard = _Timeline(reference.words)
@@ -585,23 +701,31 @@ def fill_holes(
         slot = len(words) if hole.before is None else -1 if hole.before == first else hole.before
         placed[slot] = span
         filled.append(Span(span[0].start, max(word.end for word in span), len(span)))
-    result = list(placed.get(-1, []))
-    for index, word in enumerate(words):
-        result += [*placed.get(index, []), word]
-    result += placed.get(len(words), [])
+    result, at, inserted = _laid(words, placed)
     fill = Fill(
         tuple(filled if backbone is None else holes), _unresolved(heard, result, audio_end), retimed
     )
-    engine = reference.engine
+    # A transcript filled before keeps that fill's spans, by start, beside this pass's.
+    recorded = sorted(
+        _recorded(
+            [*_carried(_earlier(transcript.engine.params), transcript.words, words, at), *inserted],
+            result,
+        ),
+        key=lambda span: span.start,
+    )
     params = transcript.engine.params | {
-        "fill_reference": engine.name if engine.model is None else f"{engine.name} {engine.model}",
+        "fill_reference": (
+            reference.engine.name
+            if reference.engine.model is None
+            else f"{reference.engine.name} {reference.engine.model}"
+        ),
         "fill_spans": len(fill.filled),
         "fill_words": fill.words,
         "fill_unresolved": len(fill.unresolved),
-        "fill_ranges": json.dumps([[span.start, span.end] for span in filled]),
+        "fill_ranges": json.dumps([[span.start, span.end] for span in recorded]),
         # Beside the ranges, not in them, so their readers parse them as before:
         # a range's times cannot tell its words from the word that closed the hole.
-        "fill_counts": json.dumps([span.words for span in filled]),
+        "fill_counts": json.dumps([span.words for span in recorded]),
         "fill_unresolved_ranges": json.dumps([[span.start, span.end] for span in fill.unresolved]),
         "fill_retimed_words": fill.retimed_words,
         "fill_retimed_runs": json.dumps([asdict(run) for run in fill.retimed]),
