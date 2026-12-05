@@ -29,7 +29,7 @@ from scribe.errors import InputValidationError, ToolMissingError
 from scribe.gaps import run_ffmpeg
 from scribe.pick import GUARDED_DROP, Side, normalized, surplus
 from scribe.schema import FiniteFloat
-from scribe.writers import hms
+from scribe.writers import escape_markdown, hms
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -333,7 +333,7 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
 
 def _quoted(reading: str) -> str:
     collapsed = " ".join(reading.split())
-    return f'"{collapsed}"' if collapsed else "(nothing)"
+    return f'"{escape_markdown(collapsed)}"' if collapsed else "(nothing)"
 
 
 def _times(entry: Dispute) -> str:
