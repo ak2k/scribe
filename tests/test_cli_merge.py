@@ -18,12 +18,14 @@ from typer.testing import CliRunner
 from scribe.cli import app
 from scribe.outputs import prove_writable
 from scribe.schema import Engine, Source, Transcript, Word
+from scribe.tracks import merge_tracks
 from tests.cleanup_fakes import patch_backend
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
     from scribe.outputs import OutputPlan
+    from scribe.tracks import Merged, TrackFile
 
 FIXTURES = Path(__file__).parent / "fixtures"
 runner = CliRunner()
@@ -540,5 +542,29 @@ def test_a_fifo_out_whose_reader_comes_after_the_check_exits_2_not_a_hang(
 
     assert result.exit_code == 2, result.output
     assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stdout == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_whose_reader_leaves_before_the_write_exits_2_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+    reader = os.open(out, os.O_RDONLY | os.O_NONBLOCK)
+
+    # As a reader does that stops waiting for its first byte.
+    def the_reader_leaves(mic: TrackFile, app: TrackFile, *, me: str, offset: float) -> Merged:
+        os.close(reader)
+        return merge_tracks(mic, app, me=me, offset=offset)
+
+    monkeypatch.setattr("scribe.cli.merge_tracks", the_reader_leaves)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
     assert len(result.stderr.splitlines()) == 1
     assert result.stdout == ""
