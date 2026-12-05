@@ -7,9 +7,6 @@ import resource
 import shutil
 import signal
 import stat
-import subprocess
-import sys
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -30,15 +27,6 @@ if TYPE_CHECKING:
 
 FIXTURES = Path(__file__).parent / "fixtures"
 runner = CliRunner()
-# A reader as `cat` is one: in open() until a writer comes, then reading to the first end of file.
-_ONE_SHOT_READER = (
-    "import sys\n"
-    "sys.stderr.write('ready')\n"
-    "sys.stderr.flush()\n"
-    "with open(sys.argv[1], 'rb') as fifo:\n"
-    "    data = fifo.read()\n"
-    "sys.stdout.buffer.write(data)\n"
-)
 
 
 def _write(
@@ -467,37 +455,31 @@ def test_an_out_that_is_a_fifo_with_no_reader_exits_2_not_a_hang(tmp_path: Path)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
-def test_an_out_that_is_a_fifo_with_a_waiting_reader_gets_the_transcript(tmp_path: Path) -> None:
+def test_an_out_that_is_a_fifo_with_a_waiting_reader_gets_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     mic, app_path = _pair(tmp_path)
-    out = tmp_path / "merged.json"
-    os.mkfifo(out)
-
-    def hung(_signum: int, _frame: object) -> None:
-        raise AssertionError("the run hung on the FIFO")
-
-    with subprocess.Popen(  # noqa: S603  # this interpreter and a constant program
-        [sys.executable, "-c", _ONE_SHOT_READER, str(out)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    ) as reader:
-        assert reader.stderr is not None
-        assert reader.stderr.read(5) == b"ready"
-        # From the marker into open(), with nothing in between.
-        time.sleep(0.2)
-        previous = signal.signal(signal.SIGALRM, hung)
-        signal.alarm(30)
-        try:
-            result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
-        finally:
-            signal.alarm(0)
-            signal.signal(signal.SIGALRM, previous)
-        try:
-            read, _ = reader.communicate(timeout=10)
-        finally:
-            reader.kill()
     plain = tmp_path / "plain.json"
     written = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(plain)])
     assert written.exit_code == 0, written.output
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+    # Open before the run starts, as a reader waiting for it is.
+    readers = [os.open(out, os.O_RDONLY | os.O_NONBLOCK)]
+
+    def the_reader_reads(mic: TrackFile, app: TrackFile, *, me: str, offset: float) -> Merged:
+        # The read a waiting reader makes once a writer comes: end of file sends it away.
+        with contextlib.suppress(BlockingIOError):
+            if os.read(readers[0], 1) == b"":
+                os.close(readers.pop())
+        return merge_tracks(mic, app, me=me, offset=offset)
+
+    monkeypatch.setattr("scribe.cli.merge_tracks", the_reader_reads)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    read = b"".join(os.read(reader, 1 << 20) for reader in readers)
+    for reader in readers:
+        os.close(reader)
 
     assert result.exit_code == 0, result.output
     assert result.stdout == f"{out}\n"
