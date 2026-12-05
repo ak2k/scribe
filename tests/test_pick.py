@@ -447,8 +447,13 @@ def test_the_restore_counts_a_dropped_passage_as_said(passage: str, put_in: bool
     [
         "dunno dunno we paid five hundred dollars in total",
         "dunno um dunno we paid five hundred dollars in total",
+        "we paid you um know exactly five hundred dollars for the old car",
     ],
-    ids=["a-contraction-said-twice-running", "a-contraction-said-twice-around-a-filler"],
+    ids=[
+        "a-contraction-said-twice-running",
+        "a-contraction-said-twice-around-a-filler",
+        "a-filler-inside-a-filler-pair",
+    ],
 )
 def test_the_restore_counts_no_repeat_or_filler_in_a_passage(passage: str) -> None:
     words, said = passage.split(), _said("so", "it", "yes")

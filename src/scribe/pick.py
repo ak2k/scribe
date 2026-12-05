@@ -202,7 +202,8 @@ def _as_said(text: str) -> list[str]:
     Fillers, filler pairs, a word said twice running and a repeated pair still count none.
     """
     words = _without_fillers(norm_tokens(text.replace("%", " percent")))
-    # Repeats go before contractions expand too: "dunno dunno" is three words twice.
+    # Fillers and repeats go before contractions expand as well as after: "dunno
+    # dunno" is three words twice, and "you um know" a filler pair once "um" goes.
     tokens = _without_fillers(_expanded(_without_stutters(words, fold_starts=False)))
     return [_folded(token) for token in _without_stutters(tokens, fold_starts=False)]
 
