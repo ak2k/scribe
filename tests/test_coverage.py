@@ -927,6 +927,8 @@ def test_a_second_fill_records_only_its_own_spans_beside_a_record_without_counts
         ("[[3.0, 5.5]]", "[-1]"),
         ("[[3.0, 5.5]]", "[3.0]"),
         ("[[3.0, 5.5]]", "[true]"),
+        # Five words start from 3.0; this pass's three would make a count of 6 readable.
+        ("[[3.0, 5.5]]", "[6]"),
     ],
     ids=[
         "misaligned",
@@ -941,6 +943,7 @@ def test_a_second_fill_records_only_its_own_spans_beside_a_record_without_counts
         "negative-count",
         "fractional-count",
         "boolean-count",
+        "count-past-the-words",
     ],
 )
 def test_a_second_fill_records_only_its_own_spans_beside_a_record_it_cannot_read(

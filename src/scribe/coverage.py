@@ -493,6 +493,16 @@ def _earlier(params: Mapping[str, object]) -> list[Span]:
     return [Span(start, end, words) for (start, end), words in zip(ranges, counts, strict=True)]
 
 
+def _carried(earlier: Sequence[Span], words: Sequence[Word]) -> list[Span]:
+    """`earlier`, or none if a count runs past `words`, which its readers refuse."""
+    for span in earlier:
+        # A reader quotes a range's count of words from the first starting at or after it.
+        first = next((at for at, word in enumerate(words) if word.start >= span.start), len(words))
+        if first + span.words > len(words):
+            return []
+    return list(earlier)
+
+
 def fill_holes(
     transcript: Transcript, reference: Transcript, backbone: Transcript | None = None
 ) -> tuple[Transcript, Fill]:
@@ -540,7 +550,8 @@ def fill_holes(
         The transcript with the words moved and inserted, its text rebuilt
         from them, no turns, and its engine params recording the fill, the
         spans of an earlier fill's `fill_ranges` and `fill_counts` kept in
-        them beside this pass's, ordered by start; and the fill.
+        them beside this pass's, ordered by start, unless a count runs past
+        the words; and the fill.
 
     """
     heard = _Timeline(reference.words)
@@ -622,7 +633,10 @@ def fill_holes(
         tuple(filled if backbone is None else holes), _unresolved(heard, result, audio_end), retimed
     )
     # A transcript filled before keeps that fill's spans, by start, beside this pass's.
-    recorded = sorted([*_earlier(transcript.engine.params), *filled], key=lambda span: span.start)
+    recorded = sorted(
+        [*_carried(_earlier(transcript.engine.params), words), *filled],
+        key=lambda span: span.start,
+    )
     params = transcript.engine.params | {
         "fill_reference": (
             reference.engine.name
