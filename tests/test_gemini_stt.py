@@ -915,3 +915,19 @@ def test_retime_keeps_each_word_around_a_phrase_said_twice_at_a_chunk_seam_once(
     words = retime(chunks, replies, _anchor(*said).words)
 
     assert [(word.text, round(word.start, 3)) for word in words] == kept
+
+
+def test_a_temporary_directory_that_cannot_be_made_exits_2_with_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport, seen = _serve(_reply())
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    monkeypatch.setattr(gemini_stt.tempfile, "tempdir", str(tmp_path / "no-such-dir"))
+
+    code, output = _invoke(tmp_path, monkeypatch, transport)
+
+    assert code == 2, output
+    assert output.startswith("scribe: cannot make a temporary directory: "), output
+    assert len(output.splitlines()) == 1
+    assert seen == []
+    assert not (tmp_path / "meeting.gemini.json").exists()
