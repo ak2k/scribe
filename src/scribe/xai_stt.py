@@ -85,10 +85,22 @@ def resolve_api_key(env: Mapping[str, str] = os.environ) -> str:
     return key
 
 
-def _is_retryable(exc: Exception) -> bool:
-    """True for a transient failure: rate limit, request timeout, 5xx, transport error."""
+def _is_retryable(exc: Exception) -> bool | float:
+    """Say whether to retry: a transient failure is, a timed-out attempt at once.
+
+    Returns:
+        True for a rate limit, request timeout, 5xx or transport error, whose
+        retry waits stamina's backoff; 0.0 for a timed-out attempt, whose retry
+        waits none; False otherwise.
+
+    """
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in _RETRYABLE_STATUSES
+    # A capped socket wait is a stale connection, not server overload, so a
+    # backoff would only spend the retry's share of the deadline. stamina uses a
+    # float from this hook as that retry's wait.
+    if isinstance(exc, httpx.TimeoutException):
+        return 0.0
     # A 4xx other than 408/429 needs the call fixed, so retrying it only burns quota.
     return isinstance(exc, httpx.TransportError)
 
