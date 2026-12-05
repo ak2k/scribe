@@ -1707,3 +1707,21 @@ def test_out_cannot_be_the_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert f"--out {model} is the Parakeet model" in result.stderr
     assert fake.calls == []
     assert model.read_bytes() == b"pretend this is a model"
+
+
+def test_parakeet_cli_exits_2_with_one_line_when_its_temporary_directory_cannot_be_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _model(tmp_path, monkeypatch)
+    fake = FakeCpp()
+    _swap(monkeypatch, _cpp(fake))
+    clip = _audio(tmp_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-such-dir"))
+
+    result = runner.invoke(app, ["parakeet", str(clip)])
+
+    assert result.exit_code == 2, result.output
+    errors = [line for line in result.stderr.splitlines() if line.startswith("scribe:")]
+    assert len(errors) == 1, result.stderr
+    assert errors[0].startswith("scribe: cannot make a temporary directory: "), errors
+    assert fake.calls == []

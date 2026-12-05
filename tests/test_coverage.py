@@ -1085,3 +1085,13 @@ def test_a_second_fill_that_moves_an_earlier_fills_words_moves_its_range_with_th
     assert json.loads(str(twice.engine.params["fill_ranges"])) == [[heard, heard + 2.5]]
     assert json.loads(str(twice.engine.params["fill_counts"])) == [3]
     assert _fill_quotes(twice, tmp_path / "t.json") == [(heard, heard + 2.5, "one two three")]
+
+
+def test_a_filled_word_ending_before_it_starts_records_a_range_holding_its_start() -> None:
+    backbone = _transcript(_said(("alpha", 0.0), ("omega", 20.0)))
+    own = _transcript(_said(("alpha", 0.0), ("x", 4.0), ("omega", 20.0)))
+    heard = [Word(text="one", start=3.0, end=2.0), *_heard(("two", 5.0), ("three", 6.0))]
+
+    filled, _ = fill_holes(own, _transcript(heard), backbone)
+
+    assert json.loads(str(filled.engine.params["fill_ranges"])) == [[3.0, 3.0], [5.0, 6.5]]
