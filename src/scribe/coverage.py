@@ -550,13 +550,26 @@ def _recorded(runs: Sequence[tuple[int, Span]], words: Sequence[Word]) -> list[S
     """Each run of `words`, by its place, as a span its readers quote it from.
 
     A span from which its readers would find another word first starts at
-    its own first word instead.
+    its own first word instead. A run whose first word no start can find,
+    since a word before it starts as late, joins the run just before it.
     """
     peaks = list(accumulate((word.start for word in words), max, initial=-math.inf))
     kept: list[Span] = []
-    for place, span in runs:
-        found = not span.words or peaks[place] < span.start <= words[place].start
-        kept.append(span if found else _bounds(words[place : place + span.words]))
+    # Each kept span with words by the place just past its run.
+    ends: dict[int, int] = {}
+    for place, span in sorted(runs, key=lambda run: run[0]):
+        found = span
+        if span.words and not peaks[place] < span.start <= words[place].start:
+            found = _bounds(words[place : place + span.words])
+        if found.words and found.start <= peaks[place] and place in ends:
+            at = ends.pop(place)
+            prior = kept[at]
+            kept[at] = Span(prior.start, max(prior.end, found.end), prior.words + found.words)
+            ends[place + found.words] = at
+            continue
+        if found.words:
+            ends[place + found.words] = len(kept)
+        kept.append(found)
     return kept
 
 
@@ -610,7 +623,8 @@ def fill_holes(
         them beside this pass's, ordered by start, unless a count runs past
         the words: each cut where this pass's words go inside it, and
         starting at its first word where its readers would find another
-        from its start; and the fill.
+        from its start, or joined to the run just before it where they
+        would find another from that word's start; and the fill.
 
     """
     heard = _Timeline(reference.words)

@@ -1039,3 +1039,22 @@ def test_a_second_fill_just_before_an_earlier_run_moves_its_start_to_its_first_w
         (2.0, 4.0, "four five six"),
         (4.0, 6.5, "won two three"),
     ]
+
+
+def test_a_second_fill_joins_its_run_to_an_earlier_run_starting_at_the_same_time(
+    tmp_path: Path,
+) -> None:
+    backbone = _transcript(_said(("alpha", 0.0), ("omega", 20.0)), duration=30.0)
+    first = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+    second = _transcript(_heard(("four", 3.0), ("five", 6.0), ("six", 7.0)))
+    once, _ = fill_holes(backbone, first, backbone)
+
+    twice, _ = fill_holes(once, second, backbone)
+
+    params = twice.engine.params
+    assert json.loads(str(params["fill_ranges"])) == [[3.0, 5.5], [6.0, 7.5]]
+    assert json.loads(str(params["fill_counts"])) == [4, 2]
+    assert _fill_quotes(twice, tmp_path / "t.json") == [
+        (3.0, 5.5, "four one two three"),
+        (6.0, 7.5, "five six"),
+    ]
