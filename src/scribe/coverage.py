@@ -493,6 +493,11 @@ def _earlier(params: Mapping[str, object]) -> list[Span]:
     return [Span(start, end, words) for (start, end), words in zip(ranges, counts, strict=True)]
 
 
+def _bounds(run: Sequence[Word]) -> Span:
+    # A word can end before it starts; the range still holds its start, so its readers accept it.
+    return Span(run[0].start, max(max(word.start, word.end) for word in run), len(run))
+
+
 def _carried(earlier: Sequence[Span], words: Sequence[Word], slots: Collection[int]) -> list[Span]:
     """`earlier`, each span cut where `slots` put words inside its run of `words`.
 
@@ -509,8 +514,7 @@ def _carried(earlier: Sequence[Span], words: Sequence[Word], slots: Collection[i
             kept.append(span)
             continue
         for low, high in pairwise([first, *cuts, first + span.words]):
-            run = words[low:high]
-            kept.append(Span(run[0].start, max(word.end for word in run), len(run)))
+            kept.append(_bounds(words[low:high]))
     return kept
 
 
