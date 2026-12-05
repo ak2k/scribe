@@ -913,8 +913,35 @@ def test_a_second_fill_records_only_its_own_spans_beside_a_record_without_counts
 
 @pytest.mark.parametrize(
     ("ranges", "counts"),
-    [("[[3.0, 5.5]]", "[3, 3]"), ("[[3.0]]", "[3]"), ("not json", "[3]")],
-    ids=["misaligned", "short-pair", "not-json"],
+    [
+        ("[[3.0, 5.5]]", "[3, 3]"),
+        ("[[3.0]]", "[3]"),
+        ("not json", "[3]"),
+        # Records the transcript's readers refuse.
+        ("[[5.5, 3.0]]", "[3]"),
+        ("[[NaN, 5.5]]", "[3]"),
+        ("[[3.0, Infinity]]", "[3]"),
+        ("[[-1.0, 5.5]]", "[3]"),
+        ('[["3.0", "5.5"]]', "[3]"),
+        ("[[true, 5.5]]", "[3]"),
+        ("[[3.0, 5.5]]", "[-1]"),
+        ("[[3.0, 5.5]]", "[3.0]"),
+        ("[[3.0, 5.5]]", "[true]"),
+    ],
+    ids=[
+        "misaligned",
+        "short-pair",
+        "not-json",
+        "inverted",
+        "nan",
+        "infinity",
+        "before-recording",
+        "quoted-time",
+        "boolean-time",
+        "negative-count",
+        "fractional-count",
+        "boolean-count",
+    ],
 )
 def test_a_second_fill_records_only_its_own_spans_beside_a_record_it_cannot_read(
     ranges: str, counts: str

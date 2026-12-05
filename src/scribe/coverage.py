@@ -20,12 +20,12 @@ import math
 from collections import Counter
 from dataclasses import asdict, dataclass
 from itertools import accumulate, pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import AfterValidator, ConfigDict, NonNegativeInt, TypeAdapter, ValidationError
 
 from scribe.gaps import MIN_DROP_SECONDS, MIN_DROP_WORDS, clock, find_holes
-from scribe.schema import Word
+from scribe.schema import FiniteFloat, Word
 from scribe.vote import first_decrease, is_filler, norm_tokens, word_key
 
 if TYPE_CHECKING:
@@ -467,8 +467,18 @@ def _uncovered(
     return kept
 
 
-_RECORDED_RANGES = TypeAdapter(list[tuple[float, float]])
-_RECORDED_COUNTS = TypeAdapter(list[int])
+def _placed(span: tuple[float, float]) -> tuple[float, float]:
+    if not 0 <= span[0] <= span[1]:
+        raise ValueError("a range must start in the recording and end at or after its start")
+    return span
+
+
+# As strict as the record's readers, so a second fill carries forward no record they refuse.
+_RECORDED_RANGES = TypeAdapter(
+    list[Annotated[tuple[FiniteFloat, FiniteFloat], AfterValidator(_placed)]],
+    config=ConfigDict(strict=True),
+)
+_RECORDED_COUNTS = TypeAdapter(list[NonNegativeInt], config=ConfigDict(strict=True))
 
 
 def _earlier(params: Mapping[str, object]) -> list[Span]:
