@@ -1279,3 +1279,12 @@ def test_a_non_utf8_pairs_file_is_a_caller_error(tmp_path: Path) -> None:
 
     with pytest.raises(InputValidationError, match="cannot read --speakers-file"):
         read_pairs_file(path, "--speakers-file")
+
+
+def test_a_label_the_input_turn_itself_opens_with_is_kept_and_not_counted() -> None:
+    request = _request([("Alice", "we ship on monday"), ("Bob", "Alice: the roadmap is approved")])
+
+    result = clean(request, FakeBackend())
+
+    assert result.text == "Alice: we ship on monday\n\nBob: Alice: the roadmap is approved\n"
+    assert result.stripped_labels == 0
