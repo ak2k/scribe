@@ -268,6 +268,7 @@ def test_a_temporary_directory_that_cannot_be_made_exits_2_with_one_line(
     assert result.exit_code == 2, result.output
     errors = [line for line in result.stderr.splitlines() if line.startswith("scribe:")]
     assert len(errors) == 1, result.stderr
+    assert errors[0].startswith("scribe: cannot make a temporary directory: "), errors
     assert fake.calls == []
 
 
