@@ -1696,10 +1696,15 @@ def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
                 held[label] = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
                 # Blocking for the write: a transcript larger than the pipe waits for the reader.
                 os.set_blocking(held[label], True)
+                fifo = stat.S_ISFIFO(os.fstat(held[label]).st_mode)
             # Refused here, not left to prove_writable: a reader that came after
             # this open would take that one's close for end of file.
             except OSError as exc:
                 raise InputValidationError(f"cannot write {path}: {exc}") from exc
+            # A file put in the FIFO's place since the look is written through
+            # its path, which truncates it; this descriptor would not.
+            if not fifo:
+                os.close(held.pop(label))
         prove_writable(
             OutputPlan({label: path for label, path in plan.paths.items() if label not in held})
         )

@@ -580,3 +580,32 @@ def test_a_fifo_out_with_a_reader_needs_one_free_descriptor(tmp_path: Path) -> N
 
     assert result.exit_code == 0, result.output
     assert read == plain.read_bytes()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_replaced_by_a_longer_file_before_its_open_holds_only_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    plain = tmp_path / "plain.json"
+    written = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(plain)])
+    assert written.exit_code == 0, written.output
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+    real_open = os.open
+
+    # Another process puts a file at the path between the run's look at it and its open.
+    def replaced(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        if os.fspath(path) == str(out) and stat.S_ISFIFO(out.lstat().st_mode):
+            out.unlink()
+            out.write_bytes(b"x" * 2 * len(plain.read_bytes()))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", replaced)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert out.read_bytes() == plain.read_bytes()
