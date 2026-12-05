@@ -2039,7 +2039,7 @@ def _report_pick(
 
 
 def _replayed(
-    path: Path, recording: str | None
+    path: Path, recording: str | None, *, hearing_without_context: bool = False
 ) -> tuple[list[tuple[float, float, str, str, Side]], str, str, int]:
     """Read the spots and sides PICKED records, and the model, prompt and background behind them.
 
@@ -2059,6 +2059,12 @@ def _replayed(
             raise InputValidationError(
                 f"--sides-from {path}: its ear_record holds {len(own)} spots "
                 f"where its pick_record holds {len(record)}"
+            )
+        # The ears never see the context: without it they flip such a spot again.
+        if hearing_without_context and third_ear.context_kept(picked, path):
+            raise InputValidationError(
+                f"--sides-from {path}: its ears kept a spot for a --context; "
+                "give that --context with --audio"
             )
         record = [(*row[:4], side) for row, side in zip(record, own, strict=True)]
     try:
@@ -2168,6 +2174,7 @@ def pick_command(
     --sides-from replays the sides the pick chose in PICKED, as they stand,
     with no call; where its ears flipped a spot, only --audio flips it again.
     --model is then unused, and --context is read only by --audio.
+    Where PICKED's ears kept a spot for a --context, --audio needs a --context.
 
     --audio has two recognizers, run on this machine, hear each spot in its
     own clip of AUDIO. A spot takes the reading the pick set aside only where
@@ -2179,8 +2186,9 @@ def pick_command(
 
     Both inputs' word starts must not decrease. Exit 2 is a bad input, inputs
     that record different audio sha256, a TRANSCRIPT picked before, a PICKED
-    whose spots are not these inputs', an AUDIO not TRANSCRIPT's recording, an
-    unwritable output, or no usable claude CLI, found before any call. Exit 4
+    whose spots are not these inputs', a PICKED whose ears kept a spot for a
+    --context reheard by --audio with no --context, an AUDIO not TRANSCRIPT's
+    recording, an unwritable output, or no usable claude CLI, found before any call. Exit 4
     means every call failed; the result is written anyway, with TRANSCRIPT's
     words save where --audio flipped a spot.
     """
@@ -2221,7 +2229,11 @@ def pick_command(
             picking = pick_readings(transcript, reference, backend, context=context)
             model, version = backend.model, PICK_PROMPT_VERSION
         else:
-            record, model, version, chars = _replayed(sides_from, recording)
+            record, model, version, chars = _replayed(
+                sides_from,
+                recording,
+                hearing_without_context=audio is not None and not (context or "").strip(),
+            )
             try:
                 picking = replay_readings(
                     transcript, reference, record, model=model, version=version, context_chars=chars
