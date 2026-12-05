@@ -453,6 +453,17 @@ def test_a_glued_stutter_pairs_with_the_kept_word_under_its_own_speaker() -> Non
     assert result == said_once
 
 
+def test_a_glued_stutter_undoes_no_match_outside_its_region() -> None:
+    request = _request([("Speaker 1", "tests"), ("Speaker 2", "run locally run tetests")])
+
+    result = check_fidelity(
+        request, "Speaker 1: Tests run locally.\n\nSpeaker 2: Run tests locally, then run tests.\n"
+    )
+
+    assert result.moved_spans == []
+    assert result.content_edit_words == 4
+
+
 def test_a_glued_stutter_is_spared_only_where_check_fidelity_documents() -> None:
     request = _request([("Speaker 1", "i tototally agree")])
 
