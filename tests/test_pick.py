@@ -441,6 +441,23 @@ def test_the_restore_counts_a_dropped_passage_as_said(passage: str, put_in: bool
     assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(words)))) is put_in
 
 
+# Each passage is RESTORED_ADD words as said, its repeat and fillers aside: one word short.
+@pytest.mark.parametrize(
+    "passage",
+    [
+        "dunno dunno we paid five hundred dollars in total",
+        "dunno um dunno we paid five hundred dollars in total",
+    ],
+    ids=["a-contraction-said-twice-running", "a-contraction-said-twice-around-a-filler"],
+)
+def test_the_restore_counts_no_repeat_or_filler_in_a_passage(passage: str) -> None:
+    words, said = passage.split(), _said("so", "it", "yes")
+    heard, more = _said("so", *words, "yes"), _said("so", *words, "today", "yes")
+
+    assert not restored(said, heard, Spot(range(1, 2), range(1, len(words) + 1)))
+    assert restored(said, more, Spot(range(1, 2), range(1, len(words) + 2)))
+
+
 def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
