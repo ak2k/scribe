@@ -6,6 +6,7 @@ markdown keeps whole turns.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from scribe.schema import Turn
@@ -38,6 +39,14 @@ def _stamp(seconds: float, separator: str) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}{separator}{millis:03d}"
 
 
+_MARKUP = re.compile(r"([\\`*_<&\[])")
+
+
+def escape_markdown(text: str) -> str:
+    """Backslash-escape what Markdown would render as markup, so `text` shows as written."""
+    return _MARKUP.sub(r"\\\1", text)
+
+
 def to_markdown(transcript: Transcript) -> str:
     """Render turns as a speaker-labeled markdown document.
 
@@ -49,7 +58,8 @@ def to_markdown(transcript: Transcript) -> str:
 
     """
     return "".join(
-        f"**{turn.speaker}** [{hms(turn.start)}]\n{turn.text}\n\n" for turn in transcript.turns
+        f"**{turn.speaker}** [{hms(turn.start)}]\n{escape_markdown(turn.text)}\n\n"
+        for turn in transcript.turns
     )
 
 

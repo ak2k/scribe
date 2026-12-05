@@ -38,6 +38,19 @@ def test_markdown_golden() -> None:
     )
 
 
+def test_markdown_escapes_what_a_reading_would_render_as_markup() -> None:
+    said = ["*real*", "__init__", "`x`", "<unk>", "&amp;", "[1]", "a\\b"]
+    words = [
+        Word(text=text, start=index * 0.5, end=index * 0.5 + 0.4, speaker=7)
+        for index, text in enumerate(said)
+    ]
+
+    assert to_markdown(_transcript(words)) == (
+        "**Speaker 1** [00:00:00]\n"
+        "\\*real\\* \\_\\_init\\_\\_ \\`x\\` \\<unk> \\&amp; \\[1] a\\\\b\n\n"
+    )
+
+
 def test_srt_golden() -> None:
     assert to_srt(_transcript(SIX_WORDS)) == (
         "1\n00:00:00,000 --> 00:00:01,700\nSpeaker 1: Hello there friend.\n\n"

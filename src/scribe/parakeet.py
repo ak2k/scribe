@@ -827,7 +827,8 @@ class ParakeetCpp:
             argv += ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)]
             self._call(argv, deadline)
             # Whole seconds: the wav's header, tags included, is under one.
-            seconds = wav.stat().st_size // _WAV_BYTES_PER_SECOND
+            size = wav.stat().st_size
+            seconds = size // _WAV_BYTES_PER_SECOND
             starts = _piece_starts(seconds)
             self._check_length(seconds, len(starts), tools.pace)
             if len(starts) == 1:
@@ -839,6 +840,7 @@ class ParakeetCpp:
             engine=Engine(name=CPP_NAME, model=tools.model.name),
             text=" ".join(word.text for word in words),
             words=words,
+            duration=size / _WAV_BYTES_PER_SECOND,
         )
 
 
