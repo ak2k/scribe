@@ -38,8 +38,9 @@ _EARS = 2
 # Flipping these would undo what the guard or the restore kept.
 _UNHEARD = frozenset({"guarded", "restored"})
 _EDGES = re.compile(r"^[\W_]+|[\W_]+$")
-# A possessive names what its stem names: "Keigo's" is the name "Keigo".
-_POSSESSIVE = re.compile(r"(?<=\w)'s$", re.IGNORECASE)
+# A possessive names what its stem names, punctuation at the stem's end aside
+# as at a word's: "Keigo's" is the name "Keigo", and "J.R.'s" the name "J.R.".
+_POSSESSIVE = re.compile(r"(?<=\w)[\W_]*'s$", re.IGNORECASE)
 # Capitalized only as "I", opening a sentence or in a title, these name nothing.
 # Where one could be a name or term instead, the guard stays: a word whose stem
 # is two or more capitals (US, IT's) is never one of them, and a word that is
@@ -333,5 +334,5 @@ def _written(text: str) -> set[str]:
 
 
 def _stems(words: Iterable[str]) -> set[str]:
-    """Return `words`, a possessive "'s" dropped from each."""
+    """Return `words`, a possessive "'s" and any punctuation before it dropped from each."""
     return {_POSSESSIVE.sub("", word) for word in words}

@@ -383,6 +383,27 @@ def test_a_possessive_of_a_background_name_holds_a_flip() -> None:
     assert flipped == []
 
 
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_a_possessive_of_a_background_name_ending_in_a_period_holds_a_flip(
+    apostrophe: str,
+) -> None:
+    # Both ears heard "J.D.'s"; the pick's "J.R.'s" is the background's "J.R." with 's.
+    said, heard = _timed(f"we met J.D.{apostrophe}s team"), _timed(f"we met J.R.{apostrophe}s team")
+    text = (f"we met J.D.{apostrophe}s team",)
+
+    sides, params = vote(
+        transcript(said),
+        transcript(heard),
+        find_spots(said, heard),
+        ["reference"],
+        _heard(text, text),
+        background="People: J.R.",
+    )
+
+    assert sides == ("reference",)
+    assert json.loads(str(params["ear_record"]))[0][3:] == ["context"]
+
+
 @pytest.mark.parametrize(
     ("said", "heard", "background"),
     [
