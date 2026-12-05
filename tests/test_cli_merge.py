@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import resource
 import shutil
 import signal
 import stat
@@ -568,3 +569,32 @@ def test_a_fifo_out_whose_reader_leaves_before_the_write_exits_2_not_a_hang(
     assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
     assert len(result.stderr.splitlines()) == 1
     assert result.stdout == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_with_a_reader_needs_one_free_descriptor(tmp_path: Path) -> None:
+    mic, app_path = _pair(tmp_path)
+    plain = tmp_path / "plain.json"
+    # Also makes every import the run needs before descriptors run short.
+    written = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(plain)])
+    assert written.exit_code == 0, written.output
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+    reader = os.open(out, os.O_RDONLY | os.O_NONBLOCK)
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    # Every descriptor below the lowest free one is taken, so a limit one above leaves that one.
+    free = os.open(os.devnull, os.O_RDONLY)
+    os.close(free)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (free + 1, hard))
+    try:
+        with _hang_fails():
+            result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    try:
+        read = os.read(reader, 1 << 20)
+    finally:
+        os.close(reader)
+
+    assert result.exit_code == 0, result.output
+    assert read == plain.read_bytes()

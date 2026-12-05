@@ -64,7 +64,7 @@ from scribe.errors import (
 from scribe.fidelity import check_fidelity
 from scribe.gaps import check_gaps, clock, format_gap
 from scribe.log import configure
-from scribe.outputs import plan_outputs, prove_writable, sibling
+from scribe.outputs import OutputPlan, plan_outputs, prove_writable, sibling
 from scribe.parakeet import parakeet_backend
 from scribe.pick import (
     DEFAULT_PICK_MODEL,
@@ -129,7 +129,6 @@ if TYPE_CHECKING:
     from scribe.coverage import Fill
     from scribe.diarizer import Diarization
     from scribe.fidelity import Fidelity
-    from scribe.outputs import OutputPlan
     from scribe.pick import Picking, Side
     from scribe.schema import Word
     from scribe.speakers import Relabeling
@@ -1670,16 +1669,17 @@ def _one_recording(*loaded: tuple[str, Path, Transcript]) -> None:
 
 
 @contextmanager
-def _held_fifos(plan: OutputPlan) -> Generator[Mapping[str, int]]:
-    """Open each FIFO among `plan`'s outputs once, for writing, and hold it while the body runs.
+def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
+    """Prove `plan`'s outputs writable, and hold each FIFO among them open while the body runs.
 
-    Yields each FIFO's descriptor by label, for the body to write through.
-    prove_writable opens and closes every existing output, and that close is end
-    of file to a reader already waiting on a FIFO; reopened, a FIFO whose
-    reader has left blocks its writer.
+    Yields each FIFO's descriptor by label, for the body to write through. A
+    FIFO is opened once, and that open is its proof: a close is end of file to
+    a reader already waiting on it, and reopened, a FIFO whose reader has left
+    blocks its writer.
 
     Raises:
-        InputValidationError: A FIFO among the outputs has no reader.
+        InputValidationError: A FIFO among the outputs has no reader, or
+            prove_writable refuses another output.
 
     """
     held: dict[str, int] = {}
@@ -1696,10 +1696,13 @@ def _held_fifos(plan: OutputPlan) -> Generator[Mapping[str, int]]:
                 held[label] = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
                 # Blocking for the write: a transcript larger than the pipe waits for the reader.
                 os.set_blocking(held[label], True)
-            # Refused at this first open: a reader that comes after it would take
-            # prove_writable's close for end of file.
+            # Refused here, not left to prove_writable: a reader that came after
+            # this open would take that one's close for end of file.
             except OSError as exc:
                 raise InputValidationError(f"cannot write {path}: {exc}") from exc
+        prove_writable(
+            OutputPlan({label: path for label, path in plan.paths.items() if label not in held})
+        )
         yield held
     finally:
         for descriptor in held.values():
@@ -1762,8 +1765,7 @@ def vote(
             {"--out": destination},
             {"BACKBONE": backbone_path, "PRIMARY": primary_path, "SECONDARY": secondary_path},
         )
-        with _held_fifos(plan) as fifos:
-            prove_writable(plan)
+        with _proven_outputs(plan) as fifos:
             voted = vote_transcripts(backbone, primary, secondary)
             try:
                 _dump(voted, plan["--out"], fifos.get("--out"))
@@ -1860,8 +1862,7 @@ def merge(
             )
         destination = sibling(mic_path, ".merged.json") if out is None else out
         plan = plan_outputs({"--out": destination}, {"MIC": mic_path, "APP": app_path})
-        with _held_fifos(plan) as fifos:
-            prove_writable(plan)
+        with _proven_outputs(plan) as fifos:
             merged = merge_tracks(mic_file, app_file, me=me, offset=offset)
             try:
                 _dump(merged.transcript, plan["--out"], fifos.get("--out"))
