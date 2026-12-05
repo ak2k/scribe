@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from itertools import pairwise
+from pathlib import Path
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from scribe.pick import Spot, find_spots
+from scribe.pick import RESTORED_ADD, Spot, find_spots, restored
 from scribe.schema import Word
 from scribe.vote import TOLERANCE_S, align_words
 from tests.pick_fakes import heard_early_at_an_edge, heard_late
@@ -391,3 +392,32 @@ def test_the_picks_alignment_substitutes_only_words_within_tolerance(
             assert mine is not None and theirs is not None
             first, second = said[mine], heard[theirs]
             assert max(first.start - second.end, second.start - first.end) <= TOLERANCE_S
+
+
+# A number said in words is that many words of speech the transcript dropped.
+def test_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
+    passage = ["and", "we", "paid", "one", "hundred", "twenty", "five", "thousand"]
+    passage += ["dollars", "for", "it"]
+    said, heard = _said("so", "it", "yes"), _said("so", *passage, "yes")
+
+    assert len(passage) - 1 == RESTORED_ADD
+    assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(passage))))
+
+
+# "to" before "tomorrow" and "on" before "only" are words said, though the comparison folds them.
+def test_the_restore_counts_a_word_that_begins_the_next_one() -> None:
+    passage = ["we", "need", "to", "tomorrow", "morning", "and", "on", "only", "three", "pm"]
+    passage += ["today"]
+    said, heard = _said("so", "it", "yes"), _said("so", *passage, "yes")
+
+    assert len(passage) - 1 == RESTORED_ADD
+    assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(passage))))
+
+
+def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        "counted as said (a spelled-out number word by word), fillers and repeats aside"
+        in " ".join(readme.split())
+    )
