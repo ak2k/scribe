@@ -540,6 +540,34 @@ def test_no_retry_starts_after_the_deadline(tmp_path: Path) -> None:
     assert [at for at in starts if at >= started + 0.3] == []
 
 
+def test_a_retry_after_a_timed_out_attempt_starts_without_a_backoff(tmp_path: Path) -> None:
+    seen: list[stamina.instrumentation.RetryDetails] = []
+    previous = stamina.instrumentation.get_on_retry_hooks()
+    answers: list[httpx.Response] = [httpx.Response(200, json=xai_payload())]
+
+    def stall_then_answer(request: httpx.Request) -> httpx.Response:
+        if len(answers) == 1:
+            answers.append(answers[0])
+            raise httpx.ReadTimeout("stalled", request=request)
+        return answers[0]
+
+    def record(details: stamina.instrumentation.RetryDetails) -> None:
+        seen.append(details)
+
+    client = XaiStt(
+        KEY, transport=httpx.MockTransport(stall_then_answer), attempts=2, deadline_seconds=8
+    )
+    stamina.instrumentation.set_on_retry_hooks([record])
+    # Real backoff, at least 0.1 s, which a timed-out attempt must not be given.
+    try:
+        with stamina.set_testing(False):
+            assert client.transcribe(_clip(tmp_path)) == xai_payload()
+    finally:
+        stamina.instrumentation.set_on_retry_hooks(previous)
+
+    assert [details.wait_for for details in seen] == [0.0]
+
+
 class _Wire:
     """Connections opened and closed over an in-memory network."""
 
