@@ -39,6 +39,7 @@ from scribe.cleanup import (
     parse_pairs,
     provenance_header,
     read_pairs_file,
+    read_regular_bytes,
     strip_speaker_labels,
     verify_numbers,
 )
@@ -206,9 +207,8 @@ def _keyterms(items: list[str], path: Path | None) -> list[str]:
     if path is not None:
         try:
             # utf-8-sig: a byte order mark some editors write is not part of a term.
-            raw = path.read_text(encoding="utf-8-sig")
-        # ValueError too: a non-UTF-8 file raises UnicodeDecodeError, not OSError.
-        except (OSError, ValueError) as exc:
+            raw = read_regular_bytes(path, "--keyterm-file").decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
             raise InputValidationError(f"cannot read --keyterm-file {path}: {exc}") from exc
         lines = [line.strip() for line in raw.splitlines()]
         terms = [line for line in lines if line and not line.startswith("#")]
@@ -2158,10 +2158,10 @@ def pick_command(
     speaker of the nearest word replaced, unless they are 5 or more fewer
     than TRANSCRIPT's: that pick is guarded and TRANSCRIPT's words stay, as a
     wrong removal loses speech. Where REFERENCE's reading is 10 or more words
-    longer than TRANSCRIPT's, fillers and repeats aside, its words go in the
-    same way whatever the model picks, but with no speaker: the spot is
-    restored, as keeping the shorter loses speech. Every other word stays as
-    it was.
+    longer than TRANSCRIPT's, counted as said (a spelled-out number word by
+    word), fillers and repeats aside, its words go in the same way whatever
+    the model picks, but with no speaker: the spot is restored, as keeping the
+    shorter loses speech. Every other word stays as it was.
     The result records each spot and its pick in its engine params, and has
     no turns: run `scribe turns` on it next.
 

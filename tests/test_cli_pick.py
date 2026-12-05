@@ -985,3 +985,9 @@ def test_with_no_spot_to_hear_no_recognizer_runs(
         key.startswith("ear_")
         for key in Transcript.load(tmp_path / "meeting.picked.json").engine.params
     )
+
+
+def test_the_pick_help_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
+    text = " ".join(runner.invoke(app, ["pick", "--help"], terminal_width=200).stdout.split())
+
+    assert "counted as said (a spelled-out number word by word), fillers and repeats aside" in text
