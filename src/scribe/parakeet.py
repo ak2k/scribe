@@ -804,14 +804,19 @@ class ParakeetCpp:
         pieces, one at a time, and any piece that fails fails the whole run.
 
         Raises:
-            ExternalServiceError: `resolve` failed, the audio could not finish
-                within `timeout_s`, or a conversion, cut or run failed, timed
-                out, or printed no readable segments.
+            ExternalServiceError: `resolve` failed, the temporary directory could
+                not be made, the audio could not finish within `timeout_s`, or a
+                conversion, cut or run failed, timed out, or printed no readable
+                segments.
 
         """
         tools = self.resolve()
         deadline = time.monotonic() + self.timeout_s
-        with tempfile.TemporaryDirectory(prefix="scribe-parakeet-") as workdir:
+        try:
+            scratch = tempfile.TemporaryDirectory(prefix="scribe-parakeet-")
+        except OSError as exc:
+            raise ExternalServiceError(f"cannot make a temporary directory: {exc}") from exc
+        with scratch as workdir:
             wav = Path(workdir) / "audio.wav"
             # The tool reads flac, mp3, ogg and wav only; every input is converted,
             # so all of them reach it the same way, as the 16 kHz mono it hears.
