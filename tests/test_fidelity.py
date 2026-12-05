@@ -415,6 +415,19 @@ def test_a_stutter_glued_to_the_word_cleanup_kept_is_not_a_content_edit() -> Non
     assert result.content_edit_words == 0
 
 
+def test_a_glued_stutter_is_spared_only_where_check_fidelity_documents() -> None:
+    request = _request([("Speaker 1", "i tototally agree")])
+
+    result = check_fidelity(request, "Speaker 1: I totally completely agree.\n")
+
+    assert result.content_spans == [
+        ContentSpan(turn=1, before="tototally", after="totally completely")
+    ]
+    doc = " ".join((check_fidelity.__doc__ or "").split())
+    assert "glued" not in doc.split("before aligning:")[1].split(". ")[0]
+    assert "only in a region left unmatched with as many words on each side" in doc
+
+
 def test_a_whole_word_the_next_word_begins_with_is_a_deleted_word() -> None:
     request = _request(
         [("Speaker 1", "i did not notice it"), ("Speaker 2", "there are no notes yet")]

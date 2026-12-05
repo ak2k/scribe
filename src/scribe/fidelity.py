@@ -405,13 +405,15 @@ def check_fidelity(
 
     Allowed edits are taken out of both sides before aligning: the fillers the
     prompt lists, except a hedge or a "like" that carries meaning, stutter
-    fragments (also one glued to the word cleanup kept, "tototally"), a run
-    repeated in a row, case and punctuation, value rewrites the number check
-    accepts, and glossary substitutions. Words are matched with their speaker first, so a word
-    repeated across a turn boundary pairs with the copy under its own speaker;
-    only what is left is matched on words alone, where a match under another
-    label is a move, first inside each region and then, for longer runs,
-    across nearby regions.
+    fragments, a run repeated in a row, case and punctuation, value rewrites
+    the number check accepts, and glossary substitutions. Words are matched
+    with their speaker first, so a word repeated across a turn boundary pairs
+    with the copy under its own speaker. Then a stutter glued to the word
+    cleanup kept ("tototally") is taken out too, but only in a region left
+    unmatched with as many words on each side, where the glued word and the
+    kept word stand at the same place. Only what is left is matched on words
+    alone, where a match under another label is a move, first inside each
+    region and then, for longer runs, across nearby regions.
 
     Args:
         request: The turns cleanup was given, with its relabel key and glossary.
