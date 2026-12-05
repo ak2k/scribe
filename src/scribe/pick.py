@@ -104,6 +104,8 @@ _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "o
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
 # A one-letter token ("a" before "about") is a word too often to be a false start.
 _FALSE_START_LETTERS = 2
+# The number reader's Unicode and no-break hyphens split words as "-" does.
+_HYPHENS = str.maketrans("\u2010\u2011", "--")
 
 
 @dataclass(frozen=True)
@@ -201,7 +203,7 @@ def _as_said(text: str) -> list[str]:
 
     Fillers, filler pairs, a word said twice running and a repeated pair still count none.
     """
-    words = _without_fillers(norm_tokens(text.replace("%", " percent")))
+    words = _without_fillers(norm_tokens(text.translate(_HYPHENS).replace("%", " percent")))
     # Fillers and repeats go before contractions expand as well as after: "dunno
     # dunno" is three words twice, and "you um know" a filler pair once "um" goes.
     tokens = _without_fillers(_expanded(_without_stutters(words, fold_starts=False)))

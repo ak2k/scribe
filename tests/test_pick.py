@@ -475,6 +475,17 @@ def test_the_restore_counts_a_word_repeated_across_the_spots_edge_as_none() -> N
     assert not restored(said, heard, spot)
 
 
+@pytest.mark.parametrize(
+    "hyphen", ["-", "\u2010", "\u2011"], ids=["hyphen", "unicode-hyphen", "no-break-hyphen"]
+)
+def test_the_restore_counts_a_number_joined_by_any_hyphen_word_by_word(hyphen: str) -> None:
+    passage = ["we", "paid", f"twenty{hyphen}five", "dollars", "at", "the", "new", "store"]
+    passage += ["on", "tuesday"]
+    said, heard = _said("so", "it", "yes"), _said("so", *passage, "yes")
+
+    assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(passage))))
+
+
 def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
