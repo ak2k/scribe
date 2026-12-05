@@ -22,12 +22,14 @@ from dataclasses import asdict, dataclass
 from itertools import accumulate, pairwise
 from typing import TYPE_CHECKING
 
+from pydantic import TypeAdapter, ValidationError
+
 from scribe.gaps import MIN_DROP_SECONDS, MIN_DROP_WORDS, clock, find_holes
 from scribe.schema import Word
 from scribe.vote import first_decrease, is_filler, norm_tokens, word_key
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from scribe.gaps import Hole
     from scribe.schema import Transcript
@@ -465,6 +467,22 @@ def _uncovered(
     return kept
 
 
+_RECORDED_RANGES = TypeAdapter(list[tuple[float, float]])
+_RECORDED_COUNTS = TypeAdapter(list[int])
+
+
+def _earlier(params: Mapping[str, object]) -> list[Span]:
+    """The spans an earlier fill recorded in `params`; none unless its two records agree."""
+    try:
+        ranges = _RECORDED_RANGES.validate_json(str(params["fill_ranges"]))
+        counts = _RECORDED_COUNTS.validate_json(str(params["fill_counts"]))
+    except (KeyError, ValidationError):
+        return []
+    if len(ranges) != len(counts):
+        return []
+    return [Span(start, end, words) for (start, end), words in zip(ranges, counts, strict=True)]
+
+
 def fill_holes(
     transcript: Transcript, reference: Transcript, backbone: Transcript | None = None
 ) -> tuple[Transcript, Fill]:
@@ -510,8 +528,9 @@ def fill_holes(
 
     Returns:
         The transcript with the words moved and inserted, its text rebuilt
-        from them, no turns, and its engine params recording the fill; and
-        the fill.
+        from them, no turns, and its engine params recording the fill, the
+        spans of an earlier fill's `fill_ranges` and `fill_counts` kept in
+        them beside this pass's, ordered by start; and the fill.
 
     """
     heard = _Timeline(reference.words)
@@ -592,16 +611,21 @@ def fill_holes(
     fill = Fill(
         tuple(filled if backbone is None else holes), _unresolved(heard, result, audio_end), retimed
     )
-    engine = reference.engine
+    # A transcript filled before keeps that fill's spans, by start, beside this pass's.
+    recorded = sorted([*_earlier(transcript.engine.params), *filled], key=lambda span: span.start)
     params = transcript.engine.params | {
-        "fill_reference": engine.name if engine.model is None else f"{engine.name} {engine.model}",
+        "fill_reference": (
+            reference.engine.name
+            if reference.engine.model is None
+            else f"{reference.engine.name} {reference.engine.model}"
+        ),
         "fill_spans": len(fill.filled),
         "fill_words": fill.words,
         "fill_unresolved": len(fill.unresolved),
-        "fill_ranges": json.dumps([[span.start, span.end] for span in filled]),
+        "fill_ranges": json.dumps([[span.start, span.end] for span in recorded]),
         # Beside the ranges, not in them, so their readers parse them as before:
         # a range's times cannot tell its words from the word that closed the hole.
-        "fill_counts": json.dumps([span.words for span in filled]),
+        "fill_counts": json.dumps([span.words for span in recorded]),
         "fill_unresolved_ranges": json.dumps([[span.start, span.end] for span in fill.unresolved]),
         "fill_retimed_words": fill.retimed_words,
         "fill_retimed_runs": json.dumps([asdict(run) for run in fill.retimed]),
