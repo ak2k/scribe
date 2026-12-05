@@ -492,6 +492,21 @@ def test_a_fill_whose_words_a_later_pick_from_another_engine_replaced_credits_bo
     assert "filled from gemini-stt and parakeet-mlx: " in render_disputes(found)
 
 
+def test_a_fill_whose_words_a_later_restore_from_another_engine_replaced_credits_both() -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [(3.0, 3.2, "", "heard", "restored")],
+        words=words,
+        params={"fill_ranges": "[[3.0, 3.2]]", "fill_reference": "gemini-stt gemini-3-pro"},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == "gemini-stt and parakeet-mlx"
+    assert "filled from gemini-stt and parakeet-mlx: " in render_disputes(found)
+
+
 @pytest.mark.parametrize(
     ("row", "reference"),
     [
