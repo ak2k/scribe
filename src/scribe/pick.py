@@ -649,9 +649,15 @@ def restored(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> bool:
     Counted as said (`_as_said`), and it must hold more spoken words too.
     """
     longer = _spoken_count(heard, spot.reference) > _spoken_count(said, spot.transcript)
-    mine = _joined(said[spot.transcript.start : spot.transcript.stop])
+    start, stop = spot.transcript.start, spot.transcript.stop
+    # Both readings are counted between the same CONTEXT_TOKENS words of the
+    # transcript, so a word repeated across the spot's edge counts none.
+    before = _joined(said[max(0, start - CONTEXT_TOKENS) : start])
+    after = _joined(said[stop : stop + CONTEXT_TOKENS])
+    mine = _joined(said[start:stop])
     theirs = _joined(heard[spot.reference.start : spot.reference.stop])
-    return longer and len(_as_said(theirs)) - len(_as_said(mine)) >= RESTORED_ADD
+    added = len(_as_said(f"{before} {theirs} {after}")) - len(_as_said(f"{before} {mine} {after}"))
+    return longer and added >= RESTORED_ADD
 
 
 def _target(words: Sequence[Word], start: int, end: int, marks: dict[int, tuple[int, str]]) -> str:

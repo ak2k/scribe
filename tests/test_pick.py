@@ -463,6 +463,18 @@ def test_the_restore_counts_no_repeat_or_filler_in_a_passage(passage: str) -> No
     assert restored(said, more, Spot(range(1, 2), range(1, len(words) + 2)))
 
 
+# The spot starts after the first "we", so the reference's reading opens with its repeat.
+def test_the_restore_counts_a_word_repeated_across_the_spots_edge_as_none() -> None:
+    passage = ["we", "paid", "exactly", "five", "hundred", "dollars", "for", "the", "old", "red"]
+    passage += ["car"]
+    said, heard = _said("we", "left"), _said("we", *passage)
+    spot = Spot(range(1, 2), range(1, 1 + len(passage)))
+
+    assert find_spots(said, heard) == [spot]
+    assert len(passage) - 1 == RESTORED_ADD
+    assert not restored(said, heard, spot)
+
+
 def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
