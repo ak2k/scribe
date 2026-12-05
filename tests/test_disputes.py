@@ -181,6 +181,19 @@ def test_a_spot_line_names_the_delivered_reading_its_engine_and_the_rejected_one
     )
 
 
+def test_a_reading_is_quoted_with_what_would_render_as_markup_escaped() -> None:
+    found = find_disputes(
+        _transcript([(1.0, 2.0, "*real* <unk>", "__init__ `x` &amp; [1] a\\b", "transcript")]),
+        Path("m.json"),
+    )
+
+    (line,) = _numbered(render_disputes(found))
+    assert line.endswith(
+        'xai-stt (transcript): "\\*real\\* \\<unk>" ] '
+        'parakeet-mlx: "\\_\\_init\\_\\_ \\`x\\` \\&amp; \\[1] a\\\\b"'
+    )
+
+
 def test_readings_collapse_whitespace_and_an_empty_one_is_nothing() -> None:
     found = find_disputes(
         _transcript([(1.0, 2.0, "  the\n cat\t sat ", "", "transcript")]), Path("m.json")
@@ -462,6 +475,85 @@ def test_fill_words_are_credited_to_the_engine_the_fill_took_them_from() -> None
     (entry,) = found.entries
     assert entry.delivered_by == "gemini-stt"
     assert "- Fill reference: gemini-stt gemini-3-pro\n" in render_disputes(found)
+
+
+def test_a_fill_whose_words_a_later_pick_from_another_engine_replaced_credits_both() -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [(3.0, 3.2, "herd", "heard", "reference")],
+        words=words,
+        params={"fill_ranges": "[[3.0, 3.2]]", "fill_reference": "gemini-stt gemini-3-pro"},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == "gemini-stt and parakeet-mlx"
+    assert "filled from gemini-stt and parakeet-mlx: " in render_disputes(found)
+
+
+def test_a_fill_whose_words_a_later_restore_from_another_engine_replaced_credits_both() -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [(3.0, 3.2, "", "heard", "restored")],
+        words=words,
+        params={"fill_ranges": "[[3.0, 3.2]]", "fill_reference": "gemini-stt gemini-3-pro"},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == "gemini-stt and parakeet-mlx"
+    assert "filled from gemini-stt and parakeet-mlx: " in render_disputes(found)
+
+
+@pytest.mark.parametrize(
+    ("row", "reference"),
+    [
+        pytest.param((3.0, 3.2, "herd", "heard", "transcript"), "gemini-stt", id="kept-side"),
+        pytest.param((3.0, 3.2, "herd", "heard", "guarded"), "gemini-stt", id="guarded-side"),
+        pytest.param((3.2, 3.4, "herd", "heard", "reference"), "gemini-stt", id="touching"),
+        pytest.param((5.0, 5.2, "herd", "heard", "reference"), "gemini-stt", id="apart"),
+        pytest.param((3.0, 3.2, "herd", "heard", "reference"), REFERENCE, id="same-engine"),
+    ],
+)
+def test_a_fill_no_reference_pick_row_from_another_engine_overlaps_names_its_own_engine(
+    row: Row, reference: str
+) -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [row],
+        words=words,
+        params={"fill_ranges": "[[3.0, 3.2]]", "fill_reference": reference},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == reference.split(maxsplit=1)[0]
+
+
+@pytest.mark.parametrize(
+    ("row", "ranges"),
+    [
+        pytest.param((3.1, 3.1, "herd", "heard", "reference"), "[[3.0, 3.2]]", id="zero-row"),
+        pytest.param((3.0, 3.2, "herd", "heard", "reference"), "[[3.1, 3.1]]", id="zero-fill"),
+    ],
+)
+def test_a_fill_a_reference_pick_row_shares_only_an_instant_with_names_its_own_engine(
+    row: Row, ranges: str
+) -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [row],
+        words=words,
+        params={"fill_ranges": ranges, "fill_reference": "gemini-stt gemini-3-pro"},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == "gemini-stt"
 
 
 def test_a_record_from_before_restore_existed_is_read(tmp_path: Path) -> None:
