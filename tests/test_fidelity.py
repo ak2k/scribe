@@ -427,6 +427,17 @@ def test_a_number_cut_to_its_last_digits_is_a_content_edit() -> None:
     assert result.content_edit_words == 2
 
 
+def test_a_stutter_of_letters_glued_to_a_word_with_a_digit_is_a_move_not_an_edit() -> None:
+    request = _request([("Speaker 1", "we deploy to ss3"), ("Speaker 2", "today")])
+
+    result = check_fidelity(request, "Speaker 1: We deploy to\n\nSpeaker 2: S3 today.\n")
+
+    assert result.moved_spans == [
+        MovedSpan(turn=1, from_speaker="Speaker 1", to_speaker="Speaker 2", words="s3")
+    ]
+    assert result.content_edit_words == 0
+
+
 def test_a_glued_stutter_pairs_with_the_kept_word_under_its_own_speaker() -> None:
     cleaned = "Speaker 1: We ship today.\n\nSpeaker 2: Today works.\n"
     said_once = check_fidelity(

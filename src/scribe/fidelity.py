@@ -225,11 +225,11 @@ def _collapse_repeats(words: list[str]) -> list[str]:
 def _is_glued_stutter(word: str, kept: str) -> bool:
     """Whether `word` is copies of a start of `kept`, glued to `kept` ("tototally").
 
-    Only a word of letters: a numeral is a value folded from one or more words
-    ("twenty two" is "22"), and a value rewrite is judged by the number check.
+    Only a stutter of letters: digits cut from a numeral change a value folded
+    from one or more words ("twenty two" is "22"), which the number check judges.
     """
     stutter = word[: len(word) - len(kept)]
-    if not stutter or not word.isalpha() or not word.endswith(kept):
+    if not stutter.isalpha() or not word.endswith(kept):
         return False
     return any(
         stutter == kept[:size] * (len(stutter) // size)
