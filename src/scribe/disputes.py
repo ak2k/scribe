@@ -276,6 +276,22 @@ def _span(
     )
 
 
+def _credited(fill: str, heard: str, span: tuple[float, float], rows: Sequence[_Row]) -> str:
+    """Name the engine(s) a fill's words may have come from, once the pick ran over them.
+
+    A pick row that put the reference's words in (side reference or restored) and
+    shares some length of time with the span may have replaced fill words with
+    another engine's, so the entry then names both; the record does not say which
+    words are whose. A row that meets the span only at an instant does not count.
+    """
+    start, end = span
+    mixed = fill != heard and any(
+        row[4] in {"reference", "restored"} and max(start, row[0]) < min(end, row[1])
+        for row in rows
+    )
+    return f"{fill} and {heard}" if mixed else fill
+
+
 def find_disputes(transcript: Transcript, path: Path) -> Disputes:
     """List every spot the pick recorded and every span the fill did, in rank order.
 
@@ -311,7 +327,7 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
             "fill",
             _filled(words, path, index, span, None if counts is None else counts[index]),
             span,
-            _name(filler),
+            _credited(_name(filler), heard, span, rows),
             said,
         )
         for index, span in enumerate(fills)
