@@ -1,15 +1,29 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
+import resource
 import shutil
+import signal
+import stat
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from typer.testing import CliRunner
 
 from scribe.cli import app
+from scribe.outputs import prove_writable
 from scribe.schema import Engine, Source, Transcript, Word
+from scribe.tracks import merge_tracks
 from tests.cleanup_fakes import patch_backend
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+    from scribe.outputs import OutputPlan
+    from scribe.tracks import Merged, TrackFile
 
 FIXTURES = Path(__file__).parent / "fixtures"
 runner = CliRunner()
@@ -415,3 +429,206 @@ def test_a_kept_fill_notes_only_its_own_tracks_turn(
     assert copy.count("recovered") == 1
     assert "**Me | 00:00:02**\n[Includes speech recovered" in copy
     assert "**Speaker 1 | 00:00:02**\ntalk" in copy
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_no_reader_exits_2_not_a_hang(tmp_path: Path) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert result.stdout == ""
+    assert stat.S_ISFIFO(out.lstat().st_mode)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_a_waiting_reader_gets_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    plain = tmp_path / "plain.json"
+    written = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(plain)])
+    assert written.exit_code == 0, written.output
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+    # Open before the run starts, as a reader waiting for it is.
+    readers = [os.open(out, os.O_RDONLY | os.O_NONBLOCK)]
+
+    def the_reader_reads(mic: TrackFile, app: TrackFile, *, me: str, offset: float) -> Merged:
+        # The read a waiting reader makes once a writer comes: end of file sends it away.
+        with contextlib.suppress(BlockingIOError):
+            if os.read(readers[0], 1) == b"":
+                os.close(readers.pop())
+        return merge_tracks(mic, app, me=me, offset=offset)
+
+    monkeypatch.setattr("scribe.cli.merge_tracks", the_reader_reads)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    read = b"".join(os.read(reader, 1 << 20) for reader in readers)
+    for reader in readers:
+        os.close(reader)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{out}\n"
+    assert read == plain.read_bytes()
+
+
+@contextlib.contextmanager
+def _hang_fails() -> Generator[None]:
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_whose_reader_comes_after_the_check_exits_2_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+    readers: list[int] = []
+
+    def a_reader_comes(plan: OutputPlan) -> None:
+        readers.append(os.open(out, os.O_RDONLY | os.O_NONBLOCK))
+        prove_writable(plan)
+        # The read a reader such as `cat` makes once a writer comes: end of file sends it away.
+        with contextlib.suppress(BlockingIOError):
+            if os.read(readers[-1], 1) == b"":
+                os.close(readers.pop())
+
+    monkeypatch.setattr("scribe.cli.prove_writable", a_reader_comes)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    for reader in readers:
+        os.close(reader)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stdout == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_whose_reader_leaves_before_the_write_exits_2_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+    reader = os.open(out, os.O_RDONLY | os.O_NONBLOCK)
+
+    # As a reader does that stops waiting for its first byte.
+    def the_reader_leaves(mic: TrackFile, app: TrackFile, *, me: str, offset: float) -> Merged:
+        os.close(reader)
+        return merge_tracks(mic, app, me=me, offset=offset)
+
+    monkeypatch.setattr("scribe.cli.merge_tracks", the_reader_leaves)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stdout == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_with_a_reader_needs_one_free_descriptor(tmp_path: Path) -> None:
+    mic, app_path = _pair(tmp_path)
+    plain = tmp_path / "plain.json"
+    # Also makes every import the run needs before descriptors run short.
+    written = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(plain)])
+    assert written.exit_code == 0, written.output
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+    reader = os.open(out, os.O_RDONLY | os.O_NONBLOCK)
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    # Every descriptor below the lowest free one is taken, so a limit one above leaves that one.
+    free = os.open(os.devnull, os.O_RDONLY)
+    os.close(free)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (free + 1, hard))
+    try:
+        with _hang_fails():
+            result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    try:
+        read = os.read(reader, 1 << 20)
+    finally:
+        os.close(reader)
+
+    assert result.exit_code == 0, result.output
+    assert read == plain.read_bytes()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_replaced_by_a_longer_file_before_its_open_holds_only_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    plain = tmp_path / "plain.json"
+    written = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(plain)])
+    assert written.exit_code == 0, written.output
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+    real_open = os.open
+
+    # Another process puts a file at the path between the run's look at it and its open.
+    def replaced(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        if os.fspath(path) == str(out) and stat.S_ISFIFO(out.lstat().st_mode):
+            out.unlink()
+            out.write_bytes(b"x" * 2 * len(plain.read_bytes()))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", replaced)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert out.read_bytes() == plain.read_bytes()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_file_out_replaced_by_a_fifo_with_no_reader_during_the_merge_exits_2_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    out.write_text("{}\n", encoding="utf-8")
+
+    def a_fifo_takes_its_place(mic: TrackFile, app: TrackFile, *, me: str, offset: float) -> Merged:
+        out.unlink()
+        os.mkfifo(out)
+        return merge_tracks(mic, app, me=me, offset=offset)
+
+    monkeypatch.setattr("scribe.cli.merge_tracks", a_fifo_takes_its_place)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stdout == ""

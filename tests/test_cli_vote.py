@@ -1,17 +1,25 @@
 from __future__ import annotations
 
+import contextlib
 import os
+import resource
+import signal
+import stat
 from typing import TYPE_CHECKING
 
 import pytest
 from typer.testing import CliRunner
 
 from scribe.cli import app
+from scribe.outputs import prove_writable
 from scribe.schema import Engine, Source, Transcript, Word
+from scribe.vote import vote_transcripts
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
     from pathlib import Path
+
+    from scribe.outputs import OutputPlan
 
 runner = CliRunner()
 
@@ -145,7 +153,7 @@ def test_an_unwritable_out_is_one_stderr_line_and_exit_two(tmp_path: Path) -> No
         locked.chmod(0o755)
 
     assert result.exit_code == 2
-    assert result.stderr.startswith(f"scribe: cannot write transcript to {locked / 'v.json'}: ")
+    assert result.stderr.startswith(f"scribe: cannot write artifacts to {locked}: ")
     assert len(result.stderr.splitlines()) == 1
     assert list(locked.iterdir()) == []
 
@@ -177,3 +185,158 @@ def test_an_input_without_a_sha256_is_not_compared(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert Transcript.load(tmp_path / "meeting.voted.json").text == "the hat sat"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_no_reader_exits_2_not_a_hang(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+    out = tmp_path / "voted.json"
+    os.mkfifo(out)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        result = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(out)])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert result.stdout == ""
+    assert stat.S_ISFIFO(out.lstat().st_mode)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_a_waiting_reader_gets_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = _inputs(tmp_path)
+    plain = tmp_path / "plain.json"
+    written = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(plain)])
+    assert written.exit_code == 0, written.output
+    out = tmp_path / "voted.json"
+    os.mkfifo(out)
+    # Open before the run starts, as a reader waiting for it is.
+    readers = [os.open(out, os.O_RDONLY | os.O_NONBLOCK)]
+
+    def the_reader_reads(
+        backbone: Transcript, primary: Transcript, secondary: Transcript
+    ) -> Transcript:
+        # The read a waiting reader makes once a writer comes: end of file sends it away.
+        with contextlib.suppress(BlockingIOError):
+            if os.read(readers[0], 1) == b"":
+                os.close(readers.pop())
+        return vote_transcripts(backbone, primary, secondary)
+
+    monkeypatch.setattr("scribe.cli.vote_transcripts", the_reader_reads)
+    with _hang_fails():
+        result = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(out)])
+    read = b"".join(os.read(reader, 1 << 20) for reader in readers)
+    for reader in readers:
+        os.close(reader)
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{out}\n"
+    assert read == plain.read_bytes()
+
+
+@contextlib.contextmanager
+def _hang_fails() -> Generator[None]:
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_whose_reader_comes_after_the_check_exits_2_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = _inputs(tmp_path)
+    out = tmp_path / "voted.json"
+    os.mkfifo(out)
+    readers: list[int] = []
+
+    def a_reader_comes(plan: OutputPlan) -> None:
+        readers.append(os.open(out, os.O_RDONLY | os.O_NONBLOCK))
+        prove_writable(plan)
+        # The read a reader such as `cat` makes once a writer comes: end of file sends it away.
+        with contextlib.suppress(BlockingIOError):
+            if os.read(readers[-1], 1) == b"":
+                os.close(readers.pop())
+
+    monkeypatch.setattr("scribe.cli.prove_writable", a_reader_comes)
+    with _hang_fails():
+        result = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(out)])
+    for reader in readers:
+        os.close(reader)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stdout == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_whose_reader_leaves_before_the_write_exits_2_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = _inputs(tmp_path)
+    out = tmp_path / "voted.json"
+    os.mkfifo(out)
+    reader = os.open(out, os.O_RDONLY | os.O_NONBLOCK)
+
+    # As a reader does that stops waiting for its first byte.
+    def the_reader_leaves(
+        backbone: Transcript, primary: Transcript, secondary: Transcript
+    ) -> Transcript:
+        os.close(reader)
+        return vote_transcripts(backbone, primary, secondary)
+
+    monkeypatch.setattr("scribe.cli.vote_transcripts", the_reader_leaves)
+    with _hang_fails():
+        result = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stdout == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_with_a_reader_needs_one_free_descriptor(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+    plain = tmp_path / "plain.json"
+    # Also makes every import the run needs before descriptors run short.
+    written = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(plain)])
+    assert written.exit_code == 0, written.output
+    out = tmp_path / "voted.json"
+    os.mkfifo(out)
+    reader = os.open(out, os.O_RDONLY | os.O_NONBLOCK)
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    # Every descriptor below the lowest free one is taken, so a limit one above leaves that one.
+    free = os.open(os.devnull, os.O_RDONLY)
+    os.close(free)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (free + 1, hard))
+    try:
+        with _hang_fails():
+            result = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(out)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+    try:
+        read = os.read(reader, 1 << 20)
+    finally:
+        os.close(reader)
+
+    assert result.exit_code == 0, result.output
+    assert read == plain.read_bytes()
