@@ -401,6 +401,20 @@ def test_a_run_reordered_to_a_turn_far_away_stays_a_content_edit() -> None:
     assert result.content_edit_words == 8
 
 
+# xAI writes some stutters as one word, the cut-off start glued to the word begun again.
+def test_a_stutter_glued_to_the_word_cleanup_kept_is_not_a_content_edit() -> None:
+    request = _request(
+        [("Speaker 1", "it was tototally the benefibenefit and obobviously effeffectively free")]
+    )
+
+    result = check_fidelity(
+        request, "Speaker 1: It was totally the benefit and obviously effectively free.\n"
+    )
+
+    assert result.content_spans == []
+    assert result.content_edit_words == 0
+
+
 def test_a_whole_word_the_next_word_begins_with_is_a_deleted_word() -> None:
     request = _request(
         [("Speaker 1", "i did not notice it"), ("Speaker 2", "there are no notes yet")]
