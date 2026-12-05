@@ -181,6 +181,19 @@ def test_a_spot_line_names_the_delivered_reading_its_engine_and_the_rejected_one
     )
 
 
+def test_a_reading_is_quoted_with_what_would_render_as_markup_escaped() -> None:
+    found = find_disputes(
+        _transcript([(1.0, 2.0, "*real* <unk>", "__init__ `x` &amp; [1] a\\b", "transcript")]),
+        Path("m.json"),
+    )
+
+    (line,) = _numbered(render_disputes(found))
+    assert line.endswith(
+        'xai-stt (transcript): "\\*real\\* \\<unk>" ] '
+        'parakeet-mlx: "\\_\\_init\\_\\_ \\`x\\` \\&amp; \\[1] a\\\\b"'
+    )
+
+
 def test_readings_collapse_whitespace_and_an_empty_one_is_nothing() -> None:
     found = find_disputes(
         _transcript([(1.0, 2.0, "  the\n cat\t sat ", "", "transcript")]), Path("m.json")
