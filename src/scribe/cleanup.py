@@ -521,15 +521,21 @@ def _read_reply(
         return broken
     texts: list[str] = []
     stripped = 0
-    for match in matches:
+    for match, turn in zip(matches, chunk, strict=True):
         # The input names the speaker. A label written inside the turn, read in
         # place, would pass for a change of speaker at that line, and one can
         # stand behind another, so labels go until none opens a line.
         text, count = html.unescape(match.group(2)), 1
+        # A label the input turn itself opens with is that turn's speech, not
+        # one the reply added: returned in place, it stays and is not counted.
+        own = label_prefix(turn.text.lstrip(), labels)
+        indent = len(text) - len(text.lstrip())
+        kept_head = text[: indent + len(own)] if own and text[indent:].startswith(own) else ""
+        text = text[len(kept_head) :]
         while count:
             text, count = _strip_labels(text, labels)
             stripped += count
-        texts.append(_paragraphs(text))
+        texts.append(_paragraphs(kept_head + text))
     # A chunk of fillers alone is held to these too: a filler can be a glossary
     # term, and a chunk with no words to keep would accept any reply at all.
     words = sum(len(text.split()) for text in texts)
