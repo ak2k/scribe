@@ -2295,8 +2295,8 @@ def disputes_command(
     an unwritable output, --audio without --clips, or, with --clips, audio
     that is missing or not TRANSCRIPT's, no ffmpeg, a clips directory that is
     not empty, or an entry that starts at or past the audio's end, all found
-    before anything is written. A failed cut exits 2 too: the clips cut before
-    it stay, and no list is written.
+    before anything is written. A failed cut exits 2 too: it leaves the clips
+    directory and any earlier list as they were, and writes no list.
     """
     try:
         if audio is not None and not clips:

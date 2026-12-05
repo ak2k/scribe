@@ -1077,6 +1077,18 @@ def test_the_cpp_backend_converts_the_audio_and_runs_the_tool_on_it(
     assert transcript.engine == Engine(name="parakeet-cpp", model=model.name)
 
 
+@pytest.mark.parametrize("seconds", [3.0, 125.5, 31 * 60 + 1])
+def test_the_cpp_backend_records_the_converted_audios_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: float
+) -> None:
+    _model(tmp_path, monkeypatch)
+
+    transcript = _cpp(FakeCpp(seconds=seconds)).transcribe(_audio(tmp_path), source=SOURCE)
+
+    assert transcript.duration is not None
+    assert abs(transcript.duration - seconds) < 1
+
+
 @pytest.mark.parametrize(("cpus", "setting", "expected"), [(4, None, "4"), (32, "3", "3")])
 def test_the_thread_count_is_capped_unless_set(
     tmp_path: Path,

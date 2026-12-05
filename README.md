@@ -97,6 +97,7 @@ entries are ranked so the likeliest errors come first:
 `--clips` also cuts each entry's audio, 3 s on each side, into
 `talk.disputes.clips/`, and each entry names its clip; it needs `ffmpeg`, and
 reads `--audio` or the source audio, which must match its recorded sha256.
+A failed cut leaves the clips directory and any earlier list as they were.
 Not listed: short stretches only one engine heard, unless the fill filled or
 flagged them, and words both got wrong the same way. Unlisted text is
 unverified. The command sends nothing over the network.
