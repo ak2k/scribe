@@ -98,6 +98,11 @@ _PRIOR_TAIL_PARAGRAPHS = 2
 # lines is one paragraph, and a split monologue would then carry a whole chunk.
 _PRIOR_TAIL_WORDS = 200
 
+# Above the kernel's default lease-break-time (45 s), by which a holder that
+# ignores the break has lost its lease. A holder that takes the lease back after
+# each break would otherwise keep the retries going without end.
+_LEASE_WAIT_SECONDS = 60.0
+
 # One returned turn. Loose where a model varies without meaning anything (a
 # quoted id, a copied speaker attribute) and strict where it matters: the text
 # cannot run across another turn's opening tag, so an unclosed tag takes no
@@ -862,6 +867,7 @@ def read_regular_bytes(path: Path, option: str) -> bytes:
 
     """
     try:
+        deadline = time.monotonic() + _LEASE_WAIT_SECONDS
         while True:
             try:
                 # O_NONBLOCK: opening a FIFO with no writer would block forever.
@@ -876,6 +882,8 @@ def read_regular_bytes(path: Path, option: str) -> bytes:
                     raise InputValidationError(
                         f"cannot read {option} {path}: not a regular file"
                     ) from None
+                if time.monotonic() > deadline:
+                    raise
                 time.sleep(0.05)
         try:
             # Checked on the descriptor before any read: a FIFO or /dev/zero

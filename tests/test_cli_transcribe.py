@@ -313,11 +313,16 @@ def test_a_device_given_as_the_keyterm_file_exits_two(
     assert calls == []
 
 
-# Takes a write lease on argv[1] and gives it up when an open breaks it.
+# Takes a write lease on argv[1] and gives it up when an open breaks it; with
+# argv[2] "again", it takes the lease back at once.
 _LEASE_HOLDER = """
 import fcntl, os, signal, sys, time
 fd = os.open(sys.argv[1], os.O_RDONLY)
-signal.signal(signal.SIGIO, lambda *_: fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK))
+def give_up(*_):
+    fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+    if sys.argv[2:] == ["again"]:
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+signal.signal(signal.SIGIO, give_up)
 try:
     fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
 except OSError:
@@ -329,8 +334,8 @@ time.sleep(60)
 
 
 @contextlib.contextmanager
-def _leased(path: Path) -> Generator[None]:
-    argv = [sys.executable, "-c", _LEASE_HOLDER, str(path)]
+def _leased(path: Path, *, again: bool = False) -> Generator[None]:
+    argv = [sys.executable, "-c", _LEASE_HOLDER, str(path), *(["again"] if again else [])]
     # S603: this interpreter, a constant program and a test-chosen path.
     with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as holder:  # noqa: S603
         try:
@@ -380,6 +385,37 @@ def test_a_keyterm_file_another_process_leases_is_read_with_one_descriptor_free(
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
     assert data == b"Ann Lee\n"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux has file leases")
+def test_a_keyterm_file_leased_again_after_each_break_exits_two_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    terms = tmp_path / "terms.txt"
+    terms.write_text("Ann Lee\n", encoding="utf-8")
+    # Not raising: where the name is wrong, the full wait trips the alarm below.
+    monkeypatch.setattr("scribe.cleanup._LEASE_WAIT_SECONDS", 0.5, raising=False)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the leased file")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    try:
+        with _leased(terms, again=True):
+            signal.alarm(20)
+            try:
+                result = runner.invoke(app, ["transcribe", str(clip), "--keyterm-file", str(terms)])
+            finally:
+                signal.alarm(0)
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert _one_line_failure(result.output)
+    assert "--keyterm-file" in result.output
+    assert calls == []
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
