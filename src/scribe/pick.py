@@ -65,10 +65,10 @@ CONTEXT_TOKENS = 2
 # not applied when picked: a wrong removal loses speech the fill never puts back.
 GUARDED_DROP = 5
 # A reference reading this many words longer than the transcript's, counted as
-# spots are compared so fillers and repeats add none, is applied wherever the
-# model answered, whatever it answered: keeping the transcript's loses speech
-# the fill never puts back. It must also hold more spoken words, since spots
-# compare a number said in words as one.
+# said so a number in words counts each word and fillers and repeats add none,
+# is applied wherever the model answered, whatever it answered: keeping the
+# transcript's loses speech the fill never puts back. It must also hold more
+# spoken words, since one word can count as two ("won't", "ice-cream").
 RESTORED_ADD = 10
 
 # fmt: off
@@ -127,8 +127,12 @@ def _without_fillers(tokens: Sequence[str]) -> list[str]:
     return kept
 
 
-def _without_stutters(tokens: Sequence[str], own: range | None = None) -> list[str]:
+def _without_stutters(
+    tokens: Sequence[str], own: range | None = None, *, fold_starts: bool = True
+) -> list[str]:
     """Drop a word said twice running, a false start the next word begins, and a repeated pair.
+
+    With `fold_starts` off, a word that only begins the next one stays.
 
     Given `own`, a false start and the word it begins must both be among those
     tokens: "not" and "no" before a matched "note" would otherwise both drop,
@@ -143,7 +147,8 @@ def _without_stutters(tokens: Sequence[str], own: range | None = None) -> list[s
                 for index in range(len(kept) - 1)
                 if kept[index] == kept[index + 1]
                 or (
-                    mine[index]
+                    fold_starts
+                    and mine[index]
                     and mine[index + 1]
                     and len(kept[index]) >= _FALSE_START_LETTERS
                     and kept[index + 1].startswith(kept[index])
@@ -179,14 +184,25 @@ def _read(text: str) -> list[str]:
     return norm_tokens(digitize(text.replace("%", " percent")))
 
 
-def _spoken(text: str) -> list[str]:
-    tokens = _read(text)
-    expanded = [
+def _expanded(tokens: Sequence[str]) -> list[str]:
+    return [
         part
         for token in tokens
         for part in _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
     ]
-    return _without_fillers(expanded)
+
+
+def _spoken(text: str) -> list[str]:
+    return _without_fillers(_expanded(_read(text)))
+
+
+def _as_said(text: str) -> list[str]:
+    """Return a reading's tokens as said: a number word counts one each, no false start folds.
+
+    Fillers, filler pairs, a word said twice running and a repeated pair still count none.
+    """
+    tokens = _without_fillers(_expanded(norm_tokens(text.replace("%", " percent"))))
+    return [_folded(token) for token in _without_stutters(tokens, fold_starts=False)]
 
 
 def normalized(text: str) -> list[str]:
@@ -501,7 +517,7 @@ class Picking:
     # transcript's kept without a pick. "guarded" is the transcript's kept where
     # the reference's was picked, GUARDED_DROP spoken words shorter or more.
     # "restored" is the reference's put in where it was not picked, RESTORED_ADD
-    # words longer or more, fillers and repeats aside.
+    # words longer or more as said, fillers and repeats aside.
     picked: tuple[Side, ...]
     chunks: tuple[ChunkPick, ...]
     # The engine params recorded with the picks, pick_record aside.
@@ -627,12 +643,12 @@ def guarded(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> bool:
 def restored(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> bool:
     """Whether the reference's reading at `spot` is RESTORED_ADD or more words longer.
 
-    Counted as spots compare readings, and it must hold more spoken words too.
+    Counted as said (`_as_said`), and it must hold more spoken words too.
     """
     longer = _spoken_count(heard, spot.reference) > _spoken_count(said, spot.transcript)
     mine = _joined(said[spot.transcript.start : spot.transcript.stop])
     theirs = _joined(heard[spot.reference.start : spot.reference.stop])
-    return longer and surplus(mine, theirs) >= RESTORED_ADD
+    return longer and len(_as_said(theirs)) - len(_as_said(mine)) >= RESTORED_ADD
 
 
 def _target(words: Sequence[Word], start: int, end: int, marks: dict[int, tuple[int, str]]) -> str:
@@ -755,8 +771,8 @@ def pick_readings(
         or more fewer spoken words than the transcript's, a word of bare
         punctuation other than "%" not being one: that pick is guarded and
         keeps the transcript's. Where the chunk's reply was used and they hold
-        RESTORED_ADD or more words more, fillers and repeats aside, and more
-        spoken words too, they are put in whatever was picked: the spot is
+        RESTORED_ADD or more words more as said, fillers and repeats aside, and
+        more spoken words too, they are put in whatever was picked: the spot is
         restored. Every other word is as it was, its text rebuilt from its
         words and no turns; its engine params record the model, the prompt
         version, the reference, the counts, and each spot as [start, end,
