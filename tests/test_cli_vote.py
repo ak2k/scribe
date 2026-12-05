@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import signal
+import stat
 from typing import TYPE_CHECKING
 
 import pytest
@@ -177,3 +179,26 @@ def test_an_input_without_a_sha256_is_not_compared(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert Transcript.load(tmp_path / "meeting.voted.json").text == "the hat sat"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_no_reader_exits_2_not_a_hang(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+    out = tmp_path / "voted.json"
+    os.mkfifo(out)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        result = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(out)])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert result.stdout == ""
+    assert stat.S_ISFIFO(out.lstat().st_mode)

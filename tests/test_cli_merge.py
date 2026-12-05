@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
+import signal
+import stat
 from pathlib import Path
 
 import pytest
@@ -415,3 +418,26 @@ def test_a_kept_fill_notes_only_its_own_tracks_turn(
     assert copy.count("recovered") == 1
     assert "**Me | 00:00:02**\n[Includes speech recovered" in copy
     assert "**Speaker 1 | 00:00:02**\ntalk" in copy
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_no_reader_exits_2_not_a_hang(tmp_path: Path) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    os.mkfifo(out)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert result.stdout == ""
+    assert stat.S_ISFIFO(out.lstat().st_mode)
