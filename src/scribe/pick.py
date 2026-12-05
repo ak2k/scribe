@@ -174,8 +174,13 @@ def _folded(token: str) -> str:
     return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
+def _read(text: str) -> list[str]:
+    """Split text into the tokens the comparison sees, before fillers go: "%" reads as "percent"."""
+    return norm_tokens(digitize(text.replace("%", " percent")))
+
+
 def _spoken(text: str) -> list[str]:
-    tokens = norm_tokens(digitize(text.replace("%", " percent")))
+    tokens = _read(text)
     expanded = [
         part
         for token in tokens
@@ -598,8 +603,11 @@ def _joined(words: Sequence[Word]) -> str:
 
 
 def _spoken_count(words: Sequence[Word], held: range) -> int:
-    """Count the words held that were said: Parakeet writes some punctuation as a word."""
-    return sum(1 for index in held if norm_tokens(words[index].text))
+    """Count the words held that were said: Parakeet writes some punctuation as a word.
+
+    A word counts when the comparison (`_spoken`) sees a token in it, fillers included.
+    """
+    return sum(1 for index in held if _read(words[index].text))
 
 
 def surplus(mine: str, theirs: str) -> int:
@@ -745,8 +753,8 @@ def pick_readings(
         The picking. Its transcript has the reference's words at each spot
         picked for them, `_apply`'s way, save where they hold GUARDED_DROP
         or more fewer spoken words than the transcript's, a word of bare
-        punctuation not being one: that pick is guarded and keeps the
-        transcript's. Where the chunk's reply was used and they hold
+        punctuation other than "%" not being one: that pick is guarded and
+        keeps the transcript's. Where the chunk's reply was used and they hold
         RESTORED_ADD or more words more, fillers and repeats aside, and more
         spoken words too, they are put in whatever was picked: the spot is
         restored. Every other word is as it was, its text rebuilt from its
