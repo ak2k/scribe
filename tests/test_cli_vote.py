@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import stat
@@ -12,11 +13,14 @@ import pytest
 from typer.testing import CliRunner
 
 from scribe.cli import app
+from scribe.outputs import prove_writable
 from scribe.schema import Engine, Source, Transcript, Word
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
     from pathlib import Path
+
+    from scribe.outputs import OutputPlan
 
 runner = CliRunner()
 # A reader as `cat` is one: in open() until a writer comes, then reading to the first end of file.
@@ -252,3 +256,46 @@ def test_an_out_that_is_a_fifo_with_a_waiting_reader_gets_the_transcript(tmp_pat
     assert result.exit_code == 0, result.output
     assert result.stdout == f"{out}\n"
     assert read == plain.read_bytes()
+
+
+@contextlib.contextmanager
+def _hang_fails() -> Generator[None]:
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_whose_reader_comes_after_the_check_exits_2_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = _inputs(tmp_path)
+    out = tmp_path / "voted.json"
+    os.mkfifo(out)
+    readers: list[int] = []
+
+    def a_reader_comes(plan: OutputPlan) -> None:
+        readers.append(os.open(out, os.O_RDONLY | os.O_NONBLOCK))
+        prove_writable(plan)
+        # The read a reader such as `cat` makes once a writer comes: end of file sends it away.
+        with contextlib.suppress(BlockingIOError):
+            if os.read(readers[-1], 1) == b"":
+                os.close(readers.pop())
+
+    monkeypatch.setattr("scribe.cli.prove_writable", a_reader_comes)
+    with _hang_fails():
+        result = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(out)])
+    for reader in readers:
+        os.close(reader)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stdout == ""

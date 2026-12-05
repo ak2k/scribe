@@ -1676,16 +1676,27 @@ def _fifo_readers_held(plan: OutputPlan) -> Generator[None]:
     prove_writable opens and closes every existing output, and that close is end
     of file to a reader already waiting on a FIFO: the reader leaves, and the
     write that follows blocks with nobody to read it.
+
+    Raises:
+        InputValidationError: A FIFO among the outputs has no reader.
+
     """
     held: list[int] = []
     try:
         for path in plan.paths.values():
             try:
-                if stat.S_ISFIFO(path.stat().st_mode):
-                    held.append(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
-            # Nothing there yet, or a FIFO no reader has open: prove_writable judges both.
+                fifo = stat.S_ISFIFO(path.stat().st_mode)
+            # Nothing there yet, or nothing that can be looked up: prove_writable judges both.
             except OSError:
                 continue
+            if not fifo:
+                continue
+            try:
+                held.append(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+            # Refused at this first open: a reader that comes after it would take
+            # prove_writable's close for end of file.
+            except OSError as exc:
+                raise InputValidationError(f"cannot write {path}: {exc}") from exc
         yield
     finally:
         for descriptor in held:
