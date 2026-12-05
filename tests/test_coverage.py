@@ -869,3 +869,64 @@ def test_fill_that_cannot_write_its_result_exits_two(
     assert (result.exit_code, result.stdout) == (2, "")
     out = tmp_path / "board.filled.json"
     assert result.stderr == f"scribe: cannot write transcript to {out}: disk full\n"
+
+
+def test_a_second_fill_keeps_the_first_fills_spans_in_its_record() -> None:
+    own = _said(("alpha", 0.0), ("omega", 10.0), ("zeta", 20.0))
+    first = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+    second = _transcript(_heard(("four", 13.0), ("five", 14.0), ("six", 15.0)))
+
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    twice, _ = fill_holes(once, second)
+
+    params = twice.engine.params
+    assert json.loads(str(params["fill_ranges"])) == [[3.0, 5.5], [13.0, 15.5]]
+    assert json.loads(str(params["fill_counts"])) == [3, 3]
+
+
+def test_a_second_fill_orders_the_spans_of_both_fills_by_start() -> None:
+    own = _said(("alpha", 0.0), ("omega", 10.0), ("zeta", 20.0))
+    first = _transcript(_heard(("four", 13.0), ("five", 14.0), ("six", 15.0), ("seven", 16.0)))
+    second = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    twice, _ = fill_holes(once, second)
+
+    params = twice.engine.params
+    assert json.loads(str(params["fill_ranges"])) == [[3.0, 5.5], [13.0, 16.5]]
+    assert json.loads(str(params["fill_counts"])) == [3, 4]
+
+
+def test_a_second_fill_records_only_its_own_spans_beside_a_record_without_counts() -> None:
+    own = _said(("alpha", 0.0), ("omega", 10.0), ("zeta", 20.0))
+    first = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+    second = _transcript(_heard(("four", 13.0), ("five", 14.0), ("six", 15.0)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    params = {key: value for key, value in once.engine.params.items() if key != "fill_counts"}
+    bare = once.model_copy(update={"engine": once.engine.model_copy(update={"params": params})})
+
+    twice, _ = fill_holes(bare, second)
+
+    assert json.loads(str(twice.engine.params["fill_ranges"])) == [[13.0, 15.5]]
+    assert json.loads(str(twice.engine.params["fill_counts"])) == [3]
+
+
+@pytest.mark.parametrize(
+    ("ranges", "counts"),
+    [("[[3.0, 5.5]]", "[3, 3]"), ("[[3.0]]", "[3]"), ("not json", "[3]")],
+    ids=["misaligned", "short-pair", "not-json"],
+)
+def test_a_second_fill_records_only_its_own_spans_beside_a_record_it_cannot_read(
+    ranges: str, counts: str
+) -> None:
+    own = _said(("alpha", 0.0), ("omega", 10.0), ("zeta", 20.0))
+    first = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+    second = _transcript(_heard(("four", 13.0), ("five", 14.0), ("six", 15.0)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    params = once.engine.params | {"fill_ranges": ranges, "fill_counts": counts}
+    bad = once.model_copy(update={"engine": once.engine.model_copy(update={"params": params})})
+
+    twice, _ = fill_holes(bad, second)
+
+    assert json.loads(str(twice.engine.params["fill_ranges"])) == [[13.0, 15.5]]
+    assert json.loads(str(twice.engine.params["fill_counts"])) == [3]
