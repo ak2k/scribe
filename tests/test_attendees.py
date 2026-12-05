@@ -49,6 +49,22 @@ def test_a_malformed_attendee_list_is_refused(text: str, complaint: str) -> None
         parse_attendees(text)
 
 
+def test_an_attendee_that_reads_as_a_label_once_display_punctuation_goes_is_refused() -> None:
+    # The variants `scribe merge --me` already refuses: cleanup would read
+    # each as a speaker label.
+    unrefused: list[str] = []
+    for text in ("Bruno, Speaker 1:", "**Speaker 2**, Bruno", "Bruno, speaker ?:", "*Speaker 3*"):
+        try:
+            parse_attendees(text)
+        except InputValidationError as exc:
+            if "looks like a speaker label" not in str(exc):
+                unrefused.append(text)
+        else:
+            unrefused.append(text)
+
+    assert unrefused == []
+
+
 ATTENDEES = ("Alice", "Bruno", "Carol", "Dmitri")
 Run = tuple[int | None, str]
 
