@@ -423,6 +423,20 @@ def test_a_reference_of_as_many_spoken_words_is_not_restored_though_it_says_ten_
     assert not restored(said, heard, Spot(range(1, 11), range(1, 11)))
 
 
+# Each passage's own word count decides it the other way.
+@pytest.mark.parametrize(
+    ("passage", "put_in"),
+    [("uh um er ah eh hmm hm mm like oh erm dogs", False)],
+    ids=["fillers-add-none"],
+)
+def test_the_restore_counts_a_dropped_passage_as_said(passage: str, put_in: bool) -> None:
+    words = passage.split()
+    said, heard = _said("so", "it", "yes"), _said("so", *words, "yes")
+
+    assert (len(words) - 1 >= RESTORED_ADD) is not put_in
+    assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(words)))) is put_in
+
+
 def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
