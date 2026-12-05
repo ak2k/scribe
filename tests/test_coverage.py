@@ -1015,3 +1015,27 @@ def test_a_second_fill_cutting_off_a_word_that_ends_before_it_starts_records_it_
         (7.0, 9.5, "six seven eight"),
         (12.0, 13.5, "two three"),
     ]
+
+
+def test_a_second_fill_just_before_an_earlier_run_moves_its_start_to_its_first_word(
+    tmp_path: Path,
+) -> None:
+    own = _said(("alpha", 0.0), ("omega", 20.0))
+    first = _transcript(_heard(("one", 3.0), ("two", 5.0), ("three", 6.0)))
+    second = _transcript(_heard(("four", 2.0), ("five", 2.6), ("six", 3.5)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    # A pick can put the reference's word in later than the fill's.
+    won = Word(text="won", start=4.0, end=4.5)
+    picked = once.model_copy(
+        update={"words": [won if word.text == "one" else word for word in once.words]}
+    )
+
+    twice, _ = fill_holes(picked, second)
+
+    params = twice.engine.params
+    assert json.loads(str(params["fill_ranges"])) == [[2.0, 4.0], [4.0, 6.5]]
+    assert json.loads(str(params["fill_counts"])) == [3, 3]
+    assert _fill_quotes(twice, tmp_path / "t.json") == [
+        (2.0, 4.0, "four five six"),
+        (4.0, 6.5, "won two three"),
+    ]
