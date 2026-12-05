@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 import shutil
 import subprocess
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -468,8 +469,10 @@ def cut_clips(
 
     A clip starts no earlier than 0 and, when `duration` is known, ends no
     later than it. It is named for its entry's number, padded to 3 digits,
-    and start: 001-000840.m4a. Everything is checked before `directory` is
-    made; an existing one is used only if it is empty.
+    and start: 001-000840.m4a. Everything is checked before anything is made;
+    the clips are cut into a temporary directory beside `directory`, or beside
+    the directory it links to, and moved into place when every cut has
+    succeeded. An existing `directory` is used only if it is empty.
 
     Args:
         entries: The entries to cut a clip for.
@@ -486,7 +489,7 @@ def cut_clips(
         ToolMissingError: ffmpeg is not on PATH.
         InputValidationError: `directory` is not a directory or is not empty,
             or an entry starts at or past the recording's end.
-        ExternalServiceError: ffmpeg failed; the clips cut before it stay.
+        ExternalServiceError: ffmpeg failed; `directory` is left as it was.
 
     """
     if which("ffmpeg") is None:
@@ -497,16 +500,32 @@ def cut_clips(
     ]
     windows = [_window(entry, duration) for entry in entries]
     _check_directory(directory)
+    # A link to an empty directory passes the check, and rename does not replace
+    # a link: the clips go to the directory it names, as they would through it.
+    target = directory.resolve() if directory.is_symlink() else directory
     try:
-        directory.mkdir(exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".{directory.name}.", dir=target.parent))
     except OSError as exc:
         raise InputValidationError(f"cannot make the clips directory {directory}: {exc}") from exc
     # Absolute, so a colon in a relative name is not read as a protocol; -vn, so
     # the picture of a video container is not decoded for nothing; -ss before
     # -i, so ffmpeg seeks rather than decodes its way to the start.
     source = str(audio.absolute())
-    for (_, clip), (start, length) in zip(cuts, windows, strict=True):
-        timing = ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
-        argv = ["ffmpeg", "-nostdin", "-v", "error", *timing, "-i", source, "-vn", "-c:a", "aac"]
-        run_ffmpeg(run, [*argv, str(clip.absolute())])
+    try:
+        # mkdtemp makes it 0o700, where mkdir under the usual umask 022 makes 0o755.
+        staging.chmod(0o755)
+        for (_, clip), (start, length) in zip(cuts, windows, strict=True):
+            timing = ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
+            argv = ["ffmpeg", "-nostdin", "-v", "error", *timing, "-i", source]
+            run_ffmpeg(run, [*argv, "-vn", "-c:a", "aac", str((staging / clip.name).absolute())])
+        # Onto an empty directory, which _check_directory proved it is, rename replaces it.
+        staging.rename(target)
+    except BaseException as exc:
+        # A failed cut leaves `directory` as it was: no clip of this run beside an earlier list.
+        shutil.rmtree(staging, ignore_errors=True)
+        if isinstance(exc, OSError):
+            raise InputValidationError(
+                f"cannot make the clips directory {directory}: {exc}"
+            ) from exc
+        raise
     return dict(cuts)
