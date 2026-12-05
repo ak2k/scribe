@@ -92,8 +92,8 @@ def _texts(result: Transcript) -> list[str]:
 
 
 def _spoken(words: Sequence[Word], held: range) -> int:
-    """Count the words held that were said: a word of bare punctuation was not."""
-    return sum(1 for index in held if norm_tokens(words[index].text))
+    """Count the words held that were said: a word of bare punctuation other than "%" was not."""
+    return sum(1 for index in held if norm_tokens(words[index].text.replace("%", " percent")))
 
 
 def _record(result: Transcript) -> list[list[object]]:
@@ -252,8 +252,17 @@ _COLORS = ("red", "green", "blue", "pink", "gray", "brown", "black", "white", "g
         (_COLORS[:1], ("purple", "violet", "lilac", "plum", "mauve", "puce"), "reference"),
         (_COLORS[:7], ("purple", ",", "violet"), "guarded"),
         ((*_COLORS[:2], ".", *_COLORS[2:5]), ("purple",), "reference"),
+        ((*_COLORS[:3], "%", *_COLORS[3:5]), ("purple",), "guarded"),
     ],
-    ids=["10-to-1", "6-to-1", "6-to-2", "1-to-6", "7-to-2-and-a-comma", "5-and-a-period-to-1"],
+    ids=[
+        "10-to-1",
+        "6-to-1",
+        "6-to-2",
+        "1-to-6",
+        "7-to-2-and-a-comma",
+        "5-and-a-period-to-1",
+        "5-and-a-percent-to-1",
+    ],
 )
 def test_a_reference_pick_dropping_five_words_or_more_keeps_the_transcripts(
     said_as: tuple[str, ...], heard_as: tuple[str, ...], side: str

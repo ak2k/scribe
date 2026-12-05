@@ -296,6 +296,11 @@ class LocalEars:
         """
         tools = self.resolve(recognizers)
         try:
+            # Raises when the working directory is gone and `audio` is relative.
+            source = str(audio.absolute())
+        except OSError as exc:
+            raise EarError(f"cannot find {audio}: {exc}") from exc
+        try:
             # A directory left behind costs disk; failing on it would discard an answer in hand.
             scratch = tempfile.TemporaryDirectory(prefix="scribe-ear-", ignore_cleanup_errors=True)
         except OSError as exc:
@@ -303,7 +308,7 @@ class LocalEars:
         with scratch as workdir:
             samples = Path(workdir) / "audio.f32"
             # Float samples, not the diarizer's 16-bit wav: the vote was measured on these.
-            decode = [tools.ffmpeg, "-nostdin", "-v", "error", "-i", str(audio.absolute()), "-vn"]
+            decode = [tools.ffmpeg, "-nostdin", "-v", "error", "-i", source, "-vn"]
             decode += ["-ac", "1", "-ar", _RATE, "-f", "f32le", str(samples)]
             self._spawn(decode, "ffmpeg", child_env(*TOKENLESS))
             return tuple(

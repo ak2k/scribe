@@ -400,12 +400,17 @@ class ParakeetMlx:
         """Transcribe `audio` and return its words as a transcript.
 
         Raises:
-            ExternalServiceError: `resolve` failed, or the run failed, timed out,
-                or left no readable transcript.
+            ExternalServiceError: `resolve` failed, the temporary directory could
+                not be made, or the run failed, timed out, or left no readable
+                transcript.
 
         """
         executable = self.resolve()
-        with tempfile.TemporaryDirectory(prefix="scribe-parakeet-") as workdir:
+        try:
+            scratch = tempfile.TemporaryDirectory(prefix="scribe-parakeet-")
+        except OSError as exc:
+            raise ExternalServiceError(f"cannot make a temporary directory: {exc}") from exc
+        with scratch as workdir:
             argv = [executable, "--exclude-newer", EXCLUDE_NEWER, "--from", f"{PACKAGE}=={VERSION}"]
             # Absolute, so an audio name that begins with "-" is not read as an option.
             argv += [PACKAGE, str(audio.absolute()), "--model", MODEL, "--output-format", "json"]
@@ -799,14 +804,19 @@ class ParakeetCpp:
         pieces, one at a time, and any piece that fails fails the whole run.
 
         Raises:
-            ExternalServiceError: `resolve` failed, the audio could not finish
-                within `timeout_s`, or a conversion, cut or run failed, timed
-                out, or printed no readable segments.
+            ExternalServiceError: `resolve` failed, the temporary directory could
+                not be made, the audio could not finish within `timeout_s`, or a
+                conversion, cut or run failed, timed out, or printed no readable
+                segments.
 
         """
         tools = self.resolve()
         deadline = time.monotonic() + self.timeout_s
-        with tempfile.TemporaryDirectory(prefix="scribe-parakeet-") as workdir:
+        try:
+            scratch = tempfile.TemporaryDirectory(prefix="scribe-parakeet-")
+        except OSError as exc:
+            raise ExternalServiceError(f"cannot make a temporary directory: {exc}") from exc
+        with scratch as workdir:
             wav = Path(workdir) / "audio.wav"
             # The tool reads flac, mp3, ogg and wav only; every input is converted,
             # so all of them reach it the same way, as the 16 kHz mono it hears.
@@ -815,7 +825,8 @@ class ParakeetCpp:
             argv += ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)]
             self._call(argv, deadline)
             # Whole seconds: the wav's header, tags included, is under one.
-            seconds = wav.stat().st_size // _WAV_BYTES_PER_SECOND
+            size = wav.stat().st_size
+            seconds = size // _WAV_BYTES_PER_SECOND
             starts = _piece_starts(seconds)
             self._check_length(seconds, len(starts), tools.pace)
             if len(starts) == 1:
@@ -827,6 +838,7 @@ class ParakeetCpp:
             engine=Engine(name=CPP_NAME, model=tools.model.name),
             text=" ".join(word.text for word in words),
             words=words,
+            duration=size / _WAV_BYTES_PER_SECOND,
         )
 
 

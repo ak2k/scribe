@@ -1026,6 +1026,14 @@ def test_a_tail_under_a_label_holding_a_line_break_still_carries_the_last_words(
     assert tail == _words(250).split(" ", 50)[50]
 
 
+def test_a_tail_under_a_label_opening_on_a_blank_still_carries_the_last_words() -> None:
+    # Each paragraph is stripped before its label is read, so a label opening
+    # on a blank is found on no line: the tail goes without it.
+    tail = _tail_after([(" Ann", _words(250))])
+
+    assert tail == _words(250).split(" ", 50)[50]
+
+
 def _first_word_of_each_turn(reply: str) -> str:
     return re.sub(r"(<t id=\d+>)(\S+)[^<]*", r"\1\2", reply)
 
@@ -1271,3 +1279,12 @@ def test_a_non_utf8_pairs_file_is_a_caller_error(tmp_path: Path) -> None:
 
     with pytest.raises(InputValidationError, match="cannot read --speakers-file"):
         read_pairs_file(path, "--speakers-file")
+
+
+def test_a_label_the_input_turn_itself_opens_with_is_kept_and_not_counted() -> None:
+    request = _request([("Alice", "we ship on monday"), ("Bob", "Alice: the roadmap is approved")])
+
+    result = clean(request, FakeBackend())
+
+    assert result.text == "Alice: we ship on monday\n\nBob: Alice: the roadmap is approved\n"
+    assert result.stripped_labels == 0

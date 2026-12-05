@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import signal
+import stat
 import subprocess
 from collections import Counter
 from functools import partial
@@ -176,6 +178,19 @@ def test_a_spot_line_names_the_delivered_reading_its_engine_and_the_rejected_one
     assert line == (
         '1. 00:08:40\N{EN DASH}00:08:41 \N{MIDDLE DOT} parakeet-mlx (reference): "say" ] '
         'xai-stt: "said"'
+    )
+
+
+def test_a_reading_is_quoted_with_what_would_render_as_markup_escaped() -> None:
+    found = find_disputes(
+        _transcript([(1.0, 2.0, "*real* <unk>", "__init__ `x` &amp; [1] a\\b", "transcript")]),
+        Path("m.json"),
+    )
+
+    (line,) = _numbered(render_disputes(found))
+    assert line.endswith(
+        'xai-stt (transcript): "\\*real\\* \\<unk>" ] '
+        'parakeet-mlx: "\\_\\_init\\_\\_ \\`x\\` \\&amp; \\[1] a\\\\b"'
     )
 
 
@@ -462,6 +477,85 @@ def test_fill_words_are_credited_to_the_engine_the_fill_took_them_from() -> None
     assert "- Fill reference: gemini-stt gemini-3-pro\n" in render_disputes(found)
 
 
+def test_a_fill_whose_words_a_later_pick_from_another_engine_replaced_credits_both() -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [(3.0, 3.2, "herd", "heard", "reference")],
+        words=words,
+        params={"fill_ranges": "[[3.0, 3.2]]", "fill_reference": "gemini-stt gemini-3-pro"},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == "gemini-stt and parakeet-mlx"
+    assert "filled from gemini-stt and parakeet-mlx: " in render_disputes(found)
+
+
+def test_a_fill_whose_words_a_later_restore_from_another_engine_replaced_credits_both() -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [(3.0, 3.2, "", "heard", "restored")],
+        words=words,
+        params={"fill_ranges": "[[3.0, 3.2]]", "fill_reference": "gemini-stt gemini-3-pro"},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == "gemini-stt and parakeet-mlx"
+    assert "filled from gemini-stt and parakeet-mlx: " in render_disputes(found)
+
+
+@pytest.mark.parametrize(
+    ("row", "reference"),
+    [
+        pytest.param((3.0, 3.2, "herd", "heard", "transcript"), "gemini-stt", id="kept-side"),
+        pytest.param((3.0, 3.2, "herd", "heard", "guarded"), "gemini-stt", id="guarded-side"),
+        pytest.param((3.2, 3.4, "herd", "heard", "reference"), "gemini-stt", id="touching"),
+        pytest.param((5.0, 5.2, "herd", "heard", "reference"), "gemini-stt", id="apart"),
+        pytest.param((3.0, 3.2, "herd", "heard", "reference"), REFERENCE, id="same-engine"),
+    ],
+)
+def test_a_fill_no_reference_pick_row_from_another_engine_overlaps_names_its_own_engine(
+    row: Row, reference: str
+) -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [row],
+        words=words,
+        params={"fill_ranges": "[[3.0, 3.2]]", "fill_reference": reference},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == reference.split(maxsplit=1)[0]
+
+
+@pytest.mark.parametrize(
+    ("row", "ranges"),
+    [
+        pytest.param((3.1, 3.1, "herd", "heard", "reference"), "[[3.0, 3.2]]", id="zero-row"),
+        pytest.param((3.0, 3.2, "herd", "heard", "reference"), "[[3.1, 3.1]]", id="zero-fill"),
+    ],
+)
+def test_a_fill_a_reference_pick_row_shares_only_an_instant_with_names_its_own_engine(
+    row: Row, ranges: str
+) -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [row],
+        words=words,
+        params={"fill_ranges": ranges, "fill_reference": "gemini-stt gemini-3-pro"},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == "gemini-stt"
+
+
 def test_a_record_from_before_restore_existed_is_read(tmp_path: Path) -> None:
     path = tmp_path / "meeting.picked.json"
     old = {"pick_to_reference": 1, "pick_guarded": 0, "pick_unsure": 1, "pick_failed": 0}
@@ -664,13 +758,20 @@ def test_clips_cut_one_per_entry_clamped_to_the_recording_and_linked_by_rank(
     clips = tmp_path / "meeting.disputes.clips"
     names = ["001-000001.m4a", "002-000030.m4a", "003-000058.m4a"]
     windows = [("0.000", "5.000"), ("27.000", "7.000"), ("55.500", "4.500")]
-    assert fake.calls == [
+    assert [call[:-1] for call in fake.calls] == [
         [
             *("ffmpeg", "-nostdin", "-v", "error", "-ss", start, "-t", length, "-i", audio),
-            *("-vn", "-c:a", "aac", str((clips / name).absolute())),
+            *("-vn", "-c:a", "aac"),
         ]
-        for name, (start, length) in zip(names, windows, strict=True)
+        for start, length in windows
     ]
+    # Cut beside the clips directory, in one temporary directory, then moved into place.
+    cut_into = {Path(call[-1]).parent for call in fake.calls}
+    assert len(cut_into) == 1
+    (staging,) = cut_into
+    assert staging != clips.absolute()
+    assert staging.parent == tmp_path.absolute()
+    assert [Path(call[-1]).name for call in fake.calls] == names
     assert sorted(child.name for child in clips.iterdir()) == names
     lines = _numbered((tmp_path / "meeting.disputes.md").read_text(encoding="utf-8"))
     assert [line.rsplit(" \N{MIDDLE DOT} ", 1)[1] for line in lines] == [
@@ -744,6 +845,18 @@ def test_clips_refuse_an_out_that_is_the_audio(
     assert audio.read_bytes() == b"pretend this is audio"
 
 
+def test_an_out_that_is_the_source_audio_is_refused_without_clips(tmp_path: Path) -> None:
+    path = _recording(tmp_path, CLIPPED)
+    audio = tmp_path / "recording.mp3"
+
+    result = _invoke(path, "--out", str(audio))
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.count("\n") == 1
+    assert result.stdout == ""
+    assert audio.read_bytes() == b"pretend this is audio"
+
+
 def test_an_empty_clips_directory_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _ffmpeg(monkeypatch)
     path = _recording(tmp_path, CLIPPED[:1])
@@ -753,6 +866,32 @@ def test_an_empty_clips_directory_is_used(tmp_path: Path, monkeypatch: pytest.Mo
 
     assert result.exit_code == 0, result.output
     assert len(fake.calls) == 1
+
+
+def test_a_clips_directory_that_links_to_an_empty_directory_gets_the_clips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _ffmpeg(monkeypatch)
+    path = _recording(tmp_path, CLIPPED[:1])
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link = tmp_path / "meeting.disputes.clips"
+    link.symlink_to(elsewhere)
+
+    result = _invoke(path, "--clips")
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.calls) == 1
+    assert link.is_symlink()
+    assert link.resolve() == elsewhere.resolve()
+    assert [child.name for child in elsewhere.iterdir()] == ["001-000001.m4a"]
+    assert sorted(child.name for child in tmp_path.iterdir()) == [
+        "elsewhere",
+        "meeting.disputes.clips",
+        "meeting.disputes.md",
+        "meeting.json",
+        "recording.mp3",
+    ]
 
 
 def _refused_before_anything(result: Result, fake: Ffmpeg, tmp_path: Path) -> None:
@@ -1015,3 +1154,67 @@ def test_every_row_is_listed_exactly_once_by_band_then_time(
     keys = [(entry.band, entry.start, entry.end) for entry in entries]
     assert keys == sorted(keys)
     assert len(_numbered(render_disputes(found))) == len(entries)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_no_reader_exits_2_without_clips(tmp_path: Path) -> None:
+    path = tmp_path / "meeting.json"
+    _transcript([(1.0, 2.0, "cat", "hat", "transcript")]).dump(path)
+    listed = tmp_path / "list.md"
+    os.mkfifo(listed)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        result = _invoke(path, "--out", str(listed))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {listed}: "), result.stderr
+    assert stat.S_ISFIFO(listed.lstat().st_mode)
+
+
+def test_a_rerun_whose_second_clip_fails_leaves_the_earlier_list_and_no_new_clip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _ffmpeg(monkeypatch)
+    path = _recording(tmp_path, CLIPPED)
+    earlier = tmp_path / "meeting.disputes.md"
+    earlier.write_text("the earlier run's list\n", encoding="utf-8")
+    succeeded = fake.run
+
+    def second_fails(argv: list[str], **settings: object) -> subprocess.CompletedProcess[str]:
+        if fake.calls:
+            fake.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="Invalid data")
+        return succeeded(argv, **settings)
+
+    cut = partial(disputes.cut_clips, run=second_fails, which=lambda _name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr("scribe.cli.cut_clips", cut)
+
+    result = _invoke(path, "--clips")
+
+    assert result.exit_code == 2, result.output
+    assert len(fake.calls) == 2
+    assert earlier.read_text(encoding="utf-8") == "the earlier run's list\n"
+    assert sorted(child.name for child in tmp_path.iterdir()) == [
+        "meeting.disputes.md",
+        "meeting.json",
+        "recording.mp3",
+    ]
+
+
+def test_the_help_and_the_readme_say_a_failed_cut_leaves_the_directory_as_it_was() -> None:
+    help_text = " ".join(runner.invoke(app, ["disputes", "--help"]).output.split())
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8").split()
+    )
+
+    assert "A failed cut exits 2 too: it leaves the clips directory" in help_text
+    assert "the clips cut before it stay" not in help_text
+    assert "A failed cut leaves the clips directory and any earlier list as they were." in readme

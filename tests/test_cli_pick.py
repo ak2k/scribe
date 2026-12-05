@@ -13,7 +13,7 @@ from scribe.claude_cli import ClaudeCliBackend
 from scribe.cli import app
 from scribe.ear import FAILED, RECOGNIZERS, LocalEars
 from scribe.pick import DEFAULT_PICK_MODEL, PICK_PROMPT_VERSION, system_prompt
-from scribe.schema import Transcript, Word
+from scribe.schema import Source, Transcript, Word
 from tests.cleanup_fakes import patch_backend
 from tests.diarizer_fakes import FakeWorker, found
 from tests.pick_fakes import answering, choosing, numbered, transcript
@@ -363,6 +363,26 @@ def test_inputs_not_both_recording_different_audio_are_picked(
 
     assert result.exit_code == 0, result.output
     assert len(made[0].calls) == 1
+
+
+def test_an_out_that_is_the_source_audio_is_refused_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = _patch(monkeypatch)
+    said, heard = _inputs(tmp_path)
+    audio = tmp_path / "meeting.mp3"
+    audio.write_bytes(b"pretend this is audio")
+    Transcript.load(said).model_copy(update={"source": Source(kind="audio", ref=str(audio))}).dump(
+        said
+    )
+
+    result = runner.invoke(app, ["pick", str(said), str(heard), "--out", str(audio)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.count("\n") == 1
+    assert result.stdout == ""
+    assert made == []
+    assert audio.read_bytes() == b"pretend this is audio"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
@@ -965,3 +985,9 @@ def test_with_no_spot_to_hear_no_recognizer_runs(
         key.startswith("ear_")
         for key in Transcript.load(tmp_path / "meeting.picked.json").engine.params
     )
+
+
+def test_the_pick_help_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
+    text = " ".join(runner.invoke(app, ["pick", "--help"], terminal_width=200).stdout.split())
+
+    assert "counted as said (a spelled-out number word by word), fillers and repeats aside" in text

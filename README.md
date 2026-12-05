@@ -24,7 +24,9 @@ or adds a word of xAI's only where both agree. Three or more words added in a
 row inside a pause of 2 s or more in xAI's words get no speaker (`turns` labels
 them `Speaker ?`), since xAI may have dropped another speaker's turn there.
 `--out` holds the voted transcript, and each engine's own goes beside it
-(`talk.parakeet.json`, `talk.xai.json`, `talk.gemini.json`). It needs local
+(`talk.parakeet.json`, `talk.xai.json`, `talk.gemini.json`). A run that fails
+after writing one of them removes an earlier run's `--out`, so it does not sit
+beside files it was not voted from. It needs local
 Parakeet (below), `ffmpeg` and `GEMINI_API_KEY` as well, sends the audio to
 Google too, and adds about $0.55 per audio hour, capped by `--max-usd`
 (default $3).
@@ -58,7 +60,9 @@ Parakeet cannot run, or hears no words where xAI heard some, the holes are
 checked by loudness, as `scribe gaps` does.
 The cross-check never changes the exit code, and a failure in it keeps xAI's
 transcript. With `--vote` the voted words are filled the same way.
-`--no-cross-check` skips it. `scribe fill TRANSCRIPT REFERENCE` runs the fill
+`--no-cross-check` skips it. Without `--vote`, so does an `--out` that exists
+and is not a regular file (`/dev/null`, a FIFO), with one line on stderr.
+`scribe fill TRANSCRIPT REFERENCE` runs the fill
 on transcripts already written. `scribe pick TRANSCRIPT REFERENCE` has a model
 pick, at each spot where the two disagree, which of their two readings was
 said, from the conversation around it (`--context` adds background such as who
@@ -70,13 +74,13 @@ filled words against Parakeet's (`--pick-model`, default opus, and
 the transcript's words, not the audio, go to Anthropic through `claude`. Where
 the reading picked has 5 or more fewer words than the transcript's, the pick
 is guarded and the transcript's words stay. Where Parakeet's reading is 10 or
-more words longer than the transcript's, fillers and repeats aside, its words
-go in whatever the model picks: the spot is restored. The pick never changes
-the exit code; a failure in it, such as no `claude` on PATH, ends in one line
-(a retried `claude` call is logged as a warning before it) and keeps the
-filled words. It does not run with `--vote` or `--no-cross-check`, or where
-Parakeet cannot run, and `--pick-context` with `--no-pick`, `--vote` or
-`--no-cross-check` exits 2.
+more words longer than the transcript's, counted as said (a spelled-out number
+word by word), fillers and repeats aside, its words go in whatever the model
+picks: the spot is restored. The pick never changes the exit code; a failure
+in it, such as no `claude` on PATH, ends in one line (a retried `claude` call
+is logged as a warning before it) and keeps the filled words. It does not run
+with `--vote` or `--no-cross-check`, or where Parakeet cannot run, and
+`--pick-context` with `--no-pick`, `--vote` or `--no-cross-check` exits 2.
 
 `scribe disputes talk.transcript.json` writes `talk.disputes.md`: every spot
 the pick recorded, and every span the fill filled or could not repair, each
@@ -93,6 +97,7 @@ entries are ranked so the likeliest errors come first:
 `--clips` also cuts each entry's audio, 3 s on each side, into
 `talk.disputes.clips/`, and each entry names its clip; it needs `ffmpeg`, and
 reads `--audio` or the source audio, which must match its recorded sha256.
+A failed cut leaves the clips directory and any earlier list as they were.
 Not listed: short stretches only one engine heard, unless the fill filled or
 flagged them, and words both got wrong the same way. Unlisted text is
 unverified. The command sends nothing over the network.

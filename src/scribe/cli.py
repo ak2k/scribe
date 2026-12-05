@@ -65,7 +65,7 @@ from scribe.errors import (
 from scribe.fidelity import check_fidelity
 from scribe.gaps import check_gaps, clock, format_gap
 from scribe.log import configure
-from scribe.outputs import plan_outputs, prove_writable, sibling
+from scribe.outputs import OutputPlan, plan_outputs, prove_writable, sibling
 from scribe.parakeet import parakeet_backend
 from scribe.pick import (
     DEFAULT_PICK_MODEL,
@@ -130,7 +130,6 @@ if TYPE_CHECKING:
     from scribe.coverage import Fill
     from scribe.diarizer import Diarization
     from scribe.fidelity import Fidelity
-    from scribe.outputs import OutputPlan
     from scribe.pick import Picking, Side
     from scribe.schema import Word
     from scribe.speakers import Relabeling
@@ -448,6 +447,8 @@ def transcribe(
             # Accepted, rather than holding a 500 MB upload in memory to hash it.
             digest = _sha256(audio_path)
             transcript = xai(Source(kind="audio", ref=str(audio_path), sha256=digest))
+            # Told before the write: a FIFO's reader can remove its name once it has read.
+            kept = _kept_as_is(plan["--out"]) if cross_check else None
             try:
                 transcript.dump(plan["--out"])
             # ValueError too: `model_dump_json` raises PydanticSerializationError, a
@@ -462,16 +463,35 @@ def transcribe(
         spoken = "audio" if transcript.duration is None else f"{transcript.duration:.1f} s of audio"
         typer.echo(f"transcribed {spoken} in {time.monotonic() - started:.1f} s", err=True)
         picked = None
-        if cross_check:
-            checked = _cross_check(audio_path, transcript, plan["--out"], inputs)
+        written = plan["--out"]
+        if kept is not None:
+            # Not _warn: folding whitespace would misname a path that holds a run of spaces.
+            typer.echo(f"scribe: not cross-checking: {kept}", err=True)
+        elif cross_check:
+            checked = _cross_check(audio_path, transcript, written, inputs)
             if pick and checked is not None:
-                picked = _pick(*checked, plan["--out"], model=pick_model, context=pick_context)
+                picked = _pick(*checked, written, model=pick_model, context=pick_context)
         _list_disputes(picked, plan["--out"], inputs)
     typer.echo(str(plan["--out"]))
 
 
 def _warn(message: str) -> None:
     typer.echo(f"scribe: {' '.join(message.split())}", err=True)
+
+
+def _kept_as_is(out: Path) -> str | None:
+    """Say in one line why the cross-check must leave `out` as written; None if it may."""
+    # The fill and the pick swap a temporary file in over --out, which would
+    # turn a FIFO or a device into a plain file.
+    shown = "".join(char if char.isprintable() else ascii(char)[1:-1] for char in str(out))
+    try:
+        mode = out.stat().st_mode
+    except FileNotFoundError:
+        return None
+    # The cross-check is optional; a file of a kind that cannot be told may be a FIFO.
+    except OSError as exc:
+        return f"cannot look up {shown}: {exc}"
+    return None if stat.S_ISREG(mode) else f"{shown} is not a regular file"
 
 
 def _replace(transcript: Transcript, path: Path) -> None:
@@ -1117,6 +1137,25 @@ def _source_audio(source: Source, audio: Path | None) -> Path:
     return path
 
 
+def _recording_inputs(source: Source, audio: Path | None = None) -> dict[str, Path]:
+    """The recording a command only reads, named so plan_outputs refuses an --out that is it.
+
+    Only the path is planned: nothing here opens the file, so a recording that
+    is missing, or not the transcript's, is left to the command that needs it.
+    """
+    if audio is not None:
+        return {"the audio file": audio}
+    if source.kind != "audio":
+        return {}
+    path = Path(source.ref)
+    try:
+        found = path.exists()
+    except OSError:
+        # Raised, not False, for a path under a directory this user cannot search.
+        return {}
+    return {"the audio file": path} if found else {}
+
+
 def _name_from_audio(
     words: Sequence[Word],
     speakers: list[int | None],
@@ -1341,7 +1380,15 @@ def _turns_input(path: Path) -> Transcript:
     transcript = Transcript.load(path)
     if not transcript.turns:
         raise InputValidationError(f"{path} has no turns; run `scribe turns` on it first")
+    for turn in transcript.turns:
+        _reject_line_break(turn.speaker, f"a turn speaker in {path}")
     return transcript
+
+
+def _reject_line_break(label: str, where: str) -> None:
+    """Refuse a speaker label holding a line break: no one line carries it whole."""
+    if label and label.splitlines() != [label]:
+        raise InputValidationError(f"{where} holds a line break: {label!r}")
 
 
 def _pairs(items: list[str], path: Path | None, *, option: str, file_option: str) -> dict[str, str]:
@@ -1474,11 +1521,14 @@ def cleanup(
         if front is not None and curated is None:
             raise InputValidationError("--front needs --curated")
         transcript = _turns_input(input_path)
+        speaker_key = _pairs(
+            speaker, speakers_file, option="--speaker", file_option="--speakers-file"
+        )
+        for name in speaker_key.values():
+            _reject_line_break(name, "a --speaker name")
         request = CleanupRequest(
             turns=transcript.turns,
-            speaker_key=_pairs(
-                speaker, speakers_file, option="--speaker", file_option="--speakers-file"
-            ),
+            speaker_key=speaker_key,
             glossary=_pairs(
                 glossary, glossary_file, option="--glossary", file_option="--glossary-file"
             ),
@@ -1498,6 +1548,7 @@ def cleanup(
             inputs["the --glossary-file"] = glossary_file
         if front is not None:
             inputs["the --front file"] = front
+        inputs.update(_recording_inputs(transcript.source))
         outputs = {"--out": destination, "sidecar": _sidecar(destination)}
         if curated is not None:
             outputs["--curated"] = curated
@@ -1612,6 +1663,79 @@ def _voter(path: Path, role: str, *, ordered: bool) -> Transcript:
     return transcript
 
 
+def _one_recording(*loaded: tuple[str, Path, Transcript]) -> None:
+    """Refuse inputs that record different audio sha256; one without a sha256 is not compared."""
+    first: tuple[str, Path, str] | None = None
+    for role, path, transcript in loaded:
+        digest = transcript.source.sha256
+        if not digest:
+            continue
+        if first is None:
+            first = (role, path, digest)
+        elif digest != first[2]:
+            raise InputValidationError(
+                f"{role} {path} was made from other audio than {first[0]} {first[1]}: "
+                "their sha256 differ"
+            )
+
+
+@contextmanager
+def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
+    """Prove `plan`'s outputs writable, and hold each FIFO among them open while the body runs.
+
+    Yields each FIFO's descriptor by label, for the body to write through. A
+    FIFO is opened once, and that open is its proof: a close is end of file to
+    a reader already waiting on it, and reopened, a FIFO whose reader has left
+    blocks its writer.
+
+    Raises:
+        InputValidationError: A FIFO among the outputs has no reader, or
+            prove_writable refuses another output.
+
+    """
+    held: dict[str, int] = {}
+    try:
+        for label, path in plan.paths.items():
+            try:
+                fifo = stat.S_ISFIFO(path.stat().st_mode)
+            # Nothing there yet, or nothing that can be looked up: prove_writable judges both.
+            except OSError:
+                continue
+            if not fifo:
+                continue
+            try:
+                held[label] = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+                # Blocking for the write: a transcript larger than the pipe waits for the reader.
+                os.set_blocking(held[label], True)
+                fifo = stat.S_ISFIFO(os.fstat(held[label]).st_mode)
+            # Refused here, not left to prove_writable: a reader that came after
+            # this open would take that one's close for end of file.
+            except OSError as exc:
+                raise InputValidationError(f"cannot write {path}: {exc}") from exc
+            # A file put in the FIFO's place since the look is written through
+            # its path, which truncates it; this descriptor would not.
+            if not fifo:
+                os.close(held.pop(label))
+        prove_writable(
+            OutputPlan({label: path for label, path in plan.paths.items() if label not in held})
+        )
+        yield held
+    finally:
+        for descriptor in held.values():
+            os.close(descriptor)
+
+
+def _dump(transcript: Transcript, path: Path, fifo: int | None) -> None:
+    """Write `transcript` to `path` as Transcript.dump does, through `fifo` if one is held."""
+    text = transcript.model_dump_json(indent=2) + "\n"
+    # Non-blocking: a FIFO put at `path` during the run may have no reader.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK
+    descriptor = os.open(path, flags, 0o666) if fifo is None else fifo
+    with os.fdopen(descriptor, "w", encoding="utf-8", closefd=fifo is None) as stream:
+        os.set_blocking(descriptor, True)
+        stream.write(text)
+
+
 @app.command()
 def vote(
     backbone_path: Path = typer.Argument(
@@ -1649,20 +1773,26 @@ def vote(
         backbone = _voter(backbone_path, "BACKBONE", ordered=False)
         primary = _voter(primary_path, "PRIMARY", ordered=True)
         secondary = _voter(secondary_path, "SECONDARY", ordered=True)
+        _one_recording(
+            ("BACKBONE", backbone_path, backbone),
+            ("PRIMARY", primary_path, primary),
+            ("SECONDARY", secondary_path, secondary),
+        )
         destination = sibling(backbone_path, ".voted.json") if out is None else out
         plan = plan_outputs(
             {"--out": destination},
             {"BACKBONE": backbone_path, "PRIMARY": primary_path, "SECONDARY": secondary_path},
         )
-        voted = vote_transcripts(backbone, primary, secondary)
-        try:
-            voted.dump(plan["--out"])
-        # ValueError too: `model_dump_json` raises PydanticSerializationError, a
-        # ValueError, on text that UTF-8 cannot encode.
-        except (OSError, ValueError) as exc:
-            raise InputValidationError(
-                f"cannot write transcript to {plan['--out']}: {exc}"
-            ) from exc
+        with _proven_outputs(plan) as fifos:
+            voted = vote_transcripts(backbone, primary, secondary)
+            try:
+                _dump(voted, plan["--out"], fifos.get("--out"))
+            # ValueError too: `model_dump_json` raises PydanticSerializationError, a
+            # ValueError, on text that UTF-8 cannot encode.
+            except (OSError, ValueError) as exc:
+                raise InputValidationError(
+                    f"cannot write transcript to {plan['--out']}: {exc}"
+                ) from exc
     except AppError as exc:
         _fail(exc)
 
@@ -1750,13 +1880,14 @@ def merge(
             )
         destination = sibling(mic_path, ".merged.json") if out is None else out
         plan = plan_outputs({"--out": destination}, {"MIC": mic_path, "APP": app_path})
-        merged = merge_tracks(mic_file, app_file, me=me, offset=offset)
-        try:
-            merged.transcript.dump(plan["--out"])
-        except (OSError, ValueError) as exc:
-            raise InputValidationError(
-                f"cannot write transcript to {plan['--out']}: {exc}"
-            ) from exc
+        with _proven_outputs(plan) as fifos:
+            merged = merge_tracks(mic_file, app_file, me=me, offset=offset)
+            try:
+                _dump(merged.transcript, plan["--out"], fifos.get("--out"))
+            except (OSError, ValueError) as exc:
+                raise InputValidationError(
+                    f"cannot write transcript to {plan['--out']}: {exc}"
+                ) from exc
     except AppError as exc:
         _fail(exc)
 
@@ -1834,7 +1965,12 @@ def fill_command(
         reference = _one_track(Transcript.load(reference_path), f"REFERENCE {reference_path}")
         destination = sibling(transcript_path, ".filled.json") if out is None else out
         plan = plan_outputs(
-            {"--out": destination}, {"TRANSCRIPT": transcript_path, "REFERENCE": reference_path}
+            {"--out": destination},
+            {
+                "TRANSCRIPT": transcript_path,
+                "REFERENCE": reference_path,
+                **_recording_inputs(transcript.source),
+            },
         )
         filled, fill = fill_holes(transcript, reference)
         try:
@@ -2022,10 +2158,10 @@ def pick_command(
     speaker of the nearest word replaced, unless they are 5 or more fewer
     than TRANSCRIPT's: that pick is guarded and TRANSCRIPT's words stay, as a
     wrong removal loses speech. Where REFERENCE's reading is 10 or more words
-    longer than TRANSCRIPT's, fillers and repeats aside, its words go in the
-    same way whatever the model picks, but with no speaker: the spot is
-    restored, as keeping the shorter loses speech. Every other word stays as
-    it was.
+    longer than TRANSCRIPT's, counted as said (a spelled-out number word by
+    word), fillers and repeats aside, its words go in the same way whatever
+    the model picks, but with no speaker: the spot is restored, as keeping the
+    shorter loses speech. Every other word stays as it was.
     The result records each spot and its pick in its engine params, and has
     no turns: run `scribe turns` on it next.
 
@@ -2065,7 +2201,12 @@ def pick_command(
         # Either input alone may record the sha256 of the one recording both are of.
         recording = ours or theirs
         destination = sibling(transcript_path, ".picked.json") if out is None else out
-        inputs = {"TRANSCRIPT": transcript_path, "REFERENCE": reference_path}
+        # The source audio as the transcript names it, besides --audio below.
+        inputs = {
+            "TRANSCRIPT": transcript_path,
+            "REFERENCE": reference_path,
+            **_recording_inputs(transcript.source),
+        }
         if sides_from is not None:
             inputs["PICKED"] = sides_from
         if audio is not None:
@@ -2154,8 +2295,8 @@ def disputes_command(
     an unwritable output, --audio without --clips, or, with --clips, audio
     that is missing or not TRANSCRIPT's, no ffmpeg, a clips directory that is
     not empty, or an entry that starts at or past the audio's end, all found
-    before anything is written. A failed cut exits 2 too: the clips cut before
-    it stay, and no list is written.
+    before anything is written. A failed cut exits 2 too: it leaves the clips
+    directory and any earlier list as they were, and writes no list.
     """
     try:
         if audio is not None and not clips:
@@ -2167,12 +2308,15 @@ def disputes_command(
         recording = _source_audio(transcript.source, audio) if clips else None
         if recording is not None:
             inputs["the audio file"] = recording
+        else:
+            inputs.update(_recording_inputs(transcript.source))
         plan = plan_outputs({"--out": destination}, inputs)
+        # Every run, before the clips and the write: a list that cannot be
+        # written after the clips leaves a clips directory that blocks the next
+        # run, and opening a FIFO nobody reads blocks forever.
+        prove_writable(plan)
         linked: dict[int, Path] = {}
         if recording is not None:
-            # Before the clips: a list that cannot be written after them leaves
-            # a clips directory that blocks the next run.
-            prove_writable(plan)
             # Beside --out, never planned with it: plan_outputs refuses a
             # directory that exists, where an empty one is fine here.
             directory = clips_directory(plan["--out"])

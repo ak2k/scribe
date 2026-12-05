@@ -26,6 +26,7 @@ from pydantic.alias_generators import to_camel
 
 from scribe.errors import AppError, ExternalServiceError, InputValidationError, SpendCapError
 from scribe.schema import Engine, FiniteFloat, Transcript, Word
+from scribe.vote import first_decrease
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping, Sequence
@@ -672,17 +673,27 @@ def transcribe(
 
     Raises:
         InputValidationError: `max_usd` is not a finite amount above 0, or the
-            anchor has no words.
+            anchor has no words or a word that starts before the word ahead of it.
         SpendCapError: the expected cost, or an attempt's worst case, passes `max_usd`.
-        ExternalServiceError: ffprobe or ffmpeg failed, a request failed, or a
-            chunk's reply was unusable twice.
+        ExternalServiceError: ffprobe or ffmpeg failed, the temporary directory
+            cannot be made, a request failed, or a chunk's reply was unusable twice.
 
     """
     if not anchor.words:
         raise InputValidationError("the --anchor transcript has no words to time against")
+    if (index := first_decrease(anchor.words)) is not None:
+        raise InputValidationError(
+            f"the --anchor transcript's word {index} starts at {anchor.words[index].start:.1f} s, "
+            f"before word {index - 1} at {anchor.words[index - 1].start:.1f} s; "
+            "word starts must not decrease"
+        )
     planned = preflight(audio, max_usd, run)
     spend = Spend(max_usd)
-    with tempfile.TemporaryDirectory(prefix="scribe-gemini-") as workdir:
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix="scribe-gemini-")
+    except OSError as exc:
+        raise ExternalServiceError(f"cannot make a temporary directory: {exc}") from exc
+    with scratch as workdir:
         paths = _cut(audio, planned.chunks, Path(workdir), run)
         _logger().info(
             "gemini.preflight",

@@ -336,6 +336,8 @@ def test_no_flip_goes_away_from_a_reading_holding_a_capitalized_background_word_
         ("so Ed's queue grew", "so IT's queue grew", "IT's queue is long.", "reference"),
         ("we asked Mae today", "we asked May today", "May joins the call.", "reference"),
         ("we met O'Brian today", "we met O'Brien today", "With Siobhan O\u2019Brien.", "reference"),
+        # A possessive in the background guards its name.
+        ("we met Kago today", "we met Keigo today", "Keigo's team leads.", "reference"),
     ],
 )
 def test_only_a_name_or_term_of_the_background_holds_a_flip_wherever_it_sits(
@@ -356,6 +358,98 @@ def test_only_a_name_or_term_of_the_background_holds_a_flip_wherever_it_sits(
     assert sides == (delivered,)
     held = ["context"] if delivered == "reference" else []
     assert json.loads(str(params["ear_record"]))[0][3:] == held
+
+
+def test_a_possessive_of_a_background_name_holds_a_flip() -> None:
+    # Both ears heard "Kago's"; the pick's "Keigo's" is the background's "Keigo" with 's.
+    flipped: list[str] = []
+    for apostrophe in ("'", "\u2019"):
+        said = _timed(f"we met Kago{apostrophe}s team today")
+        heard = _timed(f"we met Keigo{apostrophe}s team today")
+        text = (f"we met Kago{apostrophe}s team today",)
+
+        sides, params = vote(
+            transcript(said),
+            transcript(heard),
+            find_spots(said, heard),
+            ["reference"],
+            _heard(text, text),
+            background="People: Keigo",
+        )
+
+        if sides != ("reference",) or json.loads(str(params["ear_record"]))[0][3:] != ["context"]:
+            flipped.append(apostrophe)
+
+    assert flipped == []
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_a_possessive_of_a_background_name_ending_in_a_period_holds_a_flip(
+    apostrophe: str,
+) -> None:
+    # Both ears heard "J.D.'s"; the pick's "J.R.'s" is the background's "J.R." with 's.
+    said, heard = _timed(f"we met J.D.{apostrophe}s team"), _timed(f"we met J.R.{apostrophe}s team")
+    text = (f"we met J.D.{apostrophe}s team",)
+
+    sides, params = vote(
+        transcript(said),
+        transcript(heard),
+        find_spots(said, heard),
+        ["reference"],
+        _heard(text, text),
+        background="People: J.R.",
+    )
+
+    assert sides == ("reference",)
+    assert json.loads(str(params["ear_record"]))[0][3:] == ["context"]
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "background"),
+    [
+        ("so Keigo's going now", "so Keigo is going now", "People: Keigo"),
+        ("so IT's queue grew", "so IT queue grew", "IT owns the servers."),
+        ("we met Keigo team today", "we met Keigo's team today", "Keigo's team leads"),
+    ],
+    ids=["possessive-heard", "acronym-possessive-heard", "possessive-in-background"],
+)
+def test_a_flip_between_a_name_as_written_and_its_possessive_still_holds(
+    said: str, heard: str, background: str
+) -> None:
+    # Both readings hold the name once "'s" is dropped; as written, only the pick's does.
+    words, other = _timed(said), _timed(heard)
+    text = (said,)
+
+    sides, params = vote(
+        transcript(words),
+        transcript(other),
+        find_spots(words, other),
+        ["reference"],
+        _heard(text, text),
+        background=background,
+    )
+
+    assert sides == ("reference",)
+    assert json.loads(str(params["ear_record"]))[0][3:] == ["context"]
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_a_background_possessive_holds_no_flip_to_itself(apostrophe: str) -> None:
+    # Both ears heard the background's own "Trader Joe's" over the pick's "Trader Joe".
+    said, heard = _timed("we shop at Trader Joe's today"), _timed("we shop at Trader Joe today")
+    text = ("we shop at Trader Joe's today",)
+
+    sides, params = vote(
+        transcript(said),
+        transcript(heard),
+        find_spots(said, heard),
+        ["reference"],
+        _heard(text, text),
+        background=f"Shops: Trader Joe{apostrophe}s",
+    )
+
+    assert sides == ("transcript",)
+    assert json.loads(str(params["ear_record"]))[0][3:] == []
 
 
 @pytest.mark.parametrize("apostrophe", ["'", "\u2019"])

@@ -126,16 +126,34 @@ def test_disjoint_texts_drop_nothing() -> None:
     assert (merged.dropped, merged.offset) == ((), 0.0)
 
 
-def test_a_step_back_keeps_its_order_and_is_counted() -> None:
+def test_a_step_back_is_placed_at_its_start_and_is_counted() -> None:
     mic = _side(("Hello", 3.0), ("there", 0.5), ("friend", 3.5))
 
     merged = _merge(mic, APP).transcript
 
-    assert [w.text for w in merged.words if w.track == 0] == ["Hello", "there", "friend"]
+    assert [w.text for w in merged.words if w.track == 0] == ["there", "Hello", "friend"]
     assert (merged.engine.params["merge_mic_moved"], merged.engine.params["merge_app_moved"]) == (
         2,
         0,
     )
+
+
+def test_a_mic_step_back_is_placed_at_its_start_and_the_app_keeps_its_order() -> None:
+    # xAI listed "late" after "then" but timed it 8 s earlier; the mic has one
+    # speaker, so its start, not its list position, places it.
+    mic = _side(("Hello", 0.5), ("then", 9.5), ("late", 1.5), ("bye", 9.8))
+    said = [("so", 1.0, 3), ("plan", 1.2, 4), ("the", 1.1, 3), ("is", 1.3, 4)]
+    app = APP.model_copy(
+        update={
+            "words": [Word(text=t, start=s, end=s + 0.1, speaker=k) for t, s, k in said],
+            "text": " ".join(t for t, _, _ in said),
+        }
+    )
+
+    merged = _merge(mic, app).transcript
+
+    assert [w.text for w in merged.words if w.track == 0] == ["Hello", "late", "then", "bye"]
+    assert [w.text for w in merged.words if w.track == APP_TRACK] == ["so", "plan", "the", "is"]
 
 
 def test_a_step_back_settles_each_app_word_as_the_app_alone_does() -> None:
@@ -284,10 +302,10 @@ def test_app_words_stay_and_mic_words_are_kept_or_dropped(
     assert Counter(kept + [fields(d.word) for d in merged.dropped]) == Counter(
         map(fields, mic.words)
     )
-    # Each side keeps its own order; where neither steps back, so does the whole.
+    # The app keeps its own order, the mic its start order; where neither
+    # steps back, so does the whole.
     assert [fields(w) for w in words if w.track == 1] == list(map(fields, app.words))
-    remaining = iter(map(fields, mic.words))
-    assert all(word in remaining for word in kept)
+    assert [word[1] for word in kept] == sorted(word[1] for word in kept)
     if all(s == sorted(s) for s in ([w.start for w in mic.words], [w.start for w in app.words])):
         assert [w.start for w in words] == sorted(w.start for w in words)
     assert merged.offset == offset

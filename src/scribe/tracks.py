@@ -146,11 +146,11 @@ def merge_tracks(
 ) -> Merged:
     """Merge the two sides of a call, dropping the mic's copies of the app's words.
 
-    Words are paired in start order, but each side keeps its own word order
-    in the result, which turns settles its speakers in. A mic word is a bleed copy
-    when an app word of the same key, not already answering for another,
-    starts within BLEED_WINDOW_S of it once `offset`, how much later the mic
-    runs than the app, is taken off.
+    Words are paired in start order. The app keeps its own word order in the
+    result, which turns settles its speakers in; the mic, one speaker, is placed
+    by start. A mic word is a bleed copy when an app word of the same key, not
+    already answering for another, starts within BLEED_WINDOW_S of it once
+    `offset`, how much later the mic runs than the app, is taken off.
 
     Raises:
         InputValidationError: a side's fill record is malformed.
@@ -167,11 +167,12 @@ def merge_tracks(
     copied = {mic_order[at] for at in copies}
     kept = [
         word.model_copy(update={"speaker": me_id, "track": MIC})
-        for index, word in enumerate(mic.transcript.words)
+        for index, word in zip(mic_order, mic_words, strict=True)
         if index not in copied
     ]
     placed = [word.model_copy(update={"track": APP}) for word in app.transcript.words]
-    # Each side in its own order, interleaved by start; on an equal start the app word comes first.
+    # The app in its own order, the mic by start, interleaved by start;
+    # on an equal start the app word comes first.
     words = list(heapq.merge(placed, kept, key=lambda word: word.start))
     alone, paired, longer = count_runs(dropped)
     params: dict[str, float | int | bool | str] = {

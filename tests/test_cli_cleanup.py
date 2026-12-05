@@ -187,6 +187,35 @@ def test_a_fifo_holding_bytes_given_to_a_file_option_is_refused_unread(
     assert sum(len(backend.calls) for backend in made) == 0
 
 
+def test_a_speaker_label_holding_a_line_break_exits_2_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = patch_backend(monkeypatch)
+    renamed = _staged(tmp_path)
+    labeled = tmp_path / "labeled.turns.json"
+    held = Transcript.load(renamed)
+    turns = [turn.model_copy(update={"speaker": "Ann\nLee"}) for turn in held.turns]
+    held.model_copy(update={"turns": turns}).dump(labeled)
+
+    runs = {
+        "--speaker": runner.invoke(
+            app, ["cleanup", str(renamed), "--speaker", "Speaker 1=Ann\nLee"]
+        ),
+        "turns.json": runner.invoke(app, ["cleanup", str(labeled)]),
+    }
+
+    assert {name: result.exit_code for name, result in runs.items()} == {
+        "--speaker": 2,
+        "turns.json": 2,
+    }
+    assert all(result.stderr.count("\n") == 1 for result in runs.values())
+    assert sum(len(backend.calls) for backend in made) == 0
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "labeled.turns.json",
+        "transcript_two_speakers.turns.json",
+    ]
+
+
 def test_words_no_engine_diarized_are_cleaned_under_speaker_question(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -716,6 +745,26 @@ def test_a_missing_out_directory_is_an_error_and_creates_nothing(
     assert result.exit_code == 2
     assert made == []
     assert [p.name for p in tmp_path.iterdir()] == [TALK]
+
+
+def test_an_out_that_is_the_source_audio_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = patch_backend(monkeypatch)
+    staged = _staged(tmp_path)
+    audio = tmp_path / "talk.mp3"
+    audio.write_bytes(b"pretend this is audio")
+    Transcript.load(staged).model_copy(
+        update={"source": Source(kind="audio", ref=str(audio))}
+    ).dump(staged)
+
+    result = runner.invoke(app, ["cleanup", str(staged), "--out", str(audio)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.count("\n") == 1
+    assert result.stdout == ""
+    assert made == []
+    assert audio.read_bytes() == b"pretend this is audio"
 
 
 def test_an_out_that_is_the_input_is_refused(

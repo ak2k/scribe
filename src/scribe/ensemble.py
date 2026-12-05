@@ -7,6 +7,7 @@ and its words both vote and time Gemini's.
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import subprocess
 import time
@@ -99,6 +100,8 @@ def transcribe_voted(
     Raises:
         AppError: a check failed before any engine ran, or an engine failed;
             then the message names the transcripts already written.
+            An earlier run's `out` is removed first, once an engine's file is written
+            and `out` itself is not yet.
 
     """
     gemini_key = gemini_stt.resolve_api_key()
@@ -112,6 +115,7 @@ def transcribe_voted(
     prove_writable(plan)
     planned = gemini_stt.preflight(audio, max_usd, run)
     kept: list[Path] = []
+    writing_out = False
     try:
         anchor, done = _timed(
             lambda: parakeet.transcribe(audio, source=source), plan[_PARAKEET], kept
@@ -141,10 +145,15 @@ def transcribe_voted(
         voted = vote_transcripts(backbone, anchor, gemini)
         params = voted.engine.params
         filled = fill_holes(voted, anchor, backbone) if fill else None
+        writing_out = True
         _write(voted if filled is None else filled[0], plan[_OUT])
     except AppError as exc:
         if not kept:
             raise
+        if not writing_out:
+            # An earlier run's voted transcript must not sit beside this run's engine files.
+            with contextlib.suppress(OSError):
+                plan[_OUT].unlink(missing_ok=True)
         raise type(exc)(f"{exc}; kept {', '.join(map(str, kept))}") from exc
     report(
         f"vote: {params['words_inserted']} words inserted "

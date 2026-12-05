@@ -7,7 +7,9 @@ import platform
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
+from functools import partial
 from itertools import accumulate
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +21,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from typer.testing import CliRunner
 
+from scribe import ensemble
 from scribe.cli import app
 from scribe.errors import ExternalServiceError
 from scribe.parakeet import (
@@ -250,6 +253,50 @@ def test_a_word_timed_before_an_earlier_one_keeps_its_place_with_a_clamped_start
 
 def _swap(monkeypatch: pytest.MonkeyPatch, backend: ParakeetBackend) -> None:
     monkeypatch.setattr("scribe.cli.parakeet_backend", lambda: backend)
+
+
+def test_a_temporary_directory_that_cannot_be_made_exits_2_with_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeParakeet()
+    _swap(monkeypatch, _backend(fake))
+    clip = _audio(tmp_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-such-dir"))
+
+    result = runner.invoke(app, ["parakeet", str(clip)])
+
+    assert result.exit_code == 2, result.output
+    errors = [line for line in result.stderr.splitlines() if line.startswith("scribe:")]
+    assert len(errors) == 1, result.stderr
+    assert errors[0].startswith("scribe: cannot make a temporary directory: "), errors
+    assert fake.calls == []
+
+
+def _ffprobe(argv: list[str], **_settings: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(argv, 0, stdout="3.0\n", stderr="")
+
+
+def test_vote_exits_2_with_one_line_when_parakeets_temporary_directory_cannot_be_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeParakeet()
+    _swap(monkeypatch, _backend(fake))
+    voted = partial(ensemble.transcribe_voted, run=_ffprobe, which=_found)
+    monkeypatch.setattr(ensemble, "transcribe_voted", voted)
+    monkeypatch.setenv("XAI_API_KEY", "xai-key-never-sent")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key-never-sent")
+    clip = _audio(tmp_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-such-dir"))
+
+    result = runner.invoke(app, ["transcribe", str(clip), "--vote"])
+
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    lines = result.stderr.splitlines()
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("scribe: cannot make a temporary directory: "), lines
+    assert fake.calls == []
+    assert [path.name for path in tmp_path.iterdir()] == ["clip.wav"]
 
 
 def test_the_command_writes_beside_the_audio_and_prints_only_the_path(
@@ -1030,6 +1077,18 @@ def test_the_cpp_backend_converts_the_audio_and_runs_the_tool_on_it(
     assert transcript.engine == Engine(name="parakeet-cpp", model=model.name)
 
 
+@pytest.mark.parametrize("seconds", [3.0, 125.5, 31 * 60 + 1])
+def test_the_cpp_backend_records_the_converted_audios_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: float
+) -> None:
+    _model(tmp_path, monkeypatch)
+
+    transcript = _cpp(FakeCpp(seconds=seconds)).transcribe(_audio(tmp_path), source=SOURCE)
+
+    assert transcript.duration is not None
+    assert abs(transcript.duration - seconds) < 1
+
+
 @pytest.mark.parametrize(("cpus", "setting", "expected"), [(4, None, "4"), (32, "3", "3")])
 def test_the_thread_count_is_capped_unless_set(
     tmp_path: Path,
@@ -1660,3 +1719,21 @@ def test_out_cannot_be_the_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert f"--out {model} is the Parakeet model" in result.stderr
     assert fake.calls == []
     assert model.read_bytes() == b"pretend this is a model"
+
+
+def test_parakeet_cli_exits_2_with_one_line_when_its_temporary_directory_cannot_be_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _model(tmp_path, monkeypatch)
+    fake = FakeCpp()
+    _swap(monkeypatch, _cpp(fake))
+    clip = _audio(tmp_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-such-dir"))
+
+    result = runner.invoke(app, ["parakeet", str(clip)])
+
+    assert result.exit_code == 2, result.output
+    errors = [line for line in result.stderr.splitlines() if line.startswith("scribe:")]
+    assert len(errors) == 1, result.stderr
+    assert errors[0].startswith("scribe: cannot make a temporary directory: "), errors
+    assert fake.calls == []
