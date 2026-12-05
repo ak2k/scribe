@@ -400,12 +400,17 @@ class ParakeetMlx:
         """Transcribe `audio` and return its words as a transcript.
 
         Raises:
-            ExternalServiceError: `resolve` failed, or the run failed, timed out,
-                or left no readable transcript.
+            ExternalServiceError: `resolve` failed, the temporary directory could
+                not be made, or the run failed, timed out, or left no readable
+                transcript.
 
         """
         executable = self.resolve()
-        with tempfile.TemporaryDirectory(prefix="scribe-parakeet-") as workdir:
+        try:
+            scratch = tempfile.TemporaryDirectory(prefix="scribe-parakeet-")
+        except OSError as exc:
+            raise ExternalServiceError(f"cannot make a temporary directory: {exc}") from exc
+        with scratch as workdir:
             argv = [executable, "--exclude-newer", EXCLUDE_NEWER, "--from", f"{PACKAGE}=={VERSION}"]
             # Absolute, so an audio name that begins with "-" is not read as an option.
             argv += [PACKAGE, str(audio.absolute()), "--model", MODEL, "--output-format", "json"]

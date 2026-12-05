@@ -448,6 +448,8 @@ def transcribe(
             # Accepted, rather than holding a 500 MB upload in memory to hash it.
             digest = _sha256(audio_path)
             transcript = xai(Source(kind="audio", ref=str(audio_path), sha256=digest))
+            # Told before the write: a FIFO's reader can remove its name once it has read.
+            kept = _kept_as_is(plan["--out"]) if cross_check else None
             try:
                 transcript.dump(plan["--out"])
             # ValueError too: `model_dump_json` raises PydanticSerializationError, a
@@ -462,16 +464,35 @@ def transcribe(
         spoken = "audio" if transcript.duration is None else f"{transcript.duration:.1f} s of audio"
         typer.echo(f"transcribed {spoken} in {time.monotonic() - started:.1f} s", err=True)
         picked = None
-        if cross_check:
-            checked = _cross_check(audio_path, transcript, plan["--out"], inputs)
+        written = plan["--out"]
+        if kept is not None:
+            # Not _warn: folding whitespace would misname a path that holds a run of spaces.
+            typer.echo(f"scribe: not cross-checking: {kept}", err=True)
+        elif cross_check:
+            checked = _cross_check(audio_path, transcript, written, inputs)
             if pick and checked is not None:
-                picked = _pick(*checked, plan["--out"], model=pick_model, context=pick_context)
+                picked = _pick(*checked, written, model=pick_model, context=pick_context)
         _list_disputes(picked, plan["--out"], inputs)
     typer.echo(str(plan["--out"]))
 
 
 def _warn(message: str) -> None:
     typer.echo(f"scribe: {' '.join(message.split())}", err=True)
+
+
+def _kept_as_is(out: Path) -> str | None:
+    """Say in one line why the cross-check must leave `out` as written; None if it may."""
+    # The fill and the pick swap a temporary file in over --out, which would
+    # turn a FIFO or a device into a plain file.
+    shown = "".join(char if char.isprintable() else ascii(char)[1:-1] for char in str(out))
+    try:
+        mode = out.stat().st_mode
+    except FileNotFoundError:
+        return None
+    # The cross-check is optional; a file of a kind that cannot be told may be a FIFO.
+    except OSError as exc:
+        return f"cannot look up {shown}: {exc}"
+    return None if stat.S_ISREG(mode) else f"{shown} is not a regular file"
 
 
 def _replace(transcript: Transcript, path: Path) -> None:
@@ -2223,11 +2244,12 @@ def disputes_command(
         else:
             inputs.update(_recording_inputs(transcript.source))
         plan = plan_outputs({"--out": destination}, inputs)
+        # Every run, before the clips and the write: a list that cannot be
+        # written after the clips leaves a clips directory that blocks the next
+        # run, and opening a FIFO nobody reads blocks forever.
+        prove_writable(plan)
         linked: dict[int, Path] = {}
         if recording is not None:
-            # Before the clips: a list that cannot be written after them leaves
-            # a clips directory that blocks the next run.
-            prove_writable(plan)
             # Beside --out, never planned with it: plan_outputs refuses a
             # directory that exists, where an empty one is fine here.
             directory = clips_directory(plan["--out"])
