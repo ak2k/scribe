@@ -222,6 +222,22 @@ def _collapse_repeats(words: list[str]) -> list[str]:
     return out
 
 
+def _is_glued_stutter(word: str, kept: str) -> bool:
+    """Whether `word` is copies of a start of `kept`, glued to `kept` ("tototally").
+
+    Only a stutter of letters: digits cut from a numeral change a value folded
+    from one or more words ("twenty two" is "22"), which the number check judges.
+    """
+    stutter = word[: len(word) - len(kept)]
+    if not stutter.isalpha() or not word.endswith(kept):
+        return False
+    return any(
+        stutter == kept[:size] * (len(stutter) // size)
+        for size in range(1, min(len(stutter), len(kept)) + 1)
+        if len(stutter) % size == 0
+    )
+
+
 def _output_lines(text: str, labels: Sequence[str]) -> Iterator[tuple[str | None, str]]:
     """Each line of cleaned text with the label it is read under, prefix removed.
 
@@ -293,6 +309,19 @@ def _record_moves(pairs: Iterable[tuple[_Word, _Word]], findings: _Findings) -> 
     ):
         if origin is not None and target is not None and origin != target:
             findings.move(turn, origin, target, [word for word, _ in group])
+
+
+def _unmatched_by_speaker(
+    removed: Sequence[_Word], added: Sequence[_Word]
+) -> list[tuple[int, int, int, int]]:
+    """The regions left unmatched when a word matches only under its own speaker."""
+    matcher = SequenceMatcher(
+        None,
+        [(label, word) for label, word, _ in removed],
+        [(label, word) for label, word, _ in added],
+        autojunk=False,
+    )
+    return [opcode[1:] for opcode in matcher.get_opcodes() if opcode[0] != "equal"]
 
 
 def _compare_words(
@@ -393,13 +422,16 @@ def check_fidelity(
 
     Allowed edits are taken out of both sides before aligning: the fillers the
     prompt lists, except a hedge or a "like" that carries meaning, stutter
-    fragments, a run repeated in a row, case and
-    punctuation, value rewrites the number check accepts, and glossary
-    substitutions. Words are matched with their speaker first, so a word
-    repeated across a turn boundary pairs with the copy under its own speaker;
-    only what is left is matched on words alone, where a match under another
-    label is a move, first inside each region and then, for longer runs,
-    across nearby regions.
+    fragments, a run repeated in a row, case and punctuation, value rewrites
+    the number check accepts, and glossary substitutions. Words are matched
+    with their speaker first, so a word repeated across a turn boundary pairs
+    with the copy under its own speaker. Then a stutter of letters glued to the
+    word cleanup kept ("tototally") is taken out too, but only in a region left
+    unmatched with as many words on each side, where the glued word and the
+    kept word stand at the same place, and the words of that region are matched
+    with their speaker again. Only what is left is matched on words alone, where a match
+    under another label is a move, first inside each region and then, for
+    longer runs, across nearby regions.
 
     Args:
         request: The turns cleanup was given, with its relabel key and glossary.
@@ -440,16 +472,26 @@ def check_fidelity(
     ]
     findings = _Findings()
     leftovers: list[_Leftover] = []
-    by_speaker = SequenceMatcher(
-        None,
-        [(label, word) for label, word, _ in before],
-        [(label, word) for label, word, _ in after],
-        autojunk=False,
-    )
-    for tag, low, high, out_low, out_high in by_speaker.get_opcodes():
-        if tag != "equal":
-            turn = before[max(low - 1, 0)][2] if before else 1
-            leftovers += _compare_words(before[low:high], after[out_low:out_high], turn, findings)
+    for low, high, out_low, out_high in _unmatched_by_speaker(before, after):
+        regions = [(low, high, out_low, out_high)]
+        if high - low == out_high - out_low:
+            # A stutter glued to the word cleanup kept is a stutter removed.
+            for offset in range(high - low):
+                label, word, turn_id = before[low + offset]
+                kept = after[out_low + offset][1]
+                if _is_glued_stutter(word, kept):
+                    before[low + offset] = (label, kept, turn_id)
+            # Matched again inside this region only, the kept word pairs with its
+            # own speaker's copy first and no pair the first match made is undone.
+            regions = [
+                (low + start, low + end, out_low + out_start, out_low + out_end)
+                for start, end, out_start, out_end in _unmatched_by_speaker(
+                    before[low:high], after[out_low:out_high]
+                )
+            ]
+        for start, end, out_start, out_end in regions:
+            turn = before[max(start - 1, 0)][2] if before else 1
+            leftovers += _compare_words(before[start:end], after[out_start:out_end], turn, findings)
     _settle(leftovers, findings, origin)
     return Fidelity(
         words_checked=len(before),
