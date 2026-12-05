@@ -29,7 +29,7 @@ from scribe.schema import FiniteFloat, Word
 from scribe.vote import first_decrease, is_filler, norm_tokens, word_key
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from scribe.gaps import Hole
     from scribe.schema import Transcript
@@ -493,14 +493,25 @@ def _earlier(params: Mapping[str, object]) -> list[Span]:
     return [Span(start, end, words) for (start, end), words in zip(ranges, counts, strict=True)]
 
 
-def _carried(earlier: Sequence[Span], words: Sequence[Word]) -> list[Span]:
-    """`earlier`, or none if a count runs past `words`, which its readers refuse."""
+def _carried(earlier: Sequence[Span], words: Sequence[Word], slots: Collection[int]) -> list[Span]:
+    """`earlier`, each span cut where `slots` put words inside its run of `words`.
+
+    None if a count runs past `words`, which its readers refuse.
+    """
+    kept: list[Span] = []
     for span in earlier:
         # A reader quotes a range's count of words from the first starting at or after it.
         first = next((at for at, word in enumerate(words) if word.start >= span.start), len(words))
         if first + span.words > len(words):
             return []
-    return list(earlier)
+        cuts = sorted(slot for slot in slots if first < slot < first + span.words)
+        if not cuts:
+            kept.append(span)
+            continue
+        for low, high in pairwise([first, *cuts, first + span.words]):
+            run = words[low:high]
+            kept.append(Span(run[0].start, max(word.end for word in run), len(run)))
+    return kept
 
 
 def fill_holes(
@@ -550,8 +561,9 @@ def fill_holes(
         The transcript with the words moved and inserted, its text rebuilt
         from them, no turns, and its engine params recording the fill, the
         spans of an earlier fill's `fill_ranges` and `fill_counts` kept in
-        them beside this pass's, ordered by start, unless a count runs past
-        the words; and the fill.
+        them beside this pass's, ordered by start, each cut where this
+        pass's words go inside it, unless a count runs past the words; and
+        the fill.
 
     """
     heard = _Timeline(reference.words)
@@ -634,7 +646,7 @@ def fill_holes(
     )
     # A transcript filled before keeps that fill's spans, by start, beside this pass's.
     recorded = sorted(
-        [*_carried(_earlier(transcript.engine.params), words), *filled],
+        [*_carried(_earlier(transcript.engine.params), words, placed), *filled],
         key=lambda span: span.start,
     )
     params = transcript.engine.params | {

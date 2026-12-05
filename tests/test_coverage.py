@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from scribe.cli import app
 from scribe.coverage import Retime, Span, fill_holes
+from scribe.disputes import find_disputes
 from scribe.gaps import MIN_DROP_SECONDS, find_holes
 from scribe.schema import Engine, Source, Transcript, Turn, Word
 from scribe.vote import first_decrease
@@ -909,6 +910,30 @@ def test_a_second_fill_records_only_its_own_spans_beside_a_record_without_counts
 
     assert json.loads(str(twice.engine.params["fill_ranges"])) == [[13.0, 15.5]]
     assert json.loads(str(twice.engine.params["fill_counts"])) == [3]
+
+
+def test_a_second_fill_inside_the_first_fills_run_leaves_disputes_quoting_each_fills_words(
+    tmp_path: Path,
+) -> None:
+    own = _said(("alpha", 0.0), ("omega", 20.0))
+    first = _transcript(
+        _heard(("one", 3.0), ("two", 4.0), ("three", 5.0), ("four", 12.0), ("five", 13.0))
+    )
+    second = _transcript(_heard(("six", 7.0), ("seven", 8.0), ("eight", 9.0)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    twice, _ = fill_holes(once, second)
+    params = twice.engine.params | {"pick_record": "[]", "pick_reference": "whisper"}
+    picked = twice.model_copy(update={"engine": twice.engine.model_copy(update={"params": params})})
+
+    entries = find_disputes(picked, tmp_path / "t.json").entries
+
+    assert [
+        (entry.start, entry.end, entry.delivered) for entry in entries if entry.kind == "fill"
+    ] == [
+        (3.0, 5.5, "one two three"),
+        (7.0, 9.5, "six seven eight"),
+        (12.0, 13.5, "four five"),
+    ]
 
 
 @pytest.mark.parametrize(
