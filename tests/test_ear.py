@@ -404,6 +404,25 @@ def test_no_working_directory_is_one_ear_error_before_anything_runs(
     assert fake.calls == []
 
 
+def test_a_relative_audio_name_after_the_working_directory_is_deleted_is_one_ear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    fake = FakeWorker(answer)
+
+    # Any exception, so a raw one escaping fails the assertion rather than the run.
+    with pytest.raises(Exception) as caught:
+        _ears(fake).hear(Path("clip.mp3"), [(0.0, 3.0)])
+
+    assert caught.type is EarError, repr(caught.value)
+    assert "No such file or directory" in str(caught.value)
+    assert "\n" not in str(caught.value)
+    assert fake.calls == []
+
+
 @pytest.mark.parametrize("separator", ["\n", "\r", "\u2028"], ids=["lf", "cr", "ls"])
 def test_a_missing_cache_whose_path_holds_a_line_break_is_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, separator: str
