@@ -521,24 +521,26 @@ def _laid(
 
 
 def _carried(
-    earlier: Sequence[Span], words: Sequence[Word], at: Sequence[int]
+    earlier: Sequence[Span], before: Sequence[Word], words: Sequence[Word], at: Sequence[int]
 ) -> list[tuple[int, Span]]:
-    """Each of `earlier`'s spans by the place `at` gives its first of `words`.
+    """Each of `earlier`'s spans by the place `at` gives its first word.
 
-    A span is cut where words went inside its run. None if a count runs past
-    `words`, which its readers refuse.
+    A span's words are found in `before`, the words it was recorded against,
+    and are `words`, as moved, at the same indices. A span is cut where words
+    went inside its run, and spans its words again where they moved. None
+    if a count runs past `before`, which its readers refuse.
     """
     kept: list[tuple[int, Span]] = []
     for span in earlier:
         # A reader quotes a range's count of words from the first starting at or after it.
         first = next(
-            (index for index, word in enumerate(words) if word.start >= span.start), len(words)
+            (index for index, word in enumerate(before) if word.start >= span.start), len(before)
         )
-        if first + span.words > len(words):
+        if first + span.words > len(before):
             return []
         held = range(first, first + span.words)
         cuts = [index for index in held[1:] if at[index] > at[index - 1] + 1]
-        if not cuts:
+        if not cuts and all(before[index] == words[index] for index in held):
             kept.append((at[first], span))
             continue
         for low, high in pairwise([first, *cuts, held.stop]):
@@ -621,10 +623,11 @@ def fill_holes(
         from them, no turns, and its engine params recording the fill, the
         spans of an earlier fill's `fill_ranges` and `fill_counts` kept in
         them beside this pass's, ordered by start, unless a count runs past
-        the words: each cut where this pass's words go inside it, and
-        starting at its first word where its readers would find another
-        from its start, or joined to the run just before it where they
-        would find another from that word's start; and the fill.
+        the words: each spanning its words again where this pass moves
+        them, cut where this pass's words go inside it, and starting at its
+        first word where its readers would find another from its start, or
+        joined to the run just before it where they would find another from
+        that word's start; and the fill.
 
     """
     heard = _Timeline(reference.words)
@@ -704,7 +707,10 @@ def fill_holes(
     )
     # A transcript filled before keeps that fill's spans, by start, beside this pass's.
     recorded = sorted(
-        _recorded([*_carried(_earlier(transcript.engine.params), words, at), *inserted], result),
+        _recorded(
+            [*_carried(_earlier(transcript.engine.params), transcript.words, words, at), *inserted],
+            result,
+        ),
         key=lambda span: span.start,
     )
     params = transcript.engine.params | {

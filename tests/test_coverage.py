@@ -1058,3 +1058,30 @@ def test_a_second_fill_joins_its_run_to_an_earlier_run_starting_at_the_same_time
         (3.0, 5.5, "four one two three"),
         (6.0, 7.5, "five six"),
     ]
+
+
+@pytest.mark.parametrize(("said", "heard"), [(12.0, 3.0), (3.0, 12.0)], ids=["earlier", "later"])
+def test_a_second_fill_that_moves_an_earlier_fills_words_moves_its_range_with_them(
+    said: float, heard: float, tmp_path: Path
+) -> None:
+    own = _said(("alpha", 0.0), ("omega", 20.0))
+    first = _transcript(_heard(("one", said), ("two", said + 1), ("three", said + 2)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    # Without its record of the runs it moved, a filled transcript's words move again.
+    params = {key: value for key, value in once.engine.params.items() if key != "fill_retimed_runs"}
+    bare = once.model_copy(update={"engine": once.engine.model_copy(update={"params": params})})
+    second = _transcript(
+        _heard(
+            ("alpha", 0.0),
+            ("one", heard),
+            ("two", heard + 1),
+            ("three", heard + 2),
+            ("omega", 20.0),
+        )
+    )
+
+    twice, _ = fill_holes(bare, second)
+
+    assert json.loads(str(twice.engine.params["fill_ranges"])) == [[heard, heard + 2.5]]
+    assert json.loads(str(twice.engine.params["fill_counts"])) == [3]
+    assert _fill_quotes(twice, tmp_path / "t.json") == [(heard, heard + 2.5, "one two three")]
