@@ -223,9 +223,13 @@ def _collapse_repeats(words: list[str]) -> list[str]:
 
 
 def _is_glued_stutter(word: str, kept: str) -> bool:
-    """Whether `word` is copies of a start of `kept`, glued to `kept` ("tototally")."""
+    """Whether `word` is copies of a start of `kept`, glued to `kept` ("tototally").
+
+    Only a word of letters: a numeral is a value folded from one or more words
+    ("twenty two" is "22"), and a value rewrite is judged by the number check.
+    """
     stutter = word[: len(word) - len(kept)]
-    if not stutter or not word.endswith(kept):
+    if not stutter or not word.isalpha() or not word.endswith(kept):
         return False
     return any(
         stutter == kept[:size] * (len(stutter) // size)
@@ -408,8 +412,8 @@ def check_fidelity(
     fragments, a run repeated in a row, case and punctuation, value rewrites
     the number check accepts, and glossary substitutions. Words are matched
     with their speaker first, so a word repeated across a turn boundary pairs
-    with the copy under its own speaker. Then a stutter glued to the word
-    cleanup kept ("tototally") is taken out too, but only in a region left
+    with the copy under its own speaker. Then a stutter of letters glued to the
+    word cleanup kept ("tototally") is taken out too, but only in a region left
     unmatched with as many words on each side, where the glued word and the
     kept word stand at the same place. Only what is left is matched on words
     alone, where a match under another label is a move, first inside each

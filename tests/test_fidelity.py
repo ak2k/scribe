@@ -415,6 +415,18 @@ def test_a_stutter_glued_to_the_word_cleanup_kept_is_not_a_content_edit() -> Non
     assert result.content_edit_words == 0
 
 
+def test_a_number_cut_to_its_last_digits_is_a_content_edit() -> None:
+    request = _request([("Speaker 1", "we ship in twenty two days"), ("Speaker 2", "code 1111")])
+
+    result = check_fidelity(request, "Speaker 1: We ship in two days.\n\nSpeaker 2: Code 11.\n")
+
+    assert result.content_spans == [
+        ContentSpan(turn=1, before="22", after="2"),
+        ContentSpan(turn=2, before="1111", after="11"),
+    ]
+    assert result.content_edit_words == 2
+
+
 def test_a_glued_stutter_is_spared_only_where_check_fidelity_documents() -> None:
     request = _request([("Speaker 1", "i tototally agree")])
 
