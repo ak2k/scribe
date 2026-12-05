@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
 import os
+import resource
+import signal
+import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 from typer.testing import CliRunner
 
+from scribe.cleanup import read_regular_bytes
 from scribe.cli import app
 from scribe.schema import Transcript
 from scribe.xai_stt import (
@@ -22,7 +28,7 @@ from scribe.xai_stt import (
 from tests.xai_fixtures import xai_payload
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Generator, Sequence
 
     import httpcore
     import httpx
@@ -264,6 +270,184 @@ def test_an_unreadable_keyterm_file_exits_two_before_the_upload(
     assert result.exit_code == 2
     assert _one_line_failure(result.output)
     assert "--keyterm-file" in result.output
+    assert calls == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_given_as_the_keyterm_file_exits_two_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    pipe = tmp_path / "pipe.txt"
+    os.mkfifo(pipe)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)
+    try:
+        result = runner.invoke(app, ["transcribe", str(clip), "--keyterm-file", str(pipe)])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2
+    assert _one_line_failure(result.output)
+    assert "--keyterm-file" in result.output
+    assert calls == []
+
+
+def test_a_device_given_as_the_keyterm_file_exits_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+
+    result = runner.invoke(app, ["transcribe", str(clip), "--keyterm-file", "/dev/null"])
+
+    assert result.exit_code == 2
+    assert _one_line_failure(result.output)
+    assert "--keyterm-file" in result.output
+    assert calls == []
+
+
+# Takes a write lease on argv[1] and gives it up when an open breaks it; with
+# argv[2] "again", it takes the lease back at once.
+_LEASE_HOLDER = """
+import fcntl, os, signal, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY)
+def give_up(*_):
+    fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+    if sys.argv[2:] == ["again"]:
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+signal.signal(signal.SIGIO, give_up)
+try:
+    fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+except OSError:
+    print("refused", flush=True)
+else:
+    print("leased", flush=True)
+time.sleep(60)
+"""
+
+
+@contextlib.contextmanager
+def _leased(path: Path, *, again: bool = False) -> Generator[None]:
+    argv = [sys.executable, "-c", _LEASE_HOLDER, str(path), *(["again"] if again else [])]
+    # S603: this interpreter, a constant program and a test-chosen path.
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as holder:  # noqa: S603
+        try:
+            assert holder.stdout is not None
+            said = holder.stdout.readline()
+            if said == "refused\n":
+                pytest.skip("the file system grants no lease")
+            # A helper that crashed says nothing: that fails, it is no skip.
+            assert said == "leased\n", f"the lease holder said {said!r}"
+            yield
+        finally:
+            holder.kill()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux has file leases")
+def test_a_keyterm_file_another_process_leases_is_read_once_the_lease_is_given_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    terms = tmp_path / "terms.txt"
+    terms.write_text("Ann Lee\n", encoding="utf-8")
+    with _leased(terms):
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--keyterm-file", str(terms), "--no-cross-check"]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert calls[1]["keyterms"] == ["Ann Lee"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux has file leases")
+def test_a_keyterm_file_another_process_leases_is_read_with_one_descriptor_free(
+    tmp_path: Path,
+) -> None:
+    terms = tmp_path / "terms.txt"
+    terms.write_text("Ann Lee\n", encoding="utf-8")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    with _leased(terms):
+        # The lowest free descriptor becomes the only one the limit allows.
+        free = os.open(os.devnull, os.O_RDONLY)
+        os.close(free)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (free + 1, hard))
+        try:
+            data = read_regular_bytes(terms, "--keyterm-file")
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    assert data == b"Ann Lee\n"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux has file leases")
+def test_a_keyterm_file_leased_again_after_each_break_exits_two_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    terms = tmp_path / "terms.txt"
+    terms.write_text("Ann Lee\n", encoding="utf-8")
+    # Not raising: where the name is wrong, the full wait trips the alarm below.
+    monkeypatch.setattr("scribe.cleanup._LEASE_WAIT_SECONDS", 0.5, raising=False)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the leased file")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    try:
+        with _leased(terms, again=True):
+            signal.alarm(20)
+            try:
+                result = runner.invoke(app, ["transcribe", str(clip), "--keyterm-file", str(terms)])
+            finally:
+                signal.alarm(0)
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert _one_line_failure(result.output)
+    assert "--keyterm-file" in result.output
+    assert calls == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_refusing_a_non_blocking_open_exits_two_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    pipe = tmp_path / "pipe.txt"
+    os.mkfifo(pipe)
+    real_open = os.open
+
+    # Stands in for a special file whose driver refuses a non-blocking open.
+    def refuse(file: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        if flags & os.O_NONBLOCK and Path(file) == pipe:
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+        return real_open(file, flags, mode)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    monkeypatch.setattr(os, "open", refuse)
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)
+    try:
+        result = runner.invoke(app, ["transcribe", str(clip), "--keyterm-file", str(pipe)])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2
+    assert "not a regular file" in result.output
     assert calls == []
 
 

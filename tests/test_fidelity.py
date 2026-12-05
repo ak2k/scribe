@@ -401,6 +401,82 @@ def test_a_run_reordered_to_a_turn_far_away_stays_a_content_edit() -> None:
     assert result.content_edit_words == 8
 
 
+# xAI writes some stutters as one word, the cut-off start glued to the word begun again.
+def test_a_stutter_glued_to_the_word_cleanup_kept_is_not_a_content_edit() -> None:
+    request = _request(
+        [("Speaker 1", "it was tototally the benefibenefit and obobviously effeffectively free")]
+    )
+
+    result = check_fidelity(
+        request, "Speaker 1: It was totally the benefit and obviously effectively free.\n"
+    )
+
+    assert result.content_spans == []
+    assert result.content_edit_words == 0
+
+
+def test_a_number_cut_to_its_last_digits_is_a_content_edit() -> None:
+    request = _request([("Speaker 1", "we ship in twenty two days"), ("Speaker 2", "code 1111")])
+
+    result = check_fidelity(request, "Speaker 1: We ship in two days.\n\nSpeaker 2: Code 11.\n")
+
+    assert result.content_spans == [
+        ContentSpan(turn=1, before="22", after="2"),
+        ContentSpan(turn=2, before="1111", after="11"),
+    ]
+    assert result.content_edit_words == 2
+
+
+def test_a_stutter_of_letters_glued_to_a_word_with_a_digit_is_a_move_not_an_edit() -> None:
+    request = _request([("Speaker 1", "we deploy to ss3"), ("Speaker 2", "today")])
+
+    result = check_fidelity(request, "Speaker 1: We deploy to\n\nSpeaker 2: S3 today.\n")
+
+    assert result.moved_spans == [
+        MovedSpan(turn=1, from_speaker="Speaker 1", to_speaker="Speaker 2", words="s3")
+    ]
+    assert result.content_edit_words == 0
+
+
+def test_a_glued_stutter_pairs_with_the_kept_word_under_its_own_speaker() -> None:
+    cleaned = "Speaker 1: We ship today.\n\nSpeaker 2: Today works.\n"
+    said_once = check_fidelity(
+        _request([("Speaker 1", "we ship tomorrow"), ("Speaker 2", "today works")]), cleaned
+    )
+
+    result = check_fidelity(
+        _request([("Speaker 1", "we ship tomorrow"), ("Speaker 2", "totoday works")]), cleaned
+    )
+
+    assert result.moved_spans == []
+    assert result.content_spans == [ContentSpan(turn=1, before="tomorrow", after="today")]
+    assert result == said_once
+
+
+def test_a_glued_stutter_undoes_no_match_outside_its_region() -> None:
+    request = _request([("Speaker 1", "tests"), ("Speaker 2", "run locally run tetests")])
+
+    result = check_fidelity(
+        request, "Speaker 1: Tests run locally.\n\nSpeaker 2: Run tests locally, then run tests.\n"
+    )
+
+    assert result.moved_spans == []
+    assert result.content_edit_words == 4
+
+
+def test_a_glued_stutter_is_spared_only_where_check_fidelity_documents() -> None:
+    request = _request([("Speaker 1", "i tototally agree")])
+
+    result = check_fidelity(request, "Speaker 1: I totally completely agree.\n")
+
+    assert result.content_spans == [
+        ContentSpan(turn=1, before="tototally", after="totally completely")
+    ]
+    doc = " ".join((check_fidelity.__doc__ or "").split())
+    assert "glued" not in doc.split("before aligning:")[1].split(". ")[0]
+    assert "only in a region left unmatched with as many words on each side" in doc
+
+
 def test_a_whole_word_the_next_word_begins_with_is_a_deleted_word() -> None:
     request = _request(
         [("Speaker 1", "i did not notice it"), ("Speaker 2", "there are no notes yet")]
