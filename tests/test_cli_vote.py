@@ -147,7 +147,7 @@ def test_an_unwritable_out_is_one_stderr_line_and_exit_two(tmp_path: Path) -> No
         locked.chmod(0o755)
 
     assert result.exit_code == 2
-    assert result.stderr.startswith(f"scribe: cannot write transcript to {locked / 'v.json'}: ")
+    assert result.stderr.startswith(f"scribe: cannot write artifacts to {locked}: ")
     assert len(result.stderr.splitlines()) == 1
     assert list(locked.iterdir()) == []
 

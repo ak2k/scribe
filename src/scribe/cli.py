@@ -1695,6 +1695,7 @@ def vote(
             {"--out": destination},
             {"BACKBONE": backbone_path, "PRIMARY": primary_path, "SECONDARY": secondary_path},
         )
+        prove_writable(plan)
         voted = vote_transcripts(backbone, primary, secondary)
         try:
             voted.dump(plan["--out"])
@@ -1791,6 +1792,7 @@ def merge(
             )
         destination = sibling(mic_path, ".merged.json") if out is None else out
         plan = plan_outputs({"--out": destination}, {"MIC": mic_path, "APP": app_path})
+        prove_writable(plan)
         merged = merge_tracks(mic_file, app_file, me=me, offset=offset)
         try:
             merged.transcript.dump(plan["--out"])
