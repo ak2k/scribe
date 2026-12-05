@@ -222,6 +222,18 @@ def _collapse_repeats(words: list[str]) -> list[str]:
     return out
 
 
+def _is_glued_stutter(word: str, kept: str) -> bool:
+    """Whether `word` is copies of a start of `kept`, glued to `kept` ("tototally")."""
+    stutter = word[: len(word) - len(kept)]
+    if not stutter or not word.endswith(kept):
+        return False
+    return any(
+        stutter == kept[:size] * (len(stutter) // size)
+        for size in range(1, min(len(stutter), len(kept)) + 1)
+        if len(stutter) % size == 0
+    )
+
+
 def _output_lines(text: str, labels: Sequence[str]) -> Iterator[tuple[str | None, str]]:
     """Each line of cleaned text with the label it is read under, prefix removed.
 
@@ -393,9 +405,9 @@ def check_fidelity(
 
     Allowed edits are taken out of both sides before aligning: the fillers the
     prompt lists, except a hedge or a "like" that carries meaning, stutter
-    fragments, a run repeated in a row, case and
-    punctuation, value rewrites the number check accepts, and glossary
-    substitutions. Words are matched with their speaker first, so a word
+    fragments (also one glued to the word cleanup kept, "tototally"), a run
+    repeated in a row, case and punctuation, value rewrites the number check
+    accepts, and glossary substitutions. Words are matched with their speaker first, so a word
     repeated across a turn boundary pairs with the copy under its own speaker;
     only what is left is matched on words alone, where a match under another
     label is a move, first inside each region and then, for longer runs,
@@ -448,6 +460,13 @@ def check_fidelity(
     )
     for tag, low, high, out_low, out_high in by_speaker.get_opcodes():
         if tag != "equal":
+            if high - low == out_high - out_low:
+                # A stutter glued to the word cleanup kept is a stutter removed.
+                for offset in range(high - low):
+                    label, word, turn_id = before[low + offset]
+                    kept = after[out_low + offset][1]
+                    if _is_glued_stutter(word, kept):
+                        before[low + offset] = (label, kept, turn_id)
             turn = before[max(low - 1, 0)][2] if before else 1
             leftovers += _compare_words(before[low:high], after[out_low:out_high], turn, findings)
     _settle(leftovers, findings, origin)
