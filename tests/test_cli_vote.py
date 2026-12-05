@@ -3,6 +3,9 @@ from __future__ import annotations
 import os
 import signal
 import stat
+import subprocess
+import sys
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -16,6 +19,15 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 runner = CliRunner()
+# A reader as `cat` is one: in open() until a writer comes, then reading to the first end of file.
+_ONE_SHOT_READER = (
+    "import sys\n"
+    "sys.stderr.write('ready')\n"
+    "sys.stderr.flush()\n"
+    "with open(sys.argv[1], 'rb') as fifo:\n"
+    "    data = fifo.read()\n"
+    "sys.stdout.buffer.write(data)\n"
+)
 
 
 def _write(path: Path, engine: str, *said: tuple[str, float]) -> Path:
@@ -202,3 +214,41 @@ def test_an_out_that_is_a_fifo_with_no_reader_exits_2_not_a_hang(tmp_path: Path)
     assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
     assert result.stdout == ""
     assert stat.S_ISFIFO(out.lstat().st_mode)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_a_waiting_reader_gets_the_transcript(tmp_path: Path) -> None:
+    inputs = _inputs(tmp_path)
+    out = tmp_path / "voted.json"
+    os.mkfifo(out)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    with subprocess.Popen(  # noqa: S603  # this interpreter and a constant program
+        [sys.executable, "-c", _ONE_SHOT_READER, str(out)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as reader:
+        assert reader.stderr is not None
+        assert reader.stderr.read(5) == b"ready"
+        # From the marker into open(), with nothing in between.
+        time.sleep(0.2)
+        previous = signal.signal(signal.SIGALRM, hung)
+        signal.alarm(30)
+        try:
+            result = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(out)])
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        try:
+            read, _ = reader.communicate(timeout=10)
+        finally:
+            reader.kill()
+    plain = tmp_path / "plain.json"
+    written = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(plain)])
+    assert written.exit_code == 0, written.output
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"{out}\n"
+    assert read == plain.read_bytes()

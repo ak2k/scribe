@@ -1669,6 +1669,29 @@ def _one_recording(*loaded: tuple[str, Path, Transcript]) -> None:
             )
 
 
+@contextmanager
+def _fifo_readers_held(plan: OutputPlan) -> Generator[None]:
+    """Hold each FIFO among `plan`'s outputs open for writing while the body runs.
+
+    prove_writable opens and closes every existing output, and that close is end
+    of file to a reader already waiting on a FIFO: the reader leaves, and the
+    write that follows blocks with nobody to read it.
+    """
+    held: list[int] = []
+    try:
+        for path in plan.paths.values():
+            try:
+                if stat.S_ISFIFO(path.stat().st_mode):
+                    held.append(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+            # Nothing there yet, or a FIFO no reader has open: prove_writable judges both.
+            except OSError:
+                continue
+        yield
+    finally:
+        for descriptor in held:
+            os.close(descriptor)
+
+
 @app.command()
 def vote(
     backbone_path: Path = typer.Argument(
@@ -1716,16 +1739,17 @@ def vote(
             {"--out": destination},
             {"BACKBONE": backbone_path, "PRIMARY": primary_path, "SECONDARY": secondary_path},
         )
-        prove_writable(plan)
-        voted = vote_transcripts(backbone, primary, secondary)
-        try:
-            voted.dump(plan["--out"])
-        # ValueError too: `model_dump_json` raises PydanticSerializationError, a
-        # ValueError, on text that UTF-8 cannot encode.
-        except (OSError, ValueError) as exc:
-            raise InputValidationError(
-                f"cannot write transcript to {plan['--out']}: {exc}"
-            ) from exc
+        with _fifo_readers_held(plan):
+            prove_writable(plan)
+            voted = vote_transcripts(backbone, primary, secondary)
+            try:
+                voted.dump(plan["--out"])
+            # ValueError too: `model_dump_json` raises PydanticSerializationError, a
+            # ValueError, on text that UTF-8 cannot encode.
+            except (OSError, ValueError) as exc:
+                raise InputValidationError(
+                    f"cannot write transcript to {plan['--out']}: {exc}"
+                ) from exc
     except AppError as exc:
         _fail(exc)
 
@@ -1813,14 +1837,15 @@ def merge(
             )
         destination = sibling(mic_path, ".merged.json") if out is None else out
         plan = plan_outputs({"--out": destination}, {"MIC": mic_path, "APP": app_path})
-        prove_writable(plan)
-        merged = merge_tracks(mic_file, app_file, me=me, offset=offset)
-        try:
-            merged.transcript.dump(plan["--out"])
-        except (OSError, ValueError) as exc:
-            raise InputValidationError(
-                f"cannot write transcript to {plan['--out']}: {exc}"
-            ) from exc
+        with _fifo_readers_held(plan):
+            prove_writable(plan)
+            merged = merge_tracks(mic_file, app_file, me=me, offset=offset)
+            try:
+                merged.transcript.dump(plan["--out"])
+            except (OSError, ValueError) as exc:
+                raise InputValidationError(
+                    f"cannot write transcript to {plan['--out']}: {exc}"
+                ) from exc
     except AppError as exc:
         _fail(exc)
 
