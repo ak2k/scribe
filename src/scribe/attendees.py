@@ -86,7 +86,7 @@ def parse_attendees(text: str) -> tuple[str, ...]:
             raise InputValidationError(
                 f"--attendees name {name!r} may not hold a line break, '|', '<' or '>'"
             )
-        if looks_like_label(name):
+        if looks_like_label(name.strip(" \t*:")):
             raise InputValidationError(f"--attendees name {name!r} looks like a speaker label")
         if _folded(name) in seen:
             raise InputValidationError(f"--attendees lists {name!r} twice")
