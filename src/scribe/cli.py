@@ -64,7 +64,7 @@ from scribe.errors import (
 from scribe.fidelity import check_fidelity
 from scribe.gaps import check_gaps, clock, format_gap
 from scribe.log import configure
-from scribe.outputs import plan_outputs, prove_writable, sibling
+from scribe.outputs import OutputPlan, plan_outputs, prove_writable, sibling
 from scribe.parakeet import parakeet_backend
 from scribe.pick import (
     DEFAULT_PICK_MODEL,
@@ -129,7 +129,6 @@ if TYPE_CHECKING:
     from scribe.coverage import Fill
     from scribe.diarizer import Diarization
     from scribe.fidelity import Fidelity
-    from scribe.outputs import OutputPlan
     from scribe.pick import Picking, Side
     from scribe.schema import Word
     from scribe.speakers import Relabeling
@@ -1381,7 +1380,15 @@ def _turns_input(path: Path) -> Transcript:
     transcript = Transcript.load(path)
     if not transcript.turns:
         raise InputValidationError(f"{path} has no turns; run `scribe turns` on it first")
+    for turn in transcript.turns:
+        _reject_line_break(turn.speaker, f"a turn speaker in {path}")
     return transcript
+
+
+def _reject_line_break(label: str, where: str) -> None:
+    """Refuse a speaker label holding a line break: no one line carries it whole."""
+    if label and label.splitlines() != [label]:
+        raise InputValidationError(f"{where} holds a line break: {label!r}")
 
 
 def _pairs(items: list[str], path: Path | None, *, option: str, file_option: str) -> dict[str, str]:
@@ -1514,11 +1521,14 @@ def cleanup(
         if front is not None and curated is None:
             raise InputValidationError("--front needs --curated")
         transcript = _turns_input(input_path)
+        speaker_key = _pairs(
+            speaker, speakers_file, option="--speaker", file_option="--speakers-file"
+        )
+        for name in speaker_key.values():
+            _reject_line_break(name, "a --speaker name")
         request = CleanupRequest(
             turns=transcript.turns,
-            speaker_key=_pairs(
-                speaker, speakers_file, option="--speaker", file_option="--speakers-file"
-            ),
+            speaker_key=speaker_key,
             glossary=_pairs(
                 glossary, glossary_file, option="--glossary", file_option="--glossary-file"
             ),
@@ -1669,6 +1679,63 @@ def _one_recording(*loaded: tuple[str, Path, Transcript]) -> None:
             )
 
 
+@contextmanager
+def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
+    """Prove `plan`'s outputs writable, and hold each FIFO among them open while the body runs.
+
+    Yields each FIFO's descriptor by label, for the body to write through. A
+    FIFO is opened once, and that open is its proof: a close is end of file to
+    a reader already waiting on it, and reopened, a FIFO whose reader has left
+    blocks its writer.
+
+    Raises:
+        InputValidationError: A FIFO among the outputs has no reader, or
+            prove_writable refuses another output.
+
+    """
+    held: dict[str, int] = {}
+    try:
+        for label, path in plan.paths.items():
+            try:
+                fifo = stat.S_ISFIFO(path.stat().st_mode)
+            # Nothing there yet, or nothing that can be looked up: prove_writable judges both.
+            except OSError:
+                continue
+            if not fifo:
+                continue
+            try:
+                held[label] = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+                # Blocking for the write: a transcript larger than the pipe waits for the reader.
+                os.set_blocking(held[label], True)
+                fifo = stat.S_ISFIFO(os.fstat(held[label]).st_mode)
+            # Refused here, not left to prove_writable: a reader that came after
+            # this open would take that one's close for end of file.
+            except OSError as exc:
+                raise InputValidationError(f"cannot write {path}: {exc}") from exc
+            # A file put in the FIFO's place since the look is written through
+            # its path, which truncates it; this descriptor would not.
+            if not fifo:
+                os.close(held.pop(label))
+        prove_writable(
+            OutputPlan({label: path for label, path in plan.paths.items() if label not in held})
+        )
+        yield held
+    finally:
+        for descriptor in held.values():
+            os.close(descriptor)
+
+
+def _dump(transcript: Transcript, path: Path, fifo: int | None) -> None:
+    """Write `transcript` to `path` as Transcript.dump does, through `fifo` if one is held."""
+    text = transcript.model_dump_json(indent=2) + "\n"
+    # Non-blocking: a FIFO put at `path` during the run may have no reader.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK
+    descriptor = os.open(path, flags, 0o666) if fifo is None else fifo
+    with os.fdopen(descriptor, "w", encoding="utf-8", closefd=fifo is None) as stream:
+        os.set_blocking(descriptor, True)
+        stream.write(text)
+
+
 @app.command()
 def vote(
     backbone_path: Path = typer.Argument(
@@ -1716,15 +1783,16 @@ def vote(
             {"--out": destination},
             {"BACKBONE": backbone_path, "PRIMARY": primary_path, "SECONDARY": secondary_path},
         )
-        voted = vote_transcripts(backbone, primary, secondary)
-        try:
-            voted.dump(plan["--out"])
-        # ValueError too: `model_dump_json` raises PydanticSerializationError, a
-        # ValueError, on text that UTF-8 cannot encode.
-        except (OSError, ValueError) as exc:
-            raise InputValidationError(
-                f"cannot write transcript to {plan['--out']}: {exc}"
-            ) from exc
+        with _proven_outputs(plan) as fifos:
+            voted = vote_transcripts(backbone, primary, secondary)
+            try:
+                _dump(voted, plan["--out"], fifos.get("--out"))
+            # ValueError too: `model_dump_json` raises PydanticSerializationError, a
+            # ValueError, on text that UTF-8 cannot encode.
+            except (OSError, ValueError) as exc:
+                raise InputValidationError(
+                    f"cannot write transcript to {plan['--out']}: {exc}"
+                ) from exc
     except AppError as exc:
         _fail(exc)
 
@@ -1812,13 +1880,14 @@ def merge(
             )
         destination = sibling(mic_path, ".merged.json") if out is None else out
         plan = plan_outputs({"--out": destination}, {"MIC": mic_path, "APP": app_path})
-        merged = merge_tracks(mic_file, app_file, me=me, offset=offset)
-        try:
-            merged.transcript.dump(plan["--out"])
-        except (OSError, ValueError) as exc:
-            raise InputValidationError(
-                f"cannot write transcript to {plan['--out']}: {exc}"
-            ) from exc
+        with _proven_outputs(plan) as fifos:
+            merged = merge_tracks(mic_file, app_file, me=me, offset=offset)
+            try:
+                _dump(merged.transcript, plan["--out"], fifos.get("--out"))
+            except (OSError, ValueError) as exc:
+                raise InputValidationError(
+                    f"cannot write transcript to {plan['--out']}: {exc}"
+                ) from exc
     except AppError as exc:
         _fail(exc)
 
