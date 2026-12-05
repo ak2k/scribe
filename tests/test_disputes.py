@@ -666,13 +666,20 @@ def test_clips_cut_one_per_entry_clamped_to_the_recording_and_linked_by_rank(
     clips = tmp_path / "meeting.disputes.clips"
     names = ["001-000001.m4a", "002-000030.m4a", "003-000058.m4a"]
     windows = [("0.000", "5.000"), ("27.000", "7.000"), ("55.500", "4.500")]
-    assert fake.calls == [
+    assert [call[:-1] for call in fake.calls] == [
         [
             *("ffmpeg", "-nostdin", "-v", "error", "-ss", start, "-t", length, "-i", audio),
-            *("-vn", "-c:a", "aac", str((clips / name).absolute())),
+            *("-vn", "-c:a", "aac"),
         ]
-        for name, (start, length) in zip(names, windows, strict=True)
+        for start, length in windows
     ]
+    # Cut beside the clips directory, in one temporary directory, then moved into place.
+    cut_into = {Path(call[-1]).parent for call in fake.calls}
+    assert len(cut_into) == 1
+    (staging,) = cut_into
+    assert staging != clips.absolute()
+    assert staging.parent == tmp_path.absolute()
+    assert [Path(call[-1]).name for call in fake.calls] == names
     assert sorted(child.name for child in clips.iterdir()) == names
     lines = _numbered((tmp_path / "meeting.disputes.md").read_text(encoding="utf-8"))
     assert [line.rsplit(" \N{MIDDLE DOT} ", 1)[1] for line in lines] == [
@@ -767,6 +774,32 @@ def test_an_empty_clips_directory_is_used(tmp_path: Path, monkeypatch: pytest.Mo
 
     assert result.exit_code == 0, result.output
     assert len(fake.calls) == 1
+
+
+def test_a_clips_directory_that_links_to_an_empty_directory_gets_the_clips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _ffmpeg(monkeypatch)
+    path = _recording(tmp_path, CLIPPED[:1])
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link = tmp_path / "meeting.disputes.clips"
+    link.symlink_to(elsewhere)
+
+    result = _invoke(path, "--clips")
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.calls) == 1
+    assert link.is_symlink()
+    assert link.resolve() == elsewhere.resolve()
+    assert [child.name for child in elsewhere.iterdir()] == ["001-000001.m4a"]
+    assert sorted(child.name for child in tmp_path.iterdir()) == [
+        "elsewhere",
+        "meeting.disputes.clips",
+        "meeting.disputes.md",
+        "meeting.json",
+        "recording.mp3",
+    ]
 
 
 def _refused_before_anything(result: Result, fake: Ffmpeg, tmp_path: Path) -> None:
