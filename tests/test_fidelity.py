@@ -427,6 +427,21 @@ def test_a_number_cut_to_its_last_digits_is_a_content_edit() -> None:
     assert result.content_edit_words == 2
 
 
+def test_a_glued_stutter_pairs_with_the_kept_word_under_its_own_speaker() -> None:
+    cleaned = "Speaker 1: We ship today.\n\nSpeaker 2: Today works.\n"
+    said_once = check_fidelity(
+        _request([("Speaker 1", "we ship tomorrow"), ("Speaker 2", "today works")]), cleaned
+    )
+
+    result = check_fidelity(
+        _request([("Speaker 1", "we ship tomorrow"), ("Speaker 2", "totoday works")]), cleaned
+    )
+
+    assert result.moved_spans == []
+    assert result.content_spans == [ContentSpan(turn=1, before="tomorrow", after="today")]
+    assert result == said_once
+
+
 def test_a_glued_stutter_is_spared_only_where_check_fidelity_documents() -> None:
     request = _request([("Speaker 1", "i tototally agree")])
 
