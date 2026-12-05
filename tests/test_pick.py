@@ -429,8 +429,9 @@ def test_a_reference_of_as_many_spoken_words_is_not_restored_though_it_says_ten_
     [
         ("uh um er ah eh hmm hm mm like oh erm dogs", False),
         ("we we went went to to the the old old mill mill", False),
+        ("i won't and you can't but we don't wait", True),
     ],
-    ids=["fillers-add-none", "a-word-said-twice-running-adds-one"],
+    ids=["fillers-add-none", "a-word-said-twice-running-adds-one", "a-contraction-adds-its-words"],
 )
 def test_the_restore_counts_a_dropped_passage_as_said(passage: str, put_in: bool) -> None:
     words = passage.split()
