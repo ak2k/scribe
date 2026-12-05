@@ -414,6 +414,15 @@ def test_the_restore_counts_a_word_that_begins_the_next_one() -> None:
     assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(passage))))
 
 
+# Ten contractions are twenty words as said, but no more spoken words than the ten they replace.
+def test_a_reference_of_as_many_spoken_words_is_not_restored_though_it_says_ten_more() -> None:
+    mine = "we went to see the old mill by the river"
+    theirs = "i'm you're he's she's we're they're isn't can't won't don't"
+    said, heard = _said("so", *mine.split(), "yes"), _said("so", *theirs.split(), "yes")
+
+    assert not restored(said, heard, Spot(range(1, 11), range(1, 11)))
+
+
 def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
