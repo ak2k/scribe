@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from scribe.cli import app
 from scribe.coverage import Retime, Span, fill_holes
+from scribe.disputes import find_disputes
 from scribe.gaps import MIN_DROP_SECONDS, find_holes
 from scribe.schema import Engine, Source, Transcript, Turn, Word
 from scribe.vote import first_decrease
@@ -869,3 +870,218 @@ def test_fill_that_cannot_write_its_result_exits_two(
     assert (result.exit_code, result.stdout) == (2, "")
     out = tmp_path / "board.filled.json"
     assert result.stderr == f"scribe: cannot write transcript to {out}: disk full\n"
+
+
+def test_a_second_fill_keeps_the_first_fills_spans_in_its_record() -> None:
+    own = _said(("alpha", 0.0), ("omega", 10.0), ("zeta", 20.0))
+    first = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+    second = _transcript(_heard(("four", 13.0), ("five", 14.0), ("six", 15.0)))
+
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    twice, _ = fill_holes(once, second)
+
+    params = twice.engine.params
+    assert json.loads(str(params["fill_ranges"])) == [[3.0, 5.5], [13.0, 15.5]]
+    assert json.loads(str(params["fill_counts"])) == [3, 3]
+
+
+def test_a_second_fill_orders_the_spans_of_both_fills_by_start() -> None:
+    own = _said(("alpha", 0.0), ("omega", 10.0), ("zeta", 20.0))
+    first = _transcript(_heard(("four", 13.0), ("five", 14.0), ("six", 15.0), ("seven", 16.0)))
+    second = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    twice, _ = fill_holes(once, second)
+
+    params = twice.engine.params
+    assert json.loads(str(params["fill_ranges"])) == [[3.0, 5.5], [13.0, 16.5]]
+    assert json.loads(str(params["fill_counts"])) == [3, 4]
+
+
+def test_a_second_fill_records_only_its_own_spans_beside_a_record_without_counts() -> None:
+    own = _said(("alpha", 0.0), ("omega", 10.0), ("zeta", 20.0))
+    first = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+    second = _transcript(_heard(("four", 13.0), ("five", 14.0), ("six", 15.0)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    params = {key: value for key, value in once.engine.params.items() if key != "fill_counts"}
+    bare = once.model_copy(update={"engine": once.engine.model_copy(update={"params": params})})
+
+    twice, _ = fill_holes(bare, second)
+
+    assert json.loads(str(twice.engine.params["fill_ranges"])) == [[13.0, 15.5]]
+    assert json.loads(str(twice.engine.params["fill_counts"])) == [3]
+
+
+def test_a_second_fill_inside_the_first_fills_run_leaves_disputes_quoting_each_fills_words(
+    tmp_path: Path,
+) -> None:
+    own = _said(("alpha", 0.0), ("omega", 20.0))
+    first = _transcript(
+        _heard(("one", 3.0), ("two", 4.0), ("three", 5.0), ("four", 12.0), ("five", 13.0))
+    )
+    second = _transcript(_heard(("six", 7.0), ("seven", 8.0), ("eight", 9.0)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    twice, _ = fill_holes(once, second)
+    params = twice.engine.params | {"pick_record": "[]", "pick_reference": "whisper"}
+    picked = twice.model_copy(update={"engine": twice.engine.model_copy(update={"params": params})})
+
+    entries = find_disputes(picked, tmp_path / "t.json").entries
+
+    assert [
+        (entry.start, entry.end, entry.delivered) for entry in entries if entry.kind == "fill"
+    ] == [
+        (3.0, 5.5, "one two three"),
+        (7.0, 9.5, "six seven eight"),
+        (12.0, 13.5, "four five"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("ranges", "counts"),
+    [
+        ("[[3.0, 5.5]]", "[3, 3]"),
+        ("[[3.0]]", "[3]"),
+        ("not json", "[3]"),
+        # Records the transcript's readers refuse.
+        ("[[5.5, 3.0]]", "[3]"),
+        ("[[NaN, 5.5]]", "[3]"),
+        ("[[3.0, Infinity]]", "[3]"),
+        ("[[-1.0, 5.5]]", "[3]"),
+        ('[["3.0", "5.5"]]', "[3]"),
+        ("[[true, 5.5]]", "[3]"),
+        ("[[3.0, 5.5]]", "[-1]"),
+        ("[[3.0, 5.5]]", "[3.0]"),
+        ("[[3.0, 5.5]]", "[true]"),
+        # Five words start from 3.0; this pass's three would make a count of 6 readable.
+        ("[[3.0, 5.5]]", "[6]"),
+    ],
+    ids=[
+        "misaligned",
+        "short-pair",
+        "not-json",
+        "inverted",
+        "nan",
+        "infinity",
+        "before-recording",
+        "quoted-time",
+        "boolean-time",
+        "negative-count",
+        "fractional-count",
+        "boolean-count",
+        "count-past-the-words",
+    ],
+)
+def test_a_second_fill_records_only_its_own_spans_beside_a_record_it_cannot_read(
+    ranges: str, counts: str
+) -> None:
+    own = _said(("alpha", 0.0), ("omega", 10.0), ("zeta", 20.0))
+    first = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+    second = _transcript(_heard(("four", 13.0), ("five", 14.0), ("six", 15.0)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    params = once.engine.params | {"fill_ranges": ranges, "fill_counts": counts}
+    bad = once.model_copy(update={"engine": once.engine.model_copy(update={"params": params})})
+
+    twice, _ = fill_holes(bad, second)
+
+    assert json.loads(str(twice.engine.params["fill_ranges"])) == [[13.0, 15.5]]
+    assert json.loads(str(twice.engine.params["fill_counts"])) == [3]
+
+
+def _fill_quotes(transcript: Transcript, path: Path) -> list[tuple[float, float, str]]:
+    """Each fill entry the disputes view lists for `transcript`: its range and its words."""
+    params = transcript.engine.params | {"pick_record": "[]", "pick_reference": "whisper"}
+    engine = transcript.engine.model_copy(update={"params": params})
+    entries = find_disputes(transcript.model_copy(update={"engine": engine}), path).entries
+    return [(entry.start, entry.end, entry.delivered) for entry in entries if entry.kind == "fill"]
+
+
+def test_a_second_fill_cutting_off_a_word_that_ends_before_it_starts_records_it_as_a_point(
+    tmp_path: Path,
+) -> None:
+    own = _said(("alpha", 0.0), ("omega", 20.0))
+    first = _transcript(
+        [Word(text="one", start=3.0, end=2.5), *_heard(("two", 12.0), ("three", 13.0))]
+    )
+    second = _transcript(_heard(("six", 7.0), ("seven", 8.0), ("eight", 9.0)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+
+    twice, _ = fill_holes(once, second)
+
+    params = twice.engine.params
+    assert json.loads(str(params["fill_ranges"])) == [[3.0, 3.0], [7.0, 9.5], [12.0, 13.5]]
+    assert json.loads(str(params["fill_counts"])) == [1, 3, 2]
+    assert _fill_quotes(twice, tmp_path / "t.json") == [
+        (3.0, 3.0, "one"),
+        (7.0, 9.5, "six seven eight"),
+        (12.0, 13.5, "two three"),
+    ]
+
+
+def test_a_second_fill_just_before_an_earlier_run_moves_its_start_to_its_first_word(
+    tmp_path: Path,
+) -> None:
+    own = _said(("alpha", 0.0), ("omega", 20.0))
+    first = _transcript(_heard(("one", 3.0), ("two", 5.0), ("three", 6.0)))
+    second = _transcript(_heard(("four", 2.0), ("five", 2.6), ("six", 3.5)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    # A pick can put the reference's word in later than the fill's.
+    won = Word(text="won", start=4.0, end=4.5)
+    picked = once.model_copy(
+        update={"words": [won if word.text == "one" else word for word in once.words]}
+    )
+
+    twice, _ = fill_holes(picked, second)
+
+    params = twice.engine.params
+    assert json.loads(str(params["fill_ranges"])) == [[2.0, 4.0], [4.0, 6.5]]
+    assert json.loads(str(params["fill_counts"])) == [3, 3]
+    assert _fill_quotes(twice, tmp_path / "t.json") == [
+        (2.0, 4.0, "four five six"),
+        (4.0, 6.5, "won two three"),
+    ]
+
+
+def test_a_second_fill_joins_its_run_to_an_earlier_run_starting_at_the_same_time(
+    tmp_path: Path,
+) -> None:
+    backbone = _transcript(_said(("alpha", 0.0), ("omega", 20.0)), duration=30.0)
+    first = _transcript(_heard(("one", 3.0), ("two", 4.0), ("three", 5.0)))
+    second = _transcript(_heard(("four", 3.0), ("five", 6.0), ("six", 7.0)))
+    once, _ = fill_holes(backbone, first, backbone)
+
+    twice, _ = fill_holes(once, second, backbone)
+
+    params = twice.engine.params
+    assert json.loads(str(params["fill_ranges"])) == [[3.0, 5.5], [6.0, 7.5]]
+    assert json.loads(str(params["fill_counts"])) == [4, 2]
+    assert _fill_quotes(twice, tmp_path / "t.json") == [
+        (3.0, 5.5, "four one two three"),
+        (6.0, 7.5, "five six"),
+    ]
+
+
+@pytest.mark.parametrize(("said", "heard"), [(12.0, 3.0), (3.0, 12.0)], ids=["earlier", "later"])
+def test_a_second_fill_that_moves_an_earlier_fills_words_moves_its_range_with_them(
+    said: float, heard: float, tmp_path: Path
+) -> None:
+    own = _said(("alpha", 0.0), ("omega", 20.0))
+    first = _transcript(_heard(("one", said), ("two", said + 1), ("three", said + 2)))
+    once, _ = fill_holes(_transcript(own, duration=30.0), first)
+    # Without its record of the runs it moved, a filled transcript's words move again.
+    params = {key: value for key, value in once.engine.params.items() if key != "fill_retimed_runs"}
+    bare = once.model_copy(update={"engine": once.engine.model_copy(update={"params": params})})
+    second = _transcript(
+        _heard(
+            ("alpha", 0.0),
+            ("one", heard),
+            ("two", heard + 1),
+            ("three", heard + 2),
+            ("omega", 20.0),
+        )
+    )
+
+    twice, _ = fill_holes(bare, second)
+
+    assert json.loads(str(twice.engine.params["fill_ranges"])) == [[heard, heard + 2.5]]
+    assert json.loads(str(twice.engine.params["fill_counts"])) == [3]
+    assert _fill_quotes(twice, tmp_path / "t.json") == [(heard, heard + 2.5, "one two three")]

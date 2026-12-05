@@ -1381,7 +1381,15 @@ def _turns_input(path: Path) -> Transcript:
     transcript = Transcript.load(path)
     if not transcript.turns:
         raise InputValidationError(f"{path} has no turns; run `scribe turns` on it first")
+    for turn in transcript.turns:
+        _reject_line_break(turn.speaker, f"a turn speaker in {path}")
     return transcript
+
+
+def _reject_line_break(label: str, where: str) -> None:
+    """Refuse a speaker label holding a line break: no one line carries it whole."""
+    if label and label.splitlines() != [label]:
+        raise InputValidationError(f"{where} holds a line break: {label!r}")
 
 
 def _pairs(items: list[str], path: Path | None, *, option: str, file_option: str) -> dict[str, str]:
@@ -1514,11 +1522,14 @@ def cleanup(
         if front is not None and curated is None:
             raise InputValidationError("--front needs --curated")
         transcript = _turns_input(input_path)
+        speaker_key = _pairs(
+            speaker, speakers_file, option="--speaker", file_option="--speakers-file"
+        )
+        for name in speaker_key.values():
+            _reject_line_break(name, "a --speaker name")
         request = CleanupRequest(
             turns=transcript.turns,
-            speaker_key=_pairs(
-                speaker, speakers_file, option="--speaker", file_option="--speakers-file"
-            ),
+            speaker_key=speaker_key,
             glossary=_pairs(
                 glossary, glossary_file, option="--glossary", file_option="--glossary-file"
             ),

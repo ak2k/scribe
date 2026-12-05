@@ -94,6 +94,35 @@ def test_it_writes_the_markdown_and_the_sidecar_beside_the_input(
     assert len(made[0].calls) == 1
 
 
+def test_a_speaker_label_holding_a_line_break_exits_2_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = patch_backend(monkeypatch)
+    renamed = _staged(tmp_path)
+    labeled = tmp_path / "labeled.turns.json"
+    held = Transcript.load(renamed)
+    turns = [turn.model_copy(update={"speaker": "Ann\nLee"}) for turn in held.turns]
+    held.model_copy(update={"turns": turns}).dump(labeled)
+
+    runs = {
+        "--speaker": runner.invoke(
+            app, ["cleanup", str(renamed), "--speaker", "Speaker 1=Ann\nLee"]
+        ),
+        "turns.json": runner.invoke(app, ["cleanup", str(labeled)]),
+    }
+
+    assert {name: result.exit_code for name, result in runs.items()} == {
+        "--speaker": 2,
+        "turns.json": 2,
+    }
+    assert all(result.stderr.count("\n") == 1 for result in runs.values())
+    assert sum(len(backend.calls) for backend in made) == 0
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "labeled.turns.json",
+        "transcript_two_speakers.turns.json",
+    ]
+
+
 def test_words_no_engine_diarized_are_cleaned_under_speaker_question(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
