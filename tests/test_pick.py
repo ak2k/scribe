@@ -486,6 +486,24 @@ def test_the_restore_counts_a_number_joined_by_any_hyphen_word_by_word(hyphen: s
     assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(passage))))
 
 
+# On its own "oh" is a filler; in a time or a year it is a zero, a number word.
+@pytest.mark.parametrize(
+    "passage",
+    [
+        "we met at six oh five before the train left town",
+        "she was born in nineteen oh five in a small town",
+        "we open at five oh five on the first monday morning",
+    ],
+    ids=["a-time", "a-year", "a-time-whose-digits-repeat"],
+)
+def test_the_restore_counts_an_oh_said_as_a_zero(passage: str) -> None:
+    words = passage.split()
+    said, heard = _said("so", "it", "yes"), _said("so", *words, "yes")
+
+    assert len(words) - 1 == RESTORED_ADD
+    assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(words))))
+
+
 def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 

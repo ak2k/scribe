@@ -198,12 +198,27 @@ def _spoken(text: str) -> list[str]:
     return _without_fillers(_expanded(_read(text)))
 
 
+def _zeros(tokens: Sequence[str]) -> list[str]:
+    """Spell as "zero" each "oh" the number reader takes for one ("six oh five"), not a filler.
+
+    Each is read with the token before it and the two after: "six oh five thousand" is no time.
+    """
+    return [
+        "zero"
+        if word == "oh"
+        and "oh" not in norm_tokens(digitize(" ".join(tokens[max(0, index - 1) : index + 3])))
+        else word
+        for index, word in enumerate(tokens)
+    ]
+
+
 def _as_said(text: str) -> list[str]:
     """Return a reading's tokens as said: a number word counts one each, no false start folds.
 
     Fillers, filler pairs, a word said twice running and a repeated pair still count none.
     """
-    words = _without_fillers(norm_tokens(text.translate(_HYPHENS).replace("%", " percent")))
+    said = norm_tokens(text.translate(_HYPHENS).replace("%", " percent"))
+    words = _without_fillers(_zeros(said))
     # Fillers and repeats go before contractions expand as well as after: "dunno
     # dunno" is three words twice, and "you um know" a filler pair once "um" goes.
     tokens = _without_fillers(_expanded(_without_stutters(words, fold_starts=False)))
