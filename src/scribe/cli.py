@@ -1716,11 +1716,13 @@ def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
 
 def _dump(transcript: Transcript, path: Path, fifo: int | None) -> None:
     """Write `transcript` to `path` as Transcript.dump does, through `fifo` if one is held."""
-    if fifo is None:
-        transcript.dump(path)
-        return
-    with os.fdopen(fifo, "w", encoding="utf-8", closefd=False) as stream:
-        stream.write(transcript.model_dump_json(indent=2) + "\n")
+    text = transcript.model_dump_json(indent=2) + "\n"
+    # Non-blocking: a FIFO put at `path` during the run may have no reader.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK
+    descriptor = os.open(path, flags, 0o666) if fifo is None else fifo
+    with os.fdopen(descriptor, "w", encoding="utf-8", closefd=fifo is None) as stream:
+        os.set_blocking(descriptor, True)
+        stream.write(text)
 
 
 @app.command()

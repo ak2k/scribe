@@ -609,3 +609,26 @@ def test_a_fifo_out_replaced_by_a_longer_file_before_its_open_holds_only_the_tra
 
     assert result.exit_code == 0, result.output
     assert out.read_bytes() == plain.read_bytes()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_file_out_replaced_by_a_fifo_with_no_reader_during_the_merge_exits_2_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    out.write_text("{}\n", encoding="utf-8")
+
+    def a_fifo_takes_its_place(mic: TrackFile, app: TrackFile, *, me: str, offset: float) -> Merged:
+        out.unlink()
+        os.mkfifo(out)
+        return merge_tracks(mic, app, me=me, offset=offset)
+
+    monkeypatch.setattr("scribe.cli.merge_tracks", a_fifo_takes_its_place)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stdout == ""
