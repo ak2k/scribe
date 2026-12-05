@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from functools import partial
 from itertools import accumulate
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from typer.testing import CliRunner
 
+from scribe import ensemble
 from scribe.cli import app
 from scribe.errors import ExternalServiceError
 from scribe.parakeet import (
@@ -267,6 +269,33 @@ def test_a_temporary_directory_that_cannot_be_made_exits_2_with_one_line(
     errors = [line for line in result.stderr.splitlines() if line.startswith("scribe:")]
     assert len(errors) == 1, result.stderr
     assert fake.calls == []
+
+
+def _ffprobe(argv: list[str], **_settings: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(argv, 0, stdout="3.0\n", stderr="")
+
+
+def test_vote_exits_2_with_one_line_when_parakeets_temporary_directory_cannot_be_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeParakeet()
+    _swap(monkeypatch, _backend(fake))
+    voted = partial(ensemble.transcribe_voted, run=_ffprobe, which=_found)
+    monkeypatch.setattr(ensemble, "transcribe_voted", voted)
+    monkeypatch.setenv("XAI_API_KEY", "xai-key-never-sent")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-key-never-sent")
+    clip = _audio(tmp_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-such-dir"))
+
+    result = runner.invoke(app, ["transcribe", str(clip), "--vote"])
+
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    lines = result.stderr.splitlines()
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("scribe: cannot make a temporary directory: "), lines
+    assert fake.calls == []
+    assert [path.name for path in tmp_path.iterdir()] == ["clip.wav"]
 
 
 def test_the_command_writes_beside_the_audio_and_prints_only_the_path(
