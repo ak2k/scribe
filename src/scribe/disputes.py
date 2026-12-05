@@ -280,12 +280,14 @@ def _credited(fill: str, heard: str, span: tuple[float, float], rows: Sequence[_
     """Name the engine(s) a fill's words may have come from, once the pick ran over them.
 
     A pick row that put the reference's words in (side reference or restored) and
-    overlaps the span may have replaced fill words with another engine's, so the
-    entry then names both; the record does not say which words are whose.
+    shares some length of time with the span may have replaced fill words with
+    another engine's, so the entry then names both; the record does not say which
+    words are whose. A row that meets the span only at an instant does not count.
     """
     start, end = span
     mixed = fill != heard and any(
-        row[4] in {"reference", "restored"} and row[0] < end and start < row[1] for row in rows
+        row[4] in {"reference", "restored"} and max(start, row[0]) < min(end, row[1])
+        for row in rows
     )
     return f"{fill} and {heard}" if mixed else fill
 
