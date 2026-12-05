@@ -512,7 +512,7 @@ def _laid(
     runs: list[tuple[int, Span]] = []
     for slot in range(-1, len(words) + 1):
         if run := placed.get(slot):
-            runs.append((len(result), Span(run[0].start, max(word.end for word in run), len(run))))
+            runs.append((len(result), _bounds(run)))
             result += run
         if slot >= 0:
             at.append(len(result))
