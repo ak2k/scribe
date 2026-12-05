@@ -479,6 +479,32 @@ def test_a_fill_whose_words_a_later_pick_from_another_engine_replaced_credits_bo
     assert "filled from gemini-stt and parakeet-mlx: " in render_disputes(found)
 
 
+@pytest.mark.parametrize(
+    ("row", "reference"),
+    [
+        pytest.param((3.0, 3.2, "herd", "heard", "transcript"), "gemini-stt", id="kept-side"),
+        pytest.param((3.0, 3.2, "herd", "heard", "guarded"), "gemini-stt", id="guarded-side"),
+        pytest.param((3.2, 3.4, "herd", "heard", "reference"), "gemini-stt", id="touching"),
+        pytest.param((5.0, 5.2, "herd", "heard", "reference"), "gemini-stt", id="apart"),
+        pytest.param((3.0, 3.2, "herd", "heard", "reference"), REFERENCE, id="same-engine"),
+    ],
+)
+def test_a_fill_no_reference_pick_row_from_another_engine_overlaps_names_its_own_engine(
+    row: Row, reference: str
+) -> None:
+    words = [Word(text="heard", start=3.0, end=3.2)]
+    transcript = _transcript(
+        [row],
+        words=words,
+        params={"fill_ranges": "[[3.0, 3.2]]", "fill_reference": reference},
+    )
+
+    found = find_disputes(transcript, Path("m.json"))
+
+    (fill,) = [entry for entry in found.entries if entry.kind == "fill"]
+    assert fill.delivered_by == reference.split(maxsplit=1)[0]
+
+
 def test_a_record_from_before_restore_existed_is_read(tmp_path: Path) -> None:
     path = tmp_path / "meeting.picked.json"
     old = {"pick_to_reference": 1, "pick_guarded": 0, "pick_unsure": 1, "pick_failed": 0}
