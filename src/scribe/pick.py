@@ -106,6 +106,7 @@ _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh",
 _FALSE_START_LETTERS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
+_OH = re.compile(r"(?<![a-z])oh(?![a-z])")
 
 
 @dataclass(frozen=True)
@@ -116,25 +117,58 @@ class Spot:
     reference: range
 
 
-def _without_fillers(tokens: Sequence[str]) -> list[str]:
-    kept: list[str] = []
+def _filler_free(tokens: Sequence[str]) -> list[int]:
+    """Return the indices of the tokens that are no filler and in no filler pair."""
+    kept: list[int] = []
     index = 0
     while index < len(tokens):
         if tuple(tokens[index : index + 2]) in _FILLER_PAIRS:
             index += 2
             continue
         if tokens[index] not in _FILLERS:
-            kept.append(tokens[index])
+            kept.append(index)
         index += 1
     return kept
 
 
-def _without_stutters(
-    tokens: Sequence[str], own: range | None = None, *, fold_starts: bool = True
-) -> list[str]:
-    """Drop a word said twice running, a false start the next word begins, and a repeated pair.
+def _without_fillers(tokens: Sequence[str]) -> list[str]:
+    return [tokens[index] for index in _filler_free(tokens)]
 
-    With `fold_starts` off, a word that only begins the next one stays.
+
+def _stutter(kept: Sequence[str], foldable: Sequence[bool]) -> tuple[int, int] | None:
+    """Find a word said twice running or a false start, else a repeated pair: (start, length).
+
+    A false start the next word begins folds only where both tokens are `foldable`.
+    """
+    repeat = next(
+        (
+            index
+            for index in range(len(kept) - 1)
+            if kept[index] == kept[index + 1]
+            or (
+                foldable[index]
+                and foldable[index + 1]
+                and len(kept[index]) >= _FALSE_START_LETTERS
+                and kept[index + 1].startswith(kept[index])
+            )
+        ),
+        None,
+    )
+    if repeat is not None:
+        return repeat, 1
+    pair = next(
+        (
+            index
+            for index in range(len(kept) - 3)
+            if kept[index : index + 2] == kept[index + 2 : index + 4]
+        ),
+        None,
+    )
+    return None if pair is None else (pair, 2)
+
+
+def _without_stutters(tokens: Sequence[str], own: range | None = None) -> list[str]:
+    """Drop a word said twice running, a false start the next word begins, and a repeated pair.
 
     Given `own`, a false start and the word it begins must both be among those
     tokens: "not" and "no" before a matched "note" would otherwise both drop,
@@ -142,36 +176,10 @@ def _without_stutters(
     """
     kept = list(tokens)
     mine = [own is None or index in own for index in range(len(kept))]
-    while True:
-        repeat = next(
-            (
-                index
-                for index in range(len(kept) - 1)
-                if kept[index] == kept[index + 1]
-                or (
-                    fold_starts
-                    and mine[index]
-                    and mine[index + 1]
-                    and len(kept[index]) >= _FALSE_START_LETTERS
-                    and kept[index + 1].startswith(kept[index])
-                )
-            ),
-            None,
-        )
-        if repeat is not None:
-            del kept[repeat], mine[repeat]
-            continue
-        pair = next(
-            (
-                index
-                for index in range(len(kept) - 3)
-                if kept[index : index + 2] == kept[index + 2 : index + 4]
-            ),
-            None,
-        )
-        if pair is None:
-            return kept
-        del kept[pair : pair + 2], mine[pair : pair + 2]
+    while (found := _stutter(kept, mine)) is not None:
+        start, length = found
+        del kept[start : start + length], mine[start : start + length]
+    return kept
 
 
 def _folded(token: str) -> str:
@@ -186,43 +194,67 @@ def _read(text: str) -> list[str]:
     return norm_tokens(digitize(text.replace("%", " percent")))
 
 
-def _expanded(tokens: Sequence[str]) -> list[str]:
-    return [
-        part
-        for token in tokens
-        for part in _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
-    ]
+def _parts(token: str) -> list[str]:
+    return _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
 
 
 def _spoken(text: str) -> list[str]:
-    return _without_fillers(_expanded(_read(text)))
+    return _without_fillers([part for token in _read(text) for part in _parts(token)])
 
 
-def _zeros(tokens: Sequence[str]) -> list[str]:
-    """Spell as "zero" each "oh" the number reader takes for one ("six oh five"), not a filler.
+def _zeros(text: str) -> str:
+    """Write "0" for each "oh" of lower-case `text` the number reader reads into a number.
 
-    Each is read with the token before it and the two after: "six oh five thousand" is no time.
+    Each is marked in turn, upper case, and is a zero where the reader takes the mark: "six oh
+    five" is a time, "six. Oh, five" no number. Any other "oh" stays; the length is kept.
     """
-    return [
-        "zero"
-        if word == "oh"
-        and "oh" not in norm_tokens(digitize(" ".join(tokens[max(0, index - 1) : index + 3])))
-        else word
-        for index, word in enumerate(tokens)
+    spelled = text
+    for oh in _OH.finditer(text):
+        start, end = oh.span()
+        if "OH" not in digitize(f"{text[:start]}OH{text[end:]}"):
+            spelled = f"{spelled[:start]}0 {spelled[end:]}"
+    return spelled
+
+
+def _settled(said: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
+    """Drop repeats, then fillers, until neither is left: either can part or hide the other.
+
+    Of a word or a pair said twice, the copy left is the reading's only where both copies were.
+    """
+    while True:
+        tokens = [token for token, _ in said]
+        found = _stutter(tokens, [False] * len(tokens))
+        if found is not None:
+            start, length = found
+            gone, left = said[start : start + length], said[start + length : start + 2 * length]
+            kept = [(token, own and was) for (token, own), (_, was) in zip(left, gone, strict=True)]
+            said = [*said[:start], *kept, *said[start + 2 * length :]]
+            continue
+        free = _filler_free(tokens)
+        if len(free) == len(said):
+            return said
+        said = [said[index] for index in free]
+
+
+def _as_said(before: str, reading: str, after: str) -> int:
+    """Count `reading`'s tokens as said, read between `before` and `after`.
+
+    A number word counts one each and no false start folds. A filler, a filler pair, a word said
+    twice running and a repeated pair count none, across the reading's edges as well.
+    """
+    pieces = [
+        piece.lower().translate(_HYPHENS).replace("%", " percent")
+        for piece in (before, reading, after)
     ]
-
-
-def _as_said(text: str) -> list[str]:
-    """Return a reading's tokens as said: a number word counts one each, no false start folds.
-
-    Fillers, filler pairs, a word said twice running and a repeated pair still count none.
-    """
-    said = norm_tokens(text.translate(_HYPHENS).replace("%", " percent"))
-    words = _without_fillers(_zeros(said))
+    spelled = _zeros(" ".join(pieces))
+    start = len(pieces[0]) + 1
+    stop = start + len(pieces[1])
+    cut = ((spelled[:start], False), (spelled[start:stop], True), (spelled[stop:], False))
+    said = [(token, own) for text, own in cut for token in norm_tokens(text)]
     # Fillers and repeats go before contractions expand as well as after: "dunno
     # dunno" is three words twice, and "you um know" a filler pair once "um" goes.
-    tokens = _without_fillers(_expanded(_without_stutters(words, fold_starts=False)))
-    return [_folded(token) for token in _without_stutters(tokens, fold_starts=False)]
+    expanded = [(part, own) for token, own in _settled(said) for part in _parts(token)]
+    return sum(own for _, own in _settled(expanded))
 
 
 def normalized(text: str) -> list[str]:
@@ -660,6 +692,20 @@ def guarded(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> bool:
     return dropped >= GUARDED_DROP
 
 
+def _nearest(words: Sequence[Word], *, last: bool) -> str:
+    """Join the words at the end of `words` (`last`) or its start that hold CONTEXT_TOKENS as said.
+
+    A filler pair holds none, so the context reaches past it to the word a repeat across the
+    spot's edge repeats. Short of that many, it is all of `words`.
+    """
+    reach = CONTEXT_TOKENS
+    while True:
+        held = _joined(words[-reach:] if last else words[:reach])
+        if reach >= len(words) or _as_said("", held, "") >= CONTEXT_TOKENS:
+            return held
+        reach *= 2
+
+
 def restored(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> bool:
     """Whether the reference's reading at `spot` is RESTORED_ADD or more words longer.
 
@@ -667,13 +713,12 @@ def restored(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> bool:
     """
     longer = _spoken_count(heard, spot.reference) > _spoken_count(said, spot.transcript)
     start, stop = spot.transcript.start, spot.transcript.stop
-    # Both readings are counted between the same CONTEXT_TOKENS words of the
-    # transcript, so a word repeated across the spot's edge counts none.
-    before = _joined(said[max(0, start - CONTEXT_TOKENS) : start])
-    after = _joined(said[stop : stop + CONTEXT_TOKENS])
+    # Both readings are read between the same transcript words, so a word repeated
+    # across the spot's edge counts none, and only their own words are counted.
+    before, after = _nearest(said[:start], last=True), _nearest(said[stop:], last=False)
     mine = _joined(said[start:stop])
     theirs = _joined(heard[spot.reference.start : spot.reference.stop])
-    added = len(_as_said(f"{before} {theirs} {after}")) - len(_as_said(f"{before} {mine} {after}"))
+    added = _as_said(before, theirs, after) - _as_said(before, mine, after)
     return longer and added >= RESTORED_ADD
 
 

@@ -448,11 +448,15 @@ def test_the_restore_counts_a_dropped_passage_as_said(passage: str, put_in: bool
         "dunno dunno we paid five hundred dollars in total",
         "dunno um dunno we paid five hundred dollars in total",
         "we paid you um know exactly five hundred dollars for the old car",
+        "we paid you you know exactly five hundred dollars for this old car",
+        "dunno you um know dunno we paid five hundred dollars in total",
     ],
     ids=[
         "a-contraction-said-twice-running",
         "a-contraction-said-twice-around-a-filler",
         "a-filler-inside-a-filler-pair",
+        "a-word-repeated-inside-a-filler-pair",
+        "a-filler-pair-split-between-a-repeated-contraction",
     ],
 )
 def test_the_restore_counts_no_repeat_or_filler_in_a_passage(passage: str) -> None:
@@ -502,6 +506,73 @@ def test_the_restore_counts_an_oh_said_as_a_zero(passage: str) -> None:
 
     assert len(words) - 1 == RESTORED_ADD
     assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(words))))
+
+
+# An "oh" is a zero only where the number reader reads that one into a number.
+@pytest.mark.parametrize(
+    ("passage", "after", "put_in"),
+    [
+        ("we met at six oh five oh, before the train left town", "yes", True),
+        ("we left at six. Oh, five men followed us back home", "yes", False),
+        ("we met before the train left town at six oh five", "oh well", True),
+    ],
+    ids=["a-filler-oh-after-the-time", "an-oh-after-a-full-stop", "a-filler-oh-the-next-word"],
+)
+def test_the_restore_reads_an_oh_as_a_zero_where_the_number_reader_does(
+    passage: str, after: str, put_in: bool
+) -> None:
+    words = passage.split()
+    said, heard = _said("so", "it", *after.split()), _said("so", *words, *after.split())
+
+    assert restored(said, heard, Spot(range(1, 2), range(1, 1 + len(words)))) is put_in
+
+
+# "you know" after the matched "we" holds no word, so the reference's "we" still repeats it.
+def test_the_restore_sees_a_repeat_across_the_spots_edge_past_a_filler_pair() -> None:
+    passage = ["we", "paid", "exactly", "five", "hundred", "dollars", "for", "the", "old", "red"]
+    passage += ["car"]
+    said, heard = _said("we", "you", "know", "left"), _said("we", "you", "know", *passage)
+    spot = Spot(range(3, 4), range(3, 3 + len(passage)))
+
+    assert find_spots(said, heard) == [spot]
+    assert not restored(said, heard, spot)
+
+
+# Only the spot's own words count: what a matched word becomes on one side adds none.
+@pytest.mark.parametrize(
+    ("mine", "theirs", "spot", "put_in"),
+    [
+        (
+            "i mean",
+            "i called the local office to get a new appointment",
+            Spot(range(1, 2), range(1, 10)),
+            False,
+        ),
+        (
+            "pad six oh hello yes",
+            "pad six oh five dollars and twenty more for that old red car yes",
+            Spot(range(3, 4), range(3, 13)),
+            False,
+        ),
+        (
+            "you left yes",
+            "you know we paid exactly five hundred dollars for that old red car yes",
+            Spot(range(1, 2), range(1, 13)),
+            True,
+        ),
+    ],
+    ids=[
+        "a-matched-word-closing-a-filler-pair",
+        "a-matched-oh-the-reference-reads-as-a-zero",
+        "a-matched-word-opening-a-filler-pair",
+    ],
+)
+def test_the_restore_counts_only_the_spots_own_words(
+    mine: str, theirs: str, spot: Spot, put_in: bool
+) -> None:
+    said, heard = _said(*mine.split()), _said(*theirs.split())
+
+    assert restored(said, heard, spot) is put_in
 
 
 def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() -> None:
