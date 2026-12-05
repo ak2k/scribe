@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Annotated
 
 from pydantic import AfterValidator, ConfigDict, Json, TypeAdapter, ValidationError
 
-from scribe.cleanup import turn_label
+from scribe.cleanup import read_regular_bytes, turn_label
 from scribe.errors import InputValidationError
 from scribe.schema import FiniteFloat
 from scribe.writers import hms
@@ -85,14 +85,14 @@ def read_front(path: Path) -> str:
         Its text, a byte order mark and carriage returns included.
 
     Raises:
-        InputValidationError: the file is unreadable or not UTF-8.
+        InputValidationError: the file is unreadable, not a regular file or not UTF-8.
 
     """
     try:
         # Decoded from bytes: read as text, a byte order mark would go and a
         # CRLF would turn into LF.
-        return path.read_bytes().decode("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        return read_regular_bytes(path, "--front").decode("utf-8")
+    except UnicodeDecodeError as exc:
         raise InputValidationError(f"cannot read --front {path}: {exc}") from exc
 
 

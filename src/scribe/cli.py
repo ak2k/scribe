@@ -39,6 +39,7 @@ from scribe.cleanup import (
     parse_pairs,
     provenance_header,
     read_pairs_file,
+    read_regular_bytes,
     strip_speaker_labels,
     verify_numbers,
 )
@@ -206,9 +207,8 @@ def _keyterms(items: list[str], path: Path | None) -> list[str]:
     if path is not None:
         try:
             # utf-8-sig: a byte order mark some editors write is not part of a term.
-            raw = path.read_text(encoding="utf-8-sig")
-        # ValueError too: a non-UTF-8 file raises UnicodeDecodeError, not OSError.
-        except (OSError, ValueError) as exc:
+            raw = read_regular_bytes(path, "--keyterm-file").decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
             raise InputValidationError(f"cannot read --keyterm-file {path}: {exc}") from exc
         lines = [line.strip() for line in raw.splitlines()]
         terms = [line for line in lines if line and not line.startswith("#")]
