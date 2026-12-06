@@ -725,6 +725,12 @@ THREE_CLEANED = (
             id="self-closing-tag-whose-id-holds-a-slash",
         ),
         pytest.param(
+            "<t id=1>We ship on Monday.</t><t id=2 The deploy is on Thursday/>"
+            "<t id=3>Then we rest.</t>",
+            "outside_text",
+            id="self-closing-tag-holding-a-turns-words",
+        ),
+        pytest.param(
             "<t id=1>We</t><t id=99>ship on Monday.</t><t id=2>The deploy is on Thursday.</t>"
             "<t id=3>Then we rest.</t>",
             "foreign_id",
@@ -1162,6 +1168,17 @@ def test_a_self_closing_reply_tag_is_read_as_an_empty_turn() -> None:
 def test_a_self_closing_reply_tag_with_a_space_before_its_slash_is_an_empty_turn() -> None:
     specs: list[Spec] = [("Speaker 1", "we ship on monday"), ("Speaker 2", "um uh")]
     reply = "<t id=1>We ship on Monday.</t><t id=2 />"
+    backend = FakeBackend(mutate=_replying(reply))
+
+    result = clean(_request(specs), backend)
+
+    assert result.text == "Speaker 1: We ship on Monday.\n"
+    assert result.truncated_chunks == []
+
+
+def test_a_self_closing_reply_tag_copying_the_speaker_attribute_is_an_empty_turn() -> None:
+    specs: list[Spec] = [("Speaker 1", "we ship on monday"), ("Speaker 2", "um uh")]
+    reply = "<t id=1>We ship on Monday.</t><t id=\"2\" speaker='Speaker 2' lang=en/>"
     backend = FakeBackend(mutate=_replying(reply))
 
     result = clean(_request(specs), backend)
