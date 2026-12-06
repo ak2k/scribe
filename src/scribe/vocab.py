@@ -291,6 +291,20 @@ class TermsFile:
         return info.st_mtime_ns, info.st_size, stat.S_ISREG(info.st_mode)
 
     def _read(self) -> Vocab:
+        # The checks below need a stat, so a lenient read never opens a file whose stat fails.
+        if self._lenient and self._signature is None:
+            self._signature = self._stat()
+            if self._signature is None:
+                try:
+                    self.path.stat()
+                except FileNotFoundError:
+                    self._state = "missing"
+                    return Vocab(terms=(), aliases=())
+                except OSError as exc:
+                    raise InputValidationError(
+                        f"cannot read terms file {self.path}: {exc}"
+                    ) from exc
+                raise InputValidationError(f"cannot stat terms file {self.path}")
         # Opening a FIFO or a device can block the event loop that calls `current`.
         if self._lenient and self._signature is not None and not self._signature[2]:
             raise InputValidationError(f"terms file {self.path} is not a regular file")

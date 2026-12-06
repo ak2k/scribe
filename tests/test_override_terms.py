@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import threading
@@ -351,6 +352,39 @@ def test_a_person_file_over_the_size_cap_is_not_read(served: Served) -> None:
     assert _override(served)["state"] == "failed"
     readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     assert "over 100 terms, over 1 MiB (1,048,576 bytes) or not a regular file" in readme
+
+
+@pytest.mark.parametrize(
+    ("failures", "error"),
+    [(1, "bytes; at most 1048576"), (2, "cannot stat terms file"), (1000, "[Errno 5] stat failed")],
+    ids=["once", "twice", "every time"],
+)
+def test_a_person_file_over_the_size_cap_whose_stat_fails_is_not_read(
+    served: Served, monkeypatch: pytest.MonkeyPatch, failures: int, error: str
+) -> None:
+    served.person.write_text(GOOD + "Omega\n" * 200_000, encoding="utf-8")
+    stat = Path.stat
+    left = [failures]
+
+    def failing(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if path == served.person and left[0] > 0:
+            left[0] -= 1
+            raise OSError(errno.EIO, "stat failed")
+        return stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", failing)
+
+    result = served.start()
+    assert result.exit_code == 0, result.output
+    assert error in result.output
+    assert "Lucas" in served.dictate()
+    assert served.keyterms() == ["herdr", "Alpha"]
+    assert _override(served) == {
+        "path": str(served.person),
+        "state": "failed",
+        "terms": 0,
+        "aliases": 0,
+    }
 
 
 EDITED = GOOD + "Omega\nOmicron => Omega\n"
