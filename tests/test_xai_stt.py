@@ -1155,3 +1155,19 @@ def test_a_retry_leaves_an_injected_transport_open(tmp_path: Path) -> None:
     assert client.transcribe(_clip(tmp_path)) == xai_payload()
     assert transport.closed == 0
     client.close()
+
+
+def test_a_keyterm_holding_a_line_or_paragraph_separator_raises_before_any_request(
+    tmp_path: Path,
+) -> None:
+    client, seen = _client(_ok)
+    refused: list[str] = []
+
+    for separator in ("\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}"):
+        try:
+            client.transcribe(_clip(tmp_path), keyterms=[f"Ann{separator}Lee"])
+        except InputValidationError:
+            refused.append(separator)
+
+    assert refused == ["\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}"]
+    assert seen == []
