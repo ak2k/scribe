@@ -7,6 +7,7 @@ build on every platform the flake targets.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import platform
@@ -57,6 +58,8 @@ _UNSOLVED = "No solution found when resolving"
 # a single space is written as $'\xHH' bytes, which bash and zsh read back unchanged.
 _ALTERED = re.compile(r"\s{2,}|[^\S ]")
 _RATE = "16000"
+# The variables whose values are Hugging Face tokens.
+_SECRETS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
 # Kept from each end of a long report: uvx names the package first and ends with the cause.
 _EXCERPT_CHARS = 150
 
@@ -171,6 +174,29 @@ def _excerpt(completed: subprocess.CompletedProcess[str]) -> str:
     return f": {excerpt}" if excerpt else ""
 
 
+def _redacted(message: str) -> str:
+    # As _Gemini._redact does for its key. HF_TOKEN_PATH names a file, so it is left as written.
+    # The longer value goes first, so a value that holds the other is not left in part.
+    values = sorted({os.getenv(name, "") for name in _SECRETS} - {""}, key=len, reverse=True)
+    for value in values:
+        message = message.replace(value, "[redacted]")
+    return message
+
+
+def _without_secrets[**P, R](call: Callable[P, R]) -> Callable[P, R]:
+    # Every EarError a public method raises is rebuilt with the token values taken out, since
+    # uvx's resolved path and the worker's report can both hold one.
+    @functools.wraps(call)
+    def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return call(*args, **kwargs)
+        except EarError as exc:
+            # `from None`: the chained cause (an OSError naming the path) would show the value.
+            raise EarError(_redacted(str(exc))) from None
+
+    return guarded
+
+
 def _escaped(run: re.Match[str]) -> str:
     # shlex quotes every word holding whitespace, so the run is closed out of those quotes.
     return "'$'" + "".join(f"\\x{byte:02x}" for byte in run.group().encode()) + "''"
@@ -201,6 +227,7 @@ class LocalEars:
         self._host = host
         self.timeout_s = timeout_s
 
+    @_without_secrets
     def resolve(self, recognizers: Sequence[Recognizer] = RECOGNIZERS, /) -> Tools:
         """Check this machine can run each of `recognizers`, spawning nothing.
 
@@ -270,6 +297,7 @@ class LocalEars:
             raise EarError(f"{what} exited {completed.returncode}{_excerpt(completed)}")
         return completed
 
+    @_without_secrets
     def hear(
         self,
         audio: Path,
