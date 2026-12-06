@@ -309,10 +309,11 @@ def test_a_person_file_removed_after_a_good_read_gives_no_person_terms(
     ("text", "mode", "error"),
     [
         ("ok\nbad =>\n", 0o644, "{path}:2"),
+        ("Omega\n" * 200_000, 0o644, "{path} is {size} bytes; at most 1048576"),
         # Nobody may open it, so an error that names its size came before any open.
         ("Omega\n" * 200_000, 0, "{path} is {size} bytes; at most 1048576"),
     ],
-    ids=["malformed", "over the size cap and unreadable"],
+    ids=["malformed", "over the size cap", "over the size cap and unreadable"],
 )
 def test_a_bad_reread_is_logged_once(served: Served, text: str, mode: int, error: str) -> None:
     served.person.write_text(GOOD, encoding="utf-8")
