@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import threading
 from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import anyio
@@ -19,7 +21,6 @@ from tests.xai_fixtures import xai_payload
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-    from pathlib import Path
 
     from starlette.types import ASGIApp
     from typer.testing import Result
@@ -305,10 +306,21 @@ def test_a_person_file_removed_after_a_good_read_gives_no_person_terms(
     assert _override(served)["state"] == "missing"
 
 
-def test_a_bad_reread_is_logged_once(served: Served) -> None:
+@pytest.mark.parametrize(
+    ("text", "mode", "error"),
+    [
+        ("ok\nbad =>\n", 0o644, "{path}:2"),
+        ("Omega\n" * 200_000, 0o644, "{path} is {size} bytes; at most 1048576"),
+        # Nobody may open it, so an error that names its size came before any open.
+        ("Omega\n" * 200_000, 0, "{path} is {size} bytes; at most 1048576"),
+    ],
+    ids=["malformed", "over the size cap", "over the size cap and unreadable"],
+)
+def test_a_bad_reread_is_logged_once(served: Served, text: str, mode: int, error: str) -> None:
     served.person.write_text(GOOD, encoding="utf-8")
     assert served.start().exit_code == 0
-    served.person.write_text("ok\nbad =>\n", encoding="utf-8")
+    served.person.write_text(text, encoding="utf-8")
+    served.person.chmod(mode)
 
     with capture_logs() as logs:
         (served_app,) = served.apps
@@ -326,7 +338,53 @@ def test_a_bad_reread_is_logged_once(served: Served) -> None:
 
     errors = [entry for entry in logs if entry["log_level"] == "error"]
     assert len(errors) == 1
-    assert f"{served.person}:2" in str(errors[0]["error"])  # pyright: ignore[reportAny]  # captured log values are Any
+    expected = error.format(path=served.person, size=served.person.stat().st_size)
+    assert expected in str(errors[0]["error"])  # pyright: ignore[reportAny]  # captured log values are Any
+
+
+def test_a_person_file_over_the_size_cap_is_not_read(served: Served) -> None:
+    # Reading and parsing a 100 MB file took 16 s, and the read blocks each request.
+    served.person.write_text(GOOD + "Omega\n" * 200_000, encoding="utf-8")
+
+    assert served.start().exit_code == 0
+    assert "Lucas" in served.dictate()
+    assert served.keyterms() == ["herdr", "Alpha"]
+    assert _override(served)["state"] == "failed"
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "over 100 terms, over 1 MiB (1,048,576 bytes) or not a regular file" in readme
+
+
+@pytest.mark.parametrize(
+    ("failures", "error"),
+    [(1, "bytes; at most 1048576"), (2, "cannot stat terms file"), (1000, "[Errno 5] stat failed")],
+    ids=["once", "twice", "every time"],
+)
+def test_a_person_file_over_the_size_cap_whose_stat_fails_is_not_read(
+    served: Served, monkeypatch: pytest.MonkeyPatch, failures: int, error: str
+) -> None:
+    served.person.write_text(GOOD + "Omega\n" * 200_000, encoding="utf-8")
+    stat = Path.stat
+    left = [failures]
+
+    def failing(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if path == served.person and left[0] > 0:
+            left[0] -= 1
+            raise OSError(errno.EIO, "stat failed")
+        return stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", failing)
+
+    result = served.start()
+    assert result.exit_code == 0, result.output
+    assert error in result.output
+    assert "Lucas" in served.dictate()
+    assert served.keyterms() == ["herdr", "Alpha"]
+    assert _override(served) == {
+        "path": str(served.person),
+        "state": "failed",
+        "terms": 0,
+        "aliases": 0,
+    }
 
 
 EDITED = GOOD + "Omega\nOmicron => Omega\n"
@@ -353,6 +411,67 @@ def test_an_edit_to_the_person_file_is_in_effect_on_the_next_dictation(
         "state": "ok",
         "terms": 2,
         "aliases": 2,
+    }
+
+
+def test_a_same_size_replacement_that_keeps_the_mtime_is_in_effect_on_the_next_dictation(
+    served: Served,
+) -> None:
+    served.person.write_text(GOOD, encoding="utf-8")
+    assert served.start().exit_code == 0
+    served.dictate()
+    before = served.person.stat()
+
+    # rsync -t and cp -p write new text, then set the old modification time back.
+    same_size = GOOD.replace("Zeta", "Iota")
+    _replace(served.person, same_size)
+    os.utime(served.person, ns=(before.st_atime_ns, before.st_mtime_ns))
+    served.dictate()
+
+    assert served.person.stat().st_size == before.st_size
+    assert served.keyterms() == ["Iota", "herdr", "Alpha"]
+
+
+def test_a_same_size_rewrite_in_place_that_keeps_the_mtime_is_in_effect_on_the_next_dictation(
+    served: Served,
+) -> None:
+    served.person.write_text(GOOD, encoding="utf-8")
+    assert served.start().exit_code == 0
+    served.dictate()
+    before = served.person.stat()
+
+    # cp -p over an existing file writes it in place, then sets the old modification time back.
+    served.person.write_text(GOOD.replace("Zeta", "Iota"), encoding="utf-8")
+    os.utime(served.person, ns=(before.st_atime_ns, before.st_mtime_ns))
+    served.dictate()
+
+    after = served.person.stat()
+    assert (after.st_ino, after.st_size) == (before.st_ino, before.st_size)
+    assert served.keyterms() == ["Iota", "herdr", "Alpha"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_chmod_that_makes_the_person_file_readable_is_in_effect_on_the_next_dictation(
+    served: Served,
+) -> None:
+    served.person.write_text(GOOD, encoding="utf-8")
+    assert served.start().exit_code == 0
+    served.dictate()
+    # chmod keeps the size and the modification time; the start refuses an unreadable file.
+    served.person.chmod(0o000)
+    served.dictate()
+    assert served.keyterms() == ["Zeta", "herdr", "Alpha"]
+    assert _override(served)["state"] == "failed"
+
+    served.person.chmod(0o644)
+    served.dictate()
+
+    assert served.keyterms() == ["Zeta", "herdr", "Alpha"]
+    assert _override(served) == {
+        "path": str(served.person),
+        "state": "ok",
+        "terms": 1,
+        "aliases": 1,
     }
 
 

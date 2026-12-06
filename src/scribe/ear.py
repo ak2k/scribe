@@ -7,6 +7,8 @@ build on every platform the flake targets.
 
 from __future__ import annotations
 
+import functools
+import itertools
 import json
 import os
 import platform
@@ -15,6 +17,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -28,7 +31,7 @@ from scribe.parakeet import TOKENLESS, child_env, run_in_own_group
 from scribe.schema import FiniteFloat
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 PACKAGE = "transformers"
 VERSION = "5.18.0"
@@ -57,6 +60,11 @@ _UNSOLVED = "No solution found when resolving"
 # a single space is written as $'\xHH' bytes, which bash and zsh read back unchanged.
 _ALTERED = re.compile(r"\s{2,}|[^\S ]")
 _RATE = "16000"
+# The variables whose values are Hugging Face tokens.
+_SECRETS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
+# The token spellings the running public call has seen, at its start and in each child's
+# environment, so a token the variables no longer hold is still taken out.
+_SEEN: ContextVar[frozenset[str]] = ContextVar("_SEEN", default=frozenset())
 # Kept from each end of a long report: uvx names the package first and ends with the cause.
 _EXCERPT_CHARS = 150
 
@@ -165,10 +173,62 @@ def _excerpt(completed: subprocess.CompletedProcess[str]) -> str:
     if own:
         return f": {own[-1].removeprefix(FAILED)}"
     shown = completed.stderr if completed.stderr.strip() else completed.stdout
-    excerpt = " ".join(shown.split())
+    # Redacted before the cut, which could leave a token's halves on its two sides.
+    excerpt = _redacted(" ".join(shown.split()))
     if len(excerpt) > 2 * _EXCERPT_CHARS:
         excerpt = f"{excerpt[:_EXCERPT_CHARS]} ... {excerpt[-_EXCERPT_CHARS:]}"
     return f": {excerpt}" if excerpt else ""
+
+
+def _spellings(env: Mapping[str, str]) -> set[str]:
+    # As _Gemini._redact does for its key. HF_TOKEN_PATH names a file, so it is left as written.
+    # Each token as the variable holds it and as Hugging Face reads it (line breaks dropped, ends
+    # stripped); a value Hugging Face reads as empty holds none. Each is also spelled as Python
+    # escapes it, as an OSError writes the path it names, and with every whitespace run joined
+    # into one space, as EarError writes a message.
+    forms: set[str] = set()
+    for value in (env.get(name, "") for name in _SECRETS):
+        read = re.sub(r"[\r\n]", "", value).strip()
+        if read:
+            forms |= {value, read}
+    forms |= {repr(form)[1:-1] for form in forms}
+    return forms | {" ".join(form.split()) for form in forms}
+
+
+def _redacted(message: str) -> str:
+    # The longer spelling goes first, so a spelling that holds another is not left in part.
+    forms = sorted(_SEEN.get() | _spellings(os.environ), key=lambda form: (-len(form), form))
+
+    def marked(marker: str) -> str:
+        text = message
+        for form in forms:
+            text = text.replace(form, marker)
+        return text
+
+    text = marked("[redacted]")
+    if any(form in text for form in forms):
+        # The marker, alone or with what is beside it, spells a token; a character that no
+        # spelling holds cannot.
+        free = (chr(code) for code in itertools.count(ord("*")))
+        text = marked(next(char for char in free if not any(char in form for form in forms)))
+    return text
+
+
+def _without_secrets[**P, R](call: Callable[P, R]) -> Callable[P, R]:
+    # Every EarError a public method raises is rebuilt with the token values taken out, since
+    # uvx's resolved path and the worker's report can both hold one.
+    @functools.wraps(call)
+    def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
+        seen = _SEEN.set(_SEEN.get() | _spellings(os.environ))
+        try:
+            return call(*args, **kwargs)
+        except EarError as exc:
+            # `from None`: the chained cause (an OSError naming the path) would show the value.
+            raise EarError(_redacted(str(exc))) from None
+        finally:
+            _SEEN.reset(seen)
+
+    return guarded
 
 
 def _escaped(run: re.Match[str]) -> str:
@@ -201,6 +261,7 @@ class LocalEars:
         self._host = host
         self.timeout_s = timeout_s
 
+    @_without_secrets
     def resolve(self, recognizers: Sequence[Recognizer] = RECOGNIZERS, /) -> Tools:
         """Check this machine can run each of `recognizers`, spawning nothing.
 
@@ -248,6 +309,8 @@ class LocalEars:
     def _spawn(
         self, argv: list[str], what: str, env: dict[str, str], fill: list[str] | None = None
     ) -> subprocess.CompletedProcess[str]:
+        # The child can report the token it is handed; the public call's guard resets this.
+        _SEEN.set(_SEEN.get() | _spellings(env))
         try:
             completed = self._run(argv, env=env, timeout=self.timeout_s)
         except subprocess.TimeoutExpired as exc:
@@ -265,11 +328,13 @@ class LocalEars:
                 raise EarError(
                     f"{what} exited {completed.returncode}: uv's cache lacks a package this "
                     f"offline run needs; fill it once with downloads allowed ({unset}): "
-                    f"{_ALTERED.sub(_escaped, shlex.join(fill))}"
+                    # Redacted before quoting, which spells a token's whitespace as escapes.
+                    f"{_ALTERED.sub(_escaped, shlex.join(map(_redacted, fill)))}"
                 )
             raise EarError(f"{what} exited {completed.returncode}{_excerpt(completed)}")
         return completed
 
+    @_without_secrets
     def hear(
         self,
         audio: Path,
