@@ -7,6 +7,9 @@ already in memory, so no request waits on ssh or a slow disk.
 
 from __future__ import annotations
 
+import contextlib
+import os
+import signal
 import subprocess
 import unicodedata
 from dataclasses import dataclass, field
@@ -57,23 +60,34 @@ def run_program(argv: Sequence[str], timeout: float) -> str:
 
     Raises:
         ExternalServiceError: the program is missing, exits non-zero, outlives
-            `timeout` (it is killed), or prints something other than UTF-8.
+            `timeout` (its process group is killed), or prints something other
+            than UTF-8.
 
     """
     try:
-        done = subprocess.run(  # noqa: S603  # argv is ssh to a checked host or a fixed macOS program
-            list(argv), capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, check=False
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise ExternalServiceError(f"no answer within {timeout:g} s") from exc
+        # A new session puts the program and its descendants in one process group.
+        with subprocess.Popen(  # noqa: S603  # argv is ssh to a checked host or a fixed macOS program
+            list(argv),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                # The group, not only ssh: a ProxyCommand helper would outlive it.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                raise ExternalServiceError(f"no answer within {timeout:g} s") from exc
     except OSError as exc:
         raise ExternalServiceError(f"cannot run {argv[0]}: {exc.strerror}") from exc
-    if done.returncode != 0:
-        lines = done.stderr.decode(errors="replace").strip().splitlines()
+    if process.returncode != 0:
+        lines = stderr.decode(errors="replace").strip().splitlines()
         detail = lines[-1][:_STDERR_CHARS] if lines else "no error output"
-        raise ExternalServiceError(f"exit {done.returncode}: {detail}")
+        raise ExternalServiceError(f"exit {process.returncode}: {detail}")
     try:
-        return done.stdout.decode()
+        return stdout.decode()
     except UnicodeDecodeError as exc:
         raise ExternalServiceError("the output is not UTF-8") from exc
 
