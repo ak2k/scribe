@@ -1218,3 +1218,37 @@ def test_the_help_and_the_readme_say_a_failed_cut_leaves_the_directory_as_it_was
     assert "A failed cut exits 2 too: it leaves the clips directory" in help_text
     assert "the clips cut before it stay" not in help_text
     assert "A failed cut leaves the clips directory and any earlier list as they were." in readme
+
+
+# 0o750 is neither mkdtemp's 0o700 nor mkdir's 0o755 under the usual umask 022.
+def test_an_empty_clips_directory_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _ffmpeg(monkeypatch)
+    path = _recording(tmp_path, CLIPPED[:1])
+    clips = tmp_path / "meeting.disputes.clips"
+    clips.mkdir()
+    clips.chmod(0o750)
+
+    result = _invoke(path, "--clips")
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.calls) == 1
+    assert stat.S_IMODE(clips.stat().st_mode) == 0o750
+
+
+def test_a_new_clips_directory_gets_the_mode_mkdir_would_give(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _ffmpeg(monkeypatch)
+    path = _recording(tmp_path, CLIPPED[:1])
+    clips = tmp_path / "meeting.disputes.clips"
+    before = os.umask(0o027)
+    try:
+        result = _invoke(path, "--clips")
+    finally:
+        os.umask(before)
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.calls) == 1
+    assert stat.S_IMODE(clips.stat().st_mode) == 0o750
