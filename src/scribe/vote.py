@@ -51,7 +51,8 @@ _BACKCHANNELS = frozenset(
     | {("sure",), ("cool",), ("got", "it"), ("i", "see"), ("exactly",), ("totally",)}
 )
 _DASHES = re.compile(r"[-\u2013\u2014/]")
-_NOT_TOKEN = re.compile(r"[^\w\s']")
+# A '.' or ':' between two digits (2.5, 3:30) stays in its token; elsewhere it goes.
+_NOT_TOKEN = re.compile(r"[^\w\s'.:]|(?<!\d)[.:]|[.:](?!\d)")
 _OUTER_LEFT = re.compile(r"^[^\w']+")
 _OUTER_RIGHT = re.compile(r"[^\w']+$")
 
@@ -59,7 +60,10 @@ _Kind = Literal["match", "sub", "del", "ins"]
 
 
 def norm_tokens(text: str) -> list[str]:
-    """Split text into the lowercase, punctuation-free tokens the vote compares."""
+    """Split text into the lowercase, punctuation-free tokens the vote compares.
+
+    A point or colon between two digits stays in its token, so '2.5' and '25' differ.
+    """
     folded = text.lower().replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
     folded = _NOT_TOKEN.sub("", _DASHES.sub(" ", folded))
     return [token.strip("'") for token in folded.split() if token.strip("'")]
