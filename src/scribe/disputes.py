@@ -14,7 +14,9 @@ listed unless the fill filled or flagged it.
 from __future__ import annotations
 
 import math
+import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections import Counter
@@ -472,6 +474,15 @@ def _check_directory(directory: Path) -> None:
         )
 
 
+def _clips_mode(target: Path) -> int:
+    """The mode the clips directory ends with: the existing one's, else mkdir's."""
+    if target.is_dir():
+        return stat.S_IMODE(target.stat().st_mode)
+    umask = os.umask(0)
+    os.umask(umask)
+    return 0o777 & ~umask
+
+
 def cut_clips(
     entries: Sequence[Dispute],
     audio: Path,
@@ -528,8 +539,9 @@ def cut_clips(
     # -i, so ffmpeg seeks rather than decodes its way to the start.
     source = str(audio.absolute())
     try:
-        # mkdtemp makes it 0o700, where mkdir under the usual umask 022 makes 0o755.
-        staging.chmod(0o755)
+        # mkdtemp makes it 0o700; the directory it replaces keeps its mode, and a new one
+        # gets what mkdir would give.
+        staging.chmod(_clips_mode(target))
         for (_, clip), (start, length) in zip(cuts, windows, strict=True):
             timing = ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
             argv = ["ffmpeg", "-nostdin", "-v", "error", *timing, "-i", source]
