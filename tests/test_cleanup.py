@@ -705,6 +705,32 @@ THREE_CLEANED = (
             id="unclosed-tag",
         ),
         pytest.param(
+            '<t id=1>We ship on Monday.</t><t id="2a"/><t id=3>Then we rest.</t>',
+            "outside_text",
+            id="self-closing-tag-whose-id-runs-on",
+        ),
+        pytest.param(
+            "<t id=1>We ship on Monday.</t><t id=2a/><t id=3>Then we rest.</t>",
+            "outside_text",
+            id="self-closing-tag-whose-bare-id-runs-on",
+        ),
+        pytest.param(
+            '<t id=1>We ship on Monday.</t><t id="2 a"/><t id=3>Then we rest.</t>',
+            "outside_text",
+            id="self-closing-tag-whose-quotes-hold-more-than-the-id",
+        ),
+        pytest.param(
+            "<t id=1>We ship on Monday.</t><t id=2/3/><t id=3>Then we rest.</t>",
+            "outside_text",
+            id="self-closing-tag-whose-id-holds-a-slash",
+        ),
+        pytest.param(
+            "<t id=1>We ship on Monday.</t><t id=2 The deploy is on Thursday/>"
+            "<t id=3>Then we rest.</t>",
+            "outside_text",
+            id="self-closing-tag-holding-a-turns-words",
+        ),
+        pytest.param(
             "<t id=1>We</t><t id=99>ship on Monday.</t><t id=2>The deploy is on Thursday.</t>"
             "<t id=3>Then we rest.</t>",
             "foreign_id",
@@ -814,6 +840,25 @@ def test_a_malformed_chunk_leaves_the_next_one_cleaned() -> None:
     assert _carried(backend.calls[1][1]) == (
         "Speaker 1: we ship on monday\n\nSpeaker 2: the deploy is on thursday"
     )
+
+
+def test_an_id_too_long_to_read_is_foreign_and_the_next_chunk_is_still_cleaned() -> None:
+    huge = "9" * 5000
+    backend = FakeBackend(
+        mutate=_replying(
+            f"<t id=1>We ship on Monday.</t><t id={huge}/>",
+            "<t id=2>The deploy is on Thursday.</t>",
+            "<t id=3>Then we rest.</t>",
+        )
+    )
+
+    result = clean(_request(THREE), backend, max_words=5)
+
+    assert result.text == (
+        "Speaker 1: we ship on monday\n\nSpeaker 2: The deploy is on Thursday.\n\n"
+        "Speaker 1: Then we rest.\n"
+    )
+    assert _causes(result) == [(0, "foreign_id")]
 
 
 def test_a_label_the_key_renamed_is_stripped_inside_a_turn_and_counted() -> None:
@@ -1103,6 +1148,53 @@ def test_a_glossary_term_spelled_as_a_filler_returned_empty_is_wordless() -> Non
     assert result.chunks == 2
     assert result.text == f"Speaker 1: {_words(60)}\n\nSpeaker 2: ER\n"
     assert _causes(result) == [(1, "wordless")]
+
+
+def test_a_self_closing_reply_tag_is_read_as_an_empty_turn() -> None:
+    specs: list[Spec] = [
+        ("Speaker 1", "we ship on monday"),
+        ("Speaker 2", "um uh"),
+        ("Speaker 1", "then we rest"),
+    ]
+    reply = "<t id=1>We ship on Monday.</t>\n\n<t id=2/>\n\n<t id=3>Then we rest.</t>"
+    backend = FakeBackend(mutate=_replying(reply))
+
+    result = clean(_request(specs), backend)
+
+    assert result.text == "Speaker 1: We ship on Monday.\n\nSpeaker 1: Then we rest.\n"
+    assert result.truncated_chunks == []
+
+
+def test_a_self_closing_reply_tag_with_a_space_before_its_slash_is_an_empty_turn() -> None:
+    specs: list[Spec] = [("Speaker 1", "we ship on monday"), ("Speaker 2", "um uh")]
+    reply = "<t id=1>We ship on Monday.</t><t id=2 />"
+    backend = FakeBackend(mutate=_replying(reply))
+
+    result = clean(_request(specs), backend)
+
+    assert result.text == "Speaker 1: We ship on Monday.\n"
+    assert result.truncated_chunks == []
+
+
+def test_a_self_closing_reply_tag_copying_the_speaker_attribute_is_an_empty_turn() -> None:
+    specs: list[Spec] = [("Speaker 1", "we ship on monday"), ("Speaker 2", "um uh")]
+    reply = "<t id=1>We ship on Monday.</t><t id=\"2\" speaker='Speaker 2' lang=en/>"
+    backend = FakeBackend(mutate=_replying(reply))
+
+    result = clean(_request(specs), backend)
+
+    assert result.text == "Speaker 1: We ship on Monday.\n"
+    assert result.truncated_chunks == []
+
+
+def test_a_reply_tag_with_a_slash_before_its_text_keeps_the_text() -> None:
+    reply = "<t id=1/>We ship on Monday.</t>"
+    backend = FakeBackend(mutate=_replying(reply))
+
+    result = clean(_request([("Speaker 1", "we ship on monday")]), backend)
+
+    assert result.text == "Speaker 1: We ship on Monday.\n"
+    assert result.truncated_chunks == []
 
 
 def test_a_chunk_of_filler_answered_with_an_invented_sentence_is_short() -> None:
