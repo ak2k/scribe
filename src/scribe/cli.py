@@ -185,10 +185,15 @@ _EXIT_NO_VOTE = 5
 _EXIT_BUSY = 3
 
 
+def _one_line(message: object) -> str:
+    # A pydantic report is multi-line; joined, it is the one line a CLI owes its
+    # caller instead of a traceback. Only the lines are joined: a run of spaces
+    # inside one (a path's) is kept as it is.
+    return " ".join(line for line in (part.strip() for part in str(message).splitlines()) if line)
+
+
 def _fail(exc: AppError) -> NoReturn:
-    # A pydantic report is multi-line; collapsed, it is the one line a CLI owes
-    # its caller instead of a traceback.
-    typer.echo(f"scribe: {' '.join(str(exc).split())}", err=True)
+    typer.echo(f"scribe: {_one_line(exc)}", err=True)
     raise typer.Exit(2)
 
 
@@ -476,7 +481,7 @@ def transcribe(
 
 
 def _warn(message: str) -> None:
-    typer.echo(f"scribe: {' '.join(message.split())}", err=True)
+    typer.echo(f"scribe: {_one_line(message)}", err=True)
 
 
 def _kept_as_is(out: Path) -> str | None:
@@ -1220,8 +1225,7 @@ def _speaker_backend(model: str) -> ClaudeCliBackend:
         backend.resolve()
     except AppError as exc:
         typer.echo(
-            f"scribe: {' '.join(str(exc).split())}; "
-            "pass --no-llm-speakers to build turns without it",
+            f"scribe: {_one_line(exc)}; pass --no-llm-speakers to build turns without it",
             err=True,
         )
         raise typer.Exit(2) from exc
@@ -2675,7 +2679,7 @@ def call_publish_command(
     try:
         paths = call_publish.publish(mic_path, app_path, to)
     except PublishBusyError as exc:
-        typer.echo(f"scribe: {' '.join(str(exc).split())}", err=True)
+        typer.echo(f"scribe: {_one_line(exc)}", err=True)
         raise typer.Exit(_EXIT_BUSY) from exc
     except AppError as exc:
         _fail(exc)
@@ -2729,12 +2733,12 @@ def call_finish_command(
     try:
         mic_path, app_path = call_publish.publish(mic_path, app_path, to)
     except PublishBusyError as exc:
-        typer.echo(f"scribe: {' '.join(str(exc).split())}", err=True)
+        typer.echo(f"scribe: {_one_line(exc)}", err=True)
         raise typer.Exit(_EXIT_BUSY) from exc
     # Any other failure, an unreadable folder or an unknown ~user included,
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
-        typer.echo(f"scribe: publish failed: {' '.join(str(exc).split())}", err=True)
+        typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
     try:
         merged = mic_path.with_suffix(".merged.json")
         found = merged.stat()
@@ -2843,7 +2847,7 @@ def call_sweep_command(
                 continue
         # Any failure of one call, an OSError call-finish lets through included, stops only it.
         except Exception as exc:  # noqa: BLE001  # see above
-            typer.echo(f"scribe: call-sweep: {job.mic}: {' '.join(str(exc).split())}", err=True)
+            typer.echo(f"scribe: call-sweep: {job.mic}: {_one_line(exc)}", err=True)
             continue
         if job.stranded and call_sweep.gone(job.mic):
             for leftover in call_sweep.leftovers(job):
