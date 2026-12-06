@@ -503,6 +503,40 @@ def test_a_token_in_the_cache_path_is_not_in_the_resolve_error(
     assert str(tmp_path / "[redacted]" / "hub") in str(caught.value)
 
 
+def test_a_blank_token_variable_leaves_the_ear_error_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ears = _ears(FakeWorker(answer), host=("Linux", "x86_64"))
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    with pytest.raises(EarError, match="need Apple silicon") as unset:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)])
+    monkeypatch.setenv("HF_TOKEN", " ")
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", "\n")
+
+    with pytest.raises(EarError) as blank:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert str(blank.value) == str(unset.value)
+
+
+def test_a_token_with_whitespace_around_it_is_redacted_as_hugging_face_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", f" {TOKEN}\n")
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    fake = FakeWorker(answer, error=OSError("exec format error"))
+
+    def found_under_the_token(name: str) -> str | None:
+        return {"uvx": f"/opt/{TOKEN}/bin/uvx", "ffmpeg": FFMPEG}.get(name)
+
+    with pytest.raises(EarError, match="cannot run") as caught:
+        _ears(fake, which=found_under_the_token).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert TOKEN not in str(caught.value)
+    assert "/opt/[redacted]/bin/uvx" in str(caught.value)
+
+
 def test_a_request_that_cannot_be_written_is_one_ear_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
