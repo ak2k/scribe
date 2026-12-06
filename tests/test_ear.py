@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -543,6 +544,22 @@ def test_a_token_with_whitespace_around_it_is_redacted_as_hugging_face_reads_it(
 
     assert TOKEN not in str(caught.value)
     assert "/opt/[redacted]/bin/uvx" in str(caught.value)
+
+
+@pytest.mark.parametrize("held", _BROKEN.values(), ids=list(_BROKEN))
+def test_a_token_in_uvxs_path_is_not_in_the_os_error_naming_that_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", held)
+    uvx = f"/opt/{held}/bin/uvx"
+    fake = FakeWorker(answer, error=OSError(errno.ENOEXEC, os.strerror(errno.ENOEXEC), uvx))
+
+    with pytest.raises(EarError) as caught:
+        _ears(fake, which={"uvx": uvx, "ffmpeg": FFMPEG}.get).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    # OSError spells the path it names as Python escapes it.
+    named = OSError(errno.ENOEXEC, os.strerror(errno.ENOEXEC), "/opt/[redacted]/bin/uvx")
+    assert str(caught.value) == f"cannot run /opt/[redacted]/bin/uvx: {named}"
 
 
 @pytest.mark.parametrize(

@@ -178,13 +178,15 @@ def _excerpt(completed: subprocess.CompletedProcess[str]) -> str:
 def _spellings(env: Mapping[str, str]) -> set[str]:
     # As _Gemini._redact does for its key. HF_TOKEN_PATH names a file, so it is left as written.
     # Each token as the variable holds it and as Hugging Face reads it (line breaks dropped, ends
-    # stripped); a value Hugging Face reads as empty holds none. Each is also spelled with every
-    # whitespace run joined into one space, as EarError writes a message.
+    # stripped); a value Hugging Face reads as empty holds none. Each is also spelled as Python
+    # escapes it, as an OSError writes the path it names, and with every whitespace run joined
+    # into one space, as EarError writes a message.
     forms: set[str] = set()
     for value in (env.get(name, "") for name in _SECRETS):
         read = re.sub(r"[\r\n]", "", value).strip()
         if read:
             forms |= {value, read}
+    forms |= {repr(form)[1:-1] for form in forms}
     return forms | {" ".join(form.split()) for form in forms}
 
 
