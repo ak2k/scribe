@@ -531,7 +531,7 @@ def _read_reply(
     if _TAG.sub("", completion.text).strip():
         return "outside_text"
     matches = list(_TAG.finditer(completion.text))
-    broken = _id_rule([int(match.group("id")) for match in matches], ids)
+    broken = _id_rule([match.group("id") for match in matches], ids)
     if broken is not None:
         return broken
     texts: list[str] = []
@@ -561,8 +561,13 @@ def _read_reply(
     return _Reply(texts=texts, stripped_labels=stripped)
 
 
-def _id_rule(returned: list[int], ids: range) -> MalformedCause | None:
-    """The first id rule `returned` breaks: each of `ids` once, in order, and no other."""
+def _id_rule(digits: list[str], ids: range) -> MalformedCause | None:
+    """The first id rule the returned `digits` break: each of `ids` once, in order, and no other."""
+    try:
+        returned = [int(turn_id) for turn_id in digits]
+    except ValueError:
+        # More digits than int() reads: no id of a chunk is that long.
+        return "foreign_id"
     if any(turn_id not in ids for turn_id in returned):
         return "foreign_id"
     if len(set(returned)) < len(returned):

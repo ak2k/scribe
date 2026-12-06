@@ -836,6 +836,25 @@ def test_a_malformed_chunk_leaves_the_next_one_cleaned() -> None:
     )
 
 
+def test_an_id_too_long_to_read_is_foreign_and_the_next_chunk_is_still_cleaned() -> None:
+    huge = "9" * 5000
+    backend = FakeBackend(
+        mutate=_replying(
+            f"<t id=1>We ship on Monday.</t><t id={huge}/>",
+            "<t id=2>The deploy is on Thursday.</t>",
+            "<t id=3>Then we rest.</t>",
+        )
+    )
+
+    result = clean(_request(THREE), backend, max_words=5)
+
+    assert result.text == (
+        "Speaker 1: we ship on monday\n\nSpeaker 2: The deploy is on Thursday.\n\n"
+        "Speaker 1: Then we rest.\n"
+    )
+    assert _causes(result) == [(0, "foreign_id")]
+
+
 def test_a_label_the_key_renamed_is_stripped_inside_a_turn_and_counted() -> None:
     # Left in, the raw label would read as a speaker the transcript no longer has.
     reply = "<t id=1>We ship on Monday.\n\nSpeaker 1: The big boat leaves at noon today.</t>"
