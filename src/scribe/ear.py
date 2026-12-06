@@ -29,7 +29,7 @@ from scribe.parakeet import TOKENLESS, child_env, run_in_own_group
 from scribe.schema import FiniteFloat
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 PACKAGE = "transformers"
 VERSION = "5.18.0"
@@ -175,17 +175,23 @@ def _excerpt(completed: subprocess.CompletedProcess[str]) -> str:
     return f": {excerpt}" if excerpt else ""
 
 
-def _redacted(message: str) -> str:
+def _spellings(env: Mapping[str, str]) -> set[str]:
     # As _Gemini._redact does for its key. HF_TOKEN_PATH names a file, so it is left as written.
-    # `message` has each whitespace run joined into one space, as EarError writes it. Each value
-    # is taken out in that form both as the variable holds it and as Hugging Face reads it,
-    # with every line break dropped.
-    # The longer value goes first, so a value that holds the other is not left in part.
-    raw = [os.getenv(name, "") for name in _SECRETS]
-    forms = [form for value in raw for form in (value, re.sub(r"[\r\n]", "", value))]
-    values = {" ".join(form.split()) for form in forms} - {""}
-    for value in sorted(values, key=len, reverse=True):
-        message = message.replace(value, "[redacted]")
+    # Each token as the variable holds it and as Hugging Face reads it (line breaks dropped, ends
+    # stripped); a value Hugging Face reads as empty holds none. Each is also spelled with every
+    # whitespace run joined into one space, as EarError writes a message.
+    forms: set[str] = set()
+    for value in (env.get(name, "") for name in _SECRETS):
+        read = re.sub(r"[\r\n]", "", value).strip()
+        if read:
+            forms |= {value, read}
+    return forms | {" ".join(form.split()) for form in forms}
+
+
+def _redacted(message: str) -> str:
+    # The longer spelling goes first, so a spelling that holds another is not left in part.
+    for form in sorted(_spellings(os.environ), key=lambda form: (-len(form), form)):
+        message = message.replace(form, "[redacted]")
     return message
 
 
@@ -298,7 +304,8 @@ class LocalEars:
                 raise EarError(
                     f"{what} exited {completed.returncode}: uv's cache lacks a package this "
                     f"offline run needs; fill it once with downloads allowed ({unset}): "
-                    f"{_ALTERED.sub(_escaped, shlex.join(fill))}"
+                    # Redacted before quoting, which spells a token's whitespace as escapes.
+                    f"{_ALTERED.sub(_escaped, shlex.join(map(_redacted, fill)))}"
                 )
             raise EarError(f"{what} exited {completed.returncode}{_excerpt(completed)}")
         return completed

@@ -451,6 +451,11 @@ def test_a_program_whose_path_holds_a_line_break_is_one_line(tmp_path: Path) -> 
     assert str(caught.value).splitlines() == [str(caught.value)]
 
 
+# A token copied with a line break inside it, as a terminal wraps a long line.
+_WRAPPED = f"{TOKEN[:12]}\r\n{TOKEN[12:]}"
+_BROKEN = {"crlf": _WRAPPED, "lf": f"{TOKEN[:12]}\n{TOKEN[12:]}"}
+
+
 def test_a_token_in_uvxs_path_is_not_in_the_ear_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -467,12 +472,13 @@ def test_a_token_in_uvxs_path_is_not_in_the_ear_error(
     assert TOKEN not in "".join(traceback.format_exception(caught.value))
 
 
+@pytest.mark.parametrize("held", [TOKEN, *_BROKEN.values()], ids=["plain", *_BROKEN])
 def test_a_token_in_the_fill_advice_is_redacted_and_an_unset_one_redacts_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str
 ) -> None:
-    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", TOKEN)
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", held)
     monkeypatch.setenv("HF_TOKEN", "")
-    uvx = f"/opt/{TOKEN}/bin/uvx"
+    uvx = f"/opt/{held}/bin/uvx"
     fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
 
     def found_under_the_token(name: str) -> str | None:
@@ -486,7 +492,8 @@ def test_a_token_in_the_fill_advice_is_redacted_and_an_unset_one_redacts_nothing
     message = str(caught.value)
     assert TOKEN not in message
     assert message.endswith("python -c pass")
-    assert "/opt/[redacted]/bin/uvx --python" in message
+    # The command is all that follows the advice's second colon, as a shell reads it.
+    assert _as_bash_reads(message.split(": ", 2)[2])[:2] == ["/opt/[redacted]/bin/uvx", "--python"]
     assert "HF_TOKEN" not in message
 
 
@@ -536,9 +543,6 @@ def test_a_token_with_whitespace_around_it_is_redacted_as_hugging_face_reads_it(
 
     assert TOKEN not in str(caught.value)
     assert "/opt/[redacted]/bin/uvx" in str(caught.value)
-
-
-_WRAPPED = f"{TOKEN[:12]}\r\n{TOKEN[12:]}"
 
 
 @pytest.mark.parametrize(
