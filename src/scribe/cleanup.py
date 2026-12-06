@@ -108,11 +108,11 @@ _LEASE_WAIT_SECONDS = 60.0
 # cannot run across another turn's opening tag, so an unclosed tag takes no
 # other turn's words with it. A self-closing tag is an empty turn; the body form
 # is tried first, so "<t id=N/>text</t>" is still read as that text. A self-closing
-# tag's id is its digits, bare or in one pair of quotes, then a space or the slash:
-# "2a" or "2 a" read as 2 would empty turn 2.
+# tag's id is its digits, bare or in one pair of quotes, then the closing slash or
+# a space: "2a", "2 a" or "2/3" read as 2 would empty turn 2.
 _TAG = re.compile(
     r"<t\s+id\s*=\s*(?P<quote>['\"]?)(?P<id>\d+)"
-    r"(?:['\"]?[^<>]*>(?P<text>(?:(?!<t[\s>]|</t>).)*)</t>|(?P=quote)(?=[\s/])[^<>]*?/\s*>)",
+    r"(?:['\"]?[^<>]*>(?P<text>(?:(?!<t[\s>]|</t>).)*)</t>|(?P=quote)(?:\s[^<>]*?)?/\s*>)",
     re.S,
 )
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
