@@ -280,24 +280,34 @@ def vote(
     }
 
 
-def own_sides(transcript: Transcript, path: Path) -> list[Side] | None:
-    """Return the side the pick gave each spot, from `transcript`'s ear_record, read from `path`.
-
-    Its pick_record holds the side delivered, which the ears may have
-    flipped. None when the ears did not run.
-    """
+def _rows(transcript: Transcript, path: Path) -> list[tuple[Side, *tuple[object, ...]]] | None:
+    """Return `transcript`'s ear_record rows, read from `path`; None when the ears did not run."""
     recorded = transcript.engine.params.get("ear_record")
     if recorded is None:
         return None
     try:
-        rows = _RECORD.validate_python(recorded)
+        return list(_RECORD.validate_python(recorded))
     except ValidationError as exc:
         first = exc.errors()[0]
         row = f" row {first['loc'][0]}" if first["loc"] else ""
         raise InputValidationError(
             f"{path} has a malformed ear_record{row}: {first['msg']}"
         ) from exc
-    return [row[0] for row in rows]
+
+
+def own_sides(transcript: Transcript, path: Path) -> list[Side] | None:
+    """Return the side the pick gave each spot, from `transcript`'s ear_record, read from `path`.
+
+    Its pick_record holds the side delivered, which the ears may have
+    flipped. None when the ears did not run.
+    """
+    rows = _rows(transcript, path)
+    return None if rows is None else [row[0] for row in rows]
+
+
+def context_kept(transcript: Transcript, path: Path) -> bool:
+    """Whether `transcript`'s ear_record, read from `path`, has a spot a --context kept."""
+    return any(row[-1] == "context" for row in _rows(transcript, path) or [])
 
 
 def _holds(reading: Sequence[str], other: Sequence[str], words: frozenset[str]) -> bool:
