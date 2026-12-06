@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import shlex
 import subprocess
 import tempfile
+import traceback
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,6 +18,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from scribe import ear as ear_module
 from scribe.diarizer import Tools
 from scribe.ear import (
     DEFAULT_TIMEOUT_S,
@@ -447,6 +450,195 @@ def test_a_program_whose_path_holds_a_line_break_is_one_line(tmp_path: Path) -> 
         _ears(fake, which=found_in_odd_place).hear(_audio(tmp_path), [(0.0, 3.0)])
 
     assert str(caught.value).splitlines() == [str(caught.value)]
+
+
+# A token copied with a line break inside it, as a terminal wraps a long line.
+_WRAPPED = f"{TOKEN[:12]}\r\n{TOKEN[12:]}"
+_BROKEN = {"crlf": _WRAPPED, "lf": f"{TOKEN[:12]}\n{TOKEN[12:]}"}
+
+
+def test_a_token_in_uvxs_path_is_not_in_the_ear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    fake = FakeWorker(answer, error=OSError("exec format error"))
+
+    def found_under_the_token(name: str) -> str | None:
+        return {"uvx": f"/opt/{TOKEN}/bin/uvx", "ffmpeg": FFMPEG}.get(name)
+
+    with pytest.raises(EarError, match="cannot run") as caught:
+        _ears(fake, which=found_under_the_token).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert TOKEN not in str(caught.value)
+    assert TOKEN not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize("held", [TOKEN, *_BROKEN.values()], ids=["plain", *_BROKEN])
+def test_a_token_in_the_fill_advice_is_redacted_and_an_unset_one_redacts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", held)
+    monkeypatch.setenv("HF_TOKEN", "")
+    uvx = f"/opt/{held}/bin/uvx"
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+
+    def found_under_the_token(name: str) -> str | None:
+        return {"uvx": uvx, "ffmpeg": FFMPEG}.get(name)
+
+    with pytest.raises(EarError, match="fill it once") as caught:
+        _ears(fake, which=found_under_the_token).hear(
+            _audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,)
+        )
+
+    message = str(caught.value)
+    assert TOKEN not in message
+    assert message.endswith("python -c pass")
+    # The command is all that follows the advice's second colon, as a shell reads it.
+    assert _as_bash_reads(message.split(": ", 2)[2])[:2] == ["/opt/[redacted]/bin/uvx", "--python"]
+    assert "HF_TOKEN" not in message
+
+
+def test_a_token_in_the_cache_path_is_not_in_the_resolve_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / TOKEN / "hub"))
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", TOKEN[:20])
+
+    with pytest.raises(EarError, match="is not in the Hugging Face cache") as caught:
+        _ears(FakeWorker(answer)).resolve()
+
+    assert TOKEN not in str(caught.value)
+    assert str(tmp_path / "[redacted]" / "hub") in str(caught.value)
+
+
+def test_a_blank_token_variable_leaves_the_ear_error_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ears = _ears(FakeWorker(answer), host=("Linux", "x86_64"))
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    with pytest.raises(EarError, match="need Apple silicon") as unset:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)])
+    monkeypatch.setenv("HF_TOKEN", " ")
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", "\n")
+
+    with pytest.raises(EarError) as blank:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert str(blank.value) == str(unset.value)
+
+
+def test_a_token_with_whitespace_around_it_is_redacted_as_hugging_face_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", f" {TOKEN}\n")
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    fake = FakeWorker(answer, error=OSError("exec format error"))
+
+    def found_under_the_token(name: str) -> str | None:
+        return {"uvx": f"/opt/{TOKEN}/bin/uvx", "ffmpeg": FFMPEG}.get(name)
+
+    with pytest.raises(EarError, match="cannot run") as caught:
+        _ears(fake, which=found_under_the_token).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert TOKEN not in str(caught.value)
+    assert "/opt/[redacted]/bin/uvx" in str(caught.value)
+
+
+@pytest.mark.parametrize("held", _BROKEN.values(), ids=list(_BROKEN))
+def test_a_token_in_uvxs_path_is_not_in_the_os_error_naming_that_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", held)
+    uvx = f"/opt/{held}/bin/uvx"
+    fake = FakeWorker(answer, error=OSError(errno.ENOEXEC, os.strerror(errno.ENOEXEC), uvx))
+
+    with pytest.raises(EarError) as caught:
+        _ears(fake, which={"uvx": uvx, "ffmpeg": FFMPEG}.get).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    # OSError spells the path it names as Python escapes it.
+    named = OSError(errno.ENOEXEC, os.strerror(errno.ENOEXEC), "/opt/[redacted]/bin/uvx")
+    assert str(caught.value) == f"cannot run /opt/[redacted]/bin/uvx: {named}"
+
+
+@pytest.mark.parametrize(
+    "in_path", [TOKEN, _WRAPPED], ids=["as-hugging-face-reads-it", "as-the-variable-holds-it"]
+)
+def test_a_line_wrapped_token_is_redacted_in_each_form_a_cache_path_can_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_path: str
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", _WRAPPED)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / in_path / "hub"))
+
+    with pytest.raises(EarError, match="is not in the Hugging Face cache") as caught:
+        _ears(FakeWorker(answer)).resolve()
+
+    assert str(tmp_path / "[redacted]" / "hub") in str(caught.value)
+
+
+def test_a_long_report_holds_no_token_split_where_it_is_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    kept = ear_module._EXCERPT_CHARS  # pyright: ignore[reportPrivateUsage]  # where a report is cut
+    path, half = f"/opt/{TOKEN}/bin/uvx", len(TOKEN) // 2
+    # The report is cut inside each mention of the path: its kept start ends with the token's
+    # first half, and its kept end begins with the second half.
+    head = "w" * (kept - len("/opt/") - half) + path
+    tail = path + "z" * (kept - len(path) + len("/opt/") + half)
+    fake = FakeWorker(answer, returncode=1, stderr=f"{head} {tail}")
+
+    with pytest.raises(EarError, match=r"exited 1: w+/opt/") as caught:
+        _ears(fake).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert TOKEN not in str(caught.value).replace(" ... ", "")
+
+
+def test_a_token_the_marker_would_spell_is_not_in_the_ear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", "redacted")
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / TOKEN / "hub"))
+
+    # Through hear, which redacts resolve's message a second time.
+    with pytest.raises(EarError, match="is not in the Hugging Face cache") as caught:
+        _ears(FakeWorker(answer)).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert "redacted" not in str(caught.value)
+    assert re.search(rf" under {re.escape(str(tmp_path))}/\S/hub/models--", str(caught.value))
+
+
+def test_a_token_replaced_during_the_call_is_not_in_the_ear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # uvx is under the token the call starts with, the worker is handed the next one and names
+    # both, and a third is set before the error is raised.
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    later = iter(("hf_" + "y" * 34, "hf_" + "z" * 34))
+    fake = FakeWorker(answer)
+
+    def run(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        done = fake.run(argv, env=env, timeout=timeout)
+        monkeypatch.setenv("HF_TOKEN", next(later))
+        if argv[0] == FFMPEG:
+            return done
+        return subprocess.CompletedProcess(argv, 1, "", f"{argv[0]} was handed {env['HF_TOKEN']}")
+
+    uvx = f"/opt/{TOKEN}/bin/uvx"
+    ears = LocalEars(
+        run, which={"uvx": uvx, "ffmpeg": FFMPEG}.get, host=lambda: ("Darwin", "arm64")
+    )
+    with pytest.raises(EarError) as caught:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(COHERE,))
+
+    assert str(caught.value) == (
+        "cohere-transcribe exited 1: /opt/[redacted]/bin/uvx was handed [redacted]"
+    )
 
 
 def test_a_request_that_cannot_be_written_is_one_ear_error(
