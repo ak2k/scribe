@@ -924,5 +924,20 @@ def read_pairs_file(path: Path, option: str) -> dict[str, str]:
         raw = read_regular_bytes(path, option).decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise InputValidationError(f"cannot read {option} {path}: {exc}") from exc
-    lines = [line.strip() for line in raw.splitlines()]
-    return parse_pairs([line for line in lines if line and not line.startswith("#")], option)
+    pairs: dict[str, str] = {}
+    # Numbered over every line, comments and blanks included, and reported
+    # without the line's text: a file handed over by mistake may be anything.
+    for number, line in enumerate(raw.splitlines(), start=1):
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        key, separator, value = text.partition("=")
+        where = f"{option} {path}:{number}:"
+        if not separator:
+            raise InputValidationError(f"{where} expects KEY=VALUE")
+        if not key.strip():
+            raise InputValidationError(f"{where} expects a non-empty key")
+        if not value.strip():
+            raise InputValidationError(f"{where} expects a non-empty value")
+        pairs[key.strip()] = value.strip()
+    return pairs
