@@ -176,9 +176,10 @@ def _excerpt(completed: subprocess.CompletedProcess[str]) -> str:
 
 def _redacted(message: str) -> str:
     # As _Gemini._redact does for its key. HF_TOKEN_PATH names a file, so it is left as written.
+    # Hugging Face strips the value it reads, so that is the form redacted.
     # The longer value goes first, so a value that holds the other is not left in part.
-    values = sorted({os.getenv(name, "") for name in _SECRETS} - {""}, key=len, reverse=True)
-    for value in values:
+    values = {os.getenv(name, "").strip() for name in _SECRETS} - {""}
+    for value in sorted(values, key=len, reverse=True):
         message = message.replace(value, "[redacted]")
     return message
 
