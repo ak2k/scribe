@@ -1288,3 +1288,32 @@ def test_a_label_the_input_turn_itself_opens_with_is_kept_and_not_counted() -> N
 
     assert result.text == "Alice: we ship on monday\n\nBob: Alice: the roadmap is approved\n"
     assert result.stripped_labels == 0
+
+
+def test_a_malformed_pairs_file_line_is_named_by_its_number_not_its_text(tmp_path: Path) -> None:
+    path = tmp_path / "glossary.txt"
+    path.write_text("# terms\nackme=Acme\n\nthe board meets on Friday\n", encoding="utf-8")
+
+    with pytest.raises(InputValidationError) as caught:
+        read_pairs_file(path, "--glossary-file")
+
+    message = str(caught.value)
+    assert "--glossary-file" in message
+    assert f"{path}:4" in message
+    assert "board meets" not in message
+
+
+def test_a_pairs_file_line_with_an_empty_key_or_value_is_named_by_its_rule(tmp_path: Path) -> None:
+    path = tmp_path / "speakers.txt"
+
+    path.write_text("# who\nSpeaker 1=Ann Lee\n  = secretvalue\n", encoding="utf-8")
+    with pytest.raises(InputValidationError) as empty_key:
+        read_pairs_file(path, "--speakers-file")
+    path.write_text("Speaker 1=Ann Lee\nsecretkey=\n", encoding="utf-8")
+    with pytest.raises(InputValidationError) as empty_value:
+        read_pairs_file(path, "--speakers-file")
+
+    assert f"--speakers-file {path}:3: expects a non-empty key" in str(empty_key.value)
+    assert "secretvalue" not in str(empty_key.value)
+    assert f"--speakers-file {path}:2: expects a non-empty value" in str(empty_value.value)
+    assert "secretkey" not in str(empty_value.value)
