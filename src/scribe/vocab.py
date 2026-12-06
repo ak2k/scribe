@@ -254,7 +254,7 @@ MAX_PERSON_BYTES = 1 << 20
 
 
 class TermsFile:
-    """A terms file, re-read whenever its modification time or size changes."""
+    """A terms file, re-read whenever its mtime, ctime, size, inode or mode changes."""
 
     def __init__(self, path: Path, *, required: bool, lenient: bool = False) -> None:
         """Read the file now.
@@ -283,12 +283,21 @@ class TermsFile:
         else:
             self._vocab = self._read()
 
-    def _stat(self) -> tuple[int, int, bool] | None:
+    def _stat(self) -> tuple[int, int, int, int, int, bool] | None:
         try:
             info = self.path.stat()
         except OSError:
             return None
-        return info.st_mtime_ns, info.st_size, stat.S_ISREG(info.st_mode)
+        # ctime moves on every write, rename and chmod, even one that restores the
+        # old mtime and size (cp -p, rsync -t); the inode covers a rename over the path.
+        return (
+            info.st_mtime_ns,
+            info.st_size,
+            info.st_ino,
+            info.st_ctime_ns,
+            info.st_mode,
+            stat.S_ISREG(info.st_mode),
+        )
 
     def _read(self) -> Vocab:
         # The checks below need a stat, so a lenient read never opens a file whose stat fails.
@@ -306,7 +315,7 @@ class TermsFile:
                     ) from exc
                 raise InputValidationError(f"cannot stat terms file {self.path}")
         # Opening a FIFO or a device can block the event loop that calls `current`.
-        if self._lenient and self._signature is not None and not self._signature[2]:
+        if self._lenient and self._signature is not None and not self._signature[5]:
             raise InputValidationError(f"terms file {self.path} is not a regular file")
         # A hand-kept file is a few KB; a huge one would stall each request that re-reads it.
         if self._lenient and self._signature is not None and self._signature[1] > MAX_PERSON_BYTES:

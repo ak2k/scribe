@@ -414,6 +414,67 @@ def test_an_edit_to_the_person_file_is_in_effect_on_the_next_dictation(
     }
 
 
+def test_a_same_size_replacement_that_keeps_the_mtime_is_in_effect_on_the_next_dictation(
+    served: Served,
+) -> None:
+    served.person.write_text(GOOD, encoding="utf-8")
+    assert served.start().exit_code == 0
+    served.dictate()
+    before = served.person.stat()
+
+    # rsync -t and cp -p write new text, then set the old modification time back.
+    same_size = GOOD.replace("Zeta", "Iota")
+    _replace(served.person, same_size)
+    os.utime(served.person, ns=(before.st_atime_ns, before.st_mtime_ns))
+    served.dictate()
+
+    assert served.person.stat().st_size == before.st_size
+    assert served.keyterms() == ["Iota", "herdr", "Alpha"]
+
+
+def test_a_same_size_rewrite_in_place_that_keeps_the_mtime_is_in_effect_on_the_next_dictation(
+    served: Served,
+) -> None:
+    served.person.write_text(GOOD, encoding="utf-8")
+    assert served.start().exit_code == 0
+    served.dictate()
+    before = served.person.stat()
+
+    # cp -p over an existing file writes it in place, then sets the old modification time back.
+    served.person.write_text(GOOD.replace("Zeta", "Iota"), encoding="utf-8")
+    os.utime(served.person, ns=(before.st_atime_ns, before.st_mtime_ns))
+    served.dictate()
+
+    after = served.person.stat()
+    assert (after.st_ino, after.st_size) == (before.st_ino, before.st_size)
+    assert served.keyterms() == ["Iota", "herdr", "Alpha"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_a_chmod_that_makes_the_person_file_readable_is_in_effect_on_the_next_dictation(
+    served: Served,
+) -> None:
+    served.person.write_text(GOOD, encoding="utf-8")
+    assert served.start().exit_code == 0
+    served.dictate()
+    # chmod keeps the size and the modification time; the start refuses an unreadable file.
+    served.person.chmod(0o000)
+    served.dictate()
+    assert served.keyterms() == ["Zeta", "herdr", "Alpha"]
+    assert _override(served)["state"] == "failed"
+
+    served.person.chmod(0o644)
+    served.dictate()
+
+    assert served.keyterms() == ["Zeta", "herdr", "Alpha"]
+    assert _override(served) == {
+        "path": str(served.person),
+        "state": "ok",
+        "terms": 1,
+        "aliases": 1,
+    }
+
+
 def test_an_appended_alias_is_in_effect_on_the_next_dictation(served: Served) -> None:
     served.person.write_text("Zeta\n", encoding="utf-8")
     assert served.start().exit_code == 0
