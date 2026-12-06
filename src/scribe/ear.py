@@ -17,6 +17,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -61,6 +62,9 @@ _ALTERED = re.compile(r"\s{2,}|[^\S ]")
 _RATE = "16000"
 # The variables whose values are Hugging Face tokens.
 _SECRETS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
+# The token spellings the running public call has seen, at its start and in each child's
+# environment, so a token the variables no longer hold is still taken out.
+_SEEN: ContextVar[frozenset[str]] = ContextVar("_SEEN", default=frozenset())
 # Kept from each end of a long report: uvx names the package first and ends with the cause.
 _EXCERPT_CHARS = 150
 
@@ -193,7 +197,7 @@ def _spellings(env: Mapping[str, str]) -> set[str]:
 
 def _redacted(message: str) -> str:
     # The longer spelling goes first, so a spelling that holds another is not left in part.
-    forms = sorted(_spellings(os.environ), key=lambda form: (-len(form), form))
+    forms = sorted(_SEEN.get() | _spellings(os.environ), key=lambda form: (-len(form), form))
 
     def marked(marker: str) -> str:
         text = message
@@ -215,11 +219,14 @@ def _without_secrets[**P, R](call: Callable[P, R]) -> Callable[P, R]:
     # uvx's resolved path and the worker's report can both hold one.
     @functools.wraps(call)
     def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
+        seen = _SEEN.set(_SEEN.get() | _spellings(os.environ))
         try:
             return call(*args, **kwargs)
         except EarError as exc:
             # `from None`: the chained cause (an OSError naming the path) would show the value.
             raise EarError(_redacted(str(exc))) from None
+        finally:
+            _SEEN.reset(seen)
 
     return guarded
 
@@ -302,6 +309,8 @@ class LocalEars:
     def _spawn(
         self, argv: list[str], what: str, env: dict[str, str], fill: list[str] | None = None
     ) -> subprocess.CompletedProcess[str]:
+        # The child can report the token it is handed; the public call's guard resets this.
+        _SEEN.set(_SEEN.get() | _spellings(env))
         try:
             completed = self._run(argv, env=env, timeout=self.timeout_s)
         except subprocess.TimeoutExpired as exc:

@@ -611,6 +611,36 @@ def test_a_token_the_marker_would_spell_is_not_in_the_ear_error(
     assert re.search(rf" under {re.escape(str(tmp_path))}/\S/hub/models--", str(caught.value))
 
 
+def test_a_token_replaced_during_the_call_is_not_in_the_ear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # uvx is under the token the call starts with, the worker is handed the next one and names
+    # both, and a third is set before the error is raised.
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    later = iter(("hf_" + "y" * 34, "hf_" + "z" * 34))
+    fake = FakeWorker(answer)
+
+    def run(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        done = fake.run(argv, env=env, timeout=timeout)
+        monkeypatch.setenv("HF_TOKEN", next(later))
+        if argv[0] == FFMPEG:
+            return done
+        return subprocess.CompletedProcess(argv, 1, "", f"{argv[0]} was handed {env['HF_TOKEN']}")
+
+    uvx = f"/opt/{TOKEN}/bin/uvx"
+    ears = LocalEars(
+        run, which={"uvx": uvx, "ffmpeg": FFMPEG}.get, host=lambda: ("Darwin", "arm64")
+    )
+    with pytest.raises(EarError) as caught:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)], recognizers=(COHERE,))
+
+    assert str(caught.value) == (
+        "cohere-transcribe exited 1: /opt/[redacted]/bin/uvx was handed [redacted]"
+    )
+
+
 def test_a_request_that_cannot_be_written_is_one_ear_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
