@@ -1120,6 +1120,17 @@ def test_a_self_closing_reply_tag_is_read_as_an_empty_turn() -> None:
     assert result.truncated_chunks == []
 
 
+def test_a_self_closing_reply_tag_with_a_space_before_its_slash_is_an_empty_turn() -> None:
+    specs: list[Spec] = [("Speaker 1", "we ship on monday"), ("Speaker 2", "um uh")]
+    reply = "<t id=1>We ship on Monday.</t><t id=2 />"
+    backend = FakeBackend(mutate=_replying(reply))
+
+    result = clean(_request(specs), backend)
+
+    assert result.text == "Speaker 1: We ship on Monday.\n"
+    assert result.truncated_chunks == []
+
+
 def test_a_reply_tag_with_a_slash_before_its_text_keeps_the_text() -> None:
     reply = "<t id=1/>We ship on Monday.</t>"
     backend = FakeBackend(mutate=_replying(reply))
