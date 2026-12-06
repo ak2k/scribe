@@ -176,9 +176,13 @@ def _excerpt(completed: subprocess.CompletedProcess[str]) -> str:
 
 def _redacted(message: str) -> str:
     # As _Gemini._redact does for its key. HF_TOKEN_PATH names a file, so it is left as written.
-    # Hugging Face strips the value it reads, so that is the form redacted.
+    # `message` has each whitespace run joined into one space, as EarError writes it. Each value
+    # is taken out in that form both as the variable holds it and as Hugging Face reads it,
+    # with every line break dropped.
     # The longer value goes first, so a value that holds the other is not left in part.
-    values = {os.getenv(name, "").strip() for name in _SECRETS} - {""}
+    raw = [os.getenv(name, "") for name in _SECRETS]
+    forms = [form for value in raw for form in (value, re.sub(r"[\r\n]", "", value))]
+    values = {" ".join(form.split()) for form in forms} - {""}
     for value in sorted(values, key=len, reverse=True):
         message = message.replace(value, "[redacted]")
     return message

@@ -537,6 +537,25 @@ def test_a_token_with_whitespace_around_it_is_redacted_as_hugging_face_reads_it(
     assert "/opt/[redacted]/bin/uvx" in str(caught.value)
 
 
+_WRAPPED = f"{TOKEN[:12]}\r\n{TOKEN[12:]}"
+
+
+@pytest.mark.parametrize(
+    "in_path", [TOKEN, _WRAPPED], ids=["as-hugging-face-reads-it", "as-the-variable-holds-it"]
+)
+def test_a_line_wrapped_token_is_redacted_in_each_form_a_cache_path_can_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_path: str
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", _WRAPPED)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / in_path / "hub"))
+
+    with pytest.raises(EarError, match="is not in the Hugging Face cache") as caught:
+        _ears(FakeWorker(answer)).resolve()
+
+    assert str(tmp_path / "[redacted]" / "hub") in str(caught.value)
+
+
 def test_a_request_that_cannot_be_written_is_one_ear_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
