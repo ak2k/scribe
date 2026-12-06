@@ -113,6 +113,7 @@ from scribe.writers import to_markdown, to_srt, to_vtt
 from scribe.xai_stt import (
     DEFAULT_MODEL,
     DEFAULT_VAD_THRESHOLD,
+    MAX_KEYTERM_CHARS,
     MAX_UPLOAD_BYTES,
     XaiStt,
     check_input,
@@ -185,10 +186,15 @@ _EXIT_NO_VOTE = 5
 _EXIT_BUSY = 3
 
 
+def _one_line(message: object) -> str:
+    # A pydantic report is multi-line; joined, it is the one line a CLI owes its
+    # caller instead of a traceback. Only the lines are joined: a run of spaces
+    # inside one (a path's) is kept as it is.
+    return " ".join(line for line in (part.strip() for part in str(message).splitlines()) if line)
+
+
 def _fail(exc: AppError) -> NoReturn:
-    # A pydantic report is multi-line; collapsed, it is the one line a CLI owes
-    # its caller instead of a traceback.
-    typer.echo(f"scribe: {' '.join(str(exc).split())}", err=True)
+    typer.echo(f"scribe: {_one_line(exc)}", err=True)
     raise typer.Exit(2)
 
 
@@ -210,8 +216,20 @@ def _keyterms(items: list[str], path: Path | None) -> list[str]:
             raw = read_regular_bytes(path, "--keyterm-file").decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise InputValidationError(f"cannot read --keyterm-file {path}: {exc}") from exc
-        lines = [line.strip() for line in raw.splitlines()]
-        terms = [line for line in lines if line and not line.startswith("#")]
+        for number, text in enumerate(raw.splitlines(), start=1):
+            line = text.strip()
+            if not line or line.startswith("#"):
+                continue
+            # The error names the line, not its text: a pasted transcript
+            # sentence must not reach a log.
+            if any(unicodedata.category(char) == "Cc" for char in line):
+                rule = "holds a control character"
+            elif len(line) > MAX_KEYTERM_CHARS:
+                rule = f"is {len(line)} characters; xAI accepts at most {MAX_KEYTERM_CHARS}"
+            else:
+                terms.append(line)
+                continue
+            raise InputValidationError(f"--keyterm-file {path}:{number}: {rule}")
     # A repeat would spend one of the request's term slots on nothing.
     merged = list(dict.fromkeys([*terms, *(item.strip() for item in items)]))
     check_keyterms(merged)
@@ -476,7 +494,7 @@ def transcribe(
 
 
 def _warn(message: str) -> None:
-    typer.echo(f"scribe: {' '.join(message.split())}", err=True)
+    typer.echo(f"scribe: {_one_line(message)}", err=True)
 
 
 def _kept_as_is(out: Path) -> str | None:
@@ -1220,8 +1238,7 @@ def _speaker_backend(model: str) -> ClaudeCliBackend:
         backend.resolve()
     except AppError as exc:
         typer.echo(
-            f"scribe: {' '.join(str(exc).split())}; "
-            "pass --no-llm-speakers to build turns without it",
+            f"scribe: {_one_line(exc)}; pass --no-llm-speakers to build turns without it",
             err=True,
         )
         raise typer.Exit(2) from exc
@@ -2675,7 +2692,7 @@ def call_publish_command(
     try:
         paths = call_publish.publish(mic_path, app_path, to)
     except PublishBusyError as exc:
-        typer.echo(f"scribe: {' '.join(str(exc).split())}", err=True)
+        typer.echo(f"scribe: {_one_line(exc)}", err=True)
         raise typer.Exit(_EXIT_BUSY) from exc
     except AppError as exc:
         _fail(exc)
@@ -2729,12 +2746,12 @@ def call_finish_command(
     try:
         mic_path, app_path = call_publish.publish(mic_path, app_path, to)
     except PublishBusyError as exc:
-        typer.echo(f"scribe: {' '.join(str(exc).split())}", err=True)
+        typer.echo(f"scribe: {_one_line(exc)}", err=True)
         raise typer.Exit(_EXIT_BUSY) from exc
     # Any other failure, an unreadable folder or an unknown ~user included,
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
-        typer.echo(f"scribe: publish failed: {' '.join(str(exc).split())}", err=True)
+        typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
     try:
         merged = mic_path.with_suffix(".merged.json")
         found = merged.stat()
@@ -2843,7 +2860,7 @@ def call_sweep_command(
                 continue
         # Any failure of one call, an OSError call-finish lets through included, stops only it.
         except Exception as exc:  # noqa: BLE001  # see above
-            typer.echo(f"scribe: call-sweep: {job.mic}: {' '.join(str(exc).split())}", err=True)
+            typer.echo(f"scribe: call-sweep: {job.mic}: {_one_line(exc)}", err=True)
             continue
         if job.stranded and call_sweep.gone(job.mic):
             for leftover in call_sweep.leftovers(job):
