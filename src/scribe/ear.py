@@ -168,7 +168,8 @@ def _excerpt(completed: subprocess.CompletedProcess[str]) -> str:
     if own:
         return f": {own[-1].removeprefix(FAILED)}"
     shown = completed.stderr if completed.stderr.strip() else completed.stdout
-    excerpt = " ".join(shown.split())
+    # Redacted before the cut, which could leave a token's halves on its two sides.
+    excerpt = _redacted(" ".join(shown.split()))
     if len(excerpt) > 2 * _EXCERPT_CHARS:
         excerpt = f"{excerpt[:_EXCERPT_CHARS]} ... {excerpt[-_EXCERPT_CHARS:]}"
     return f": {excerpt}" if excerpt else ""

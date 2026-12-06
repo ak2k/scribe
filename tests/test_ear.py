@@ -17,6 +17,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from scribe import ear as ear_module
 from scribe.diarizer import Tools
 from scribe.ear import (
     DEFAULT_TIMEOUT_S,
@@ -554,6 +555,24 @@ def test_a_line_wrapped_token_is_redacted_in_each_form_a_cache_path_can_hold(
         _ears(FakeWorker(answer)).resolve()
 
     assert str(tmp_path / "[redacted]" / "hub") in str(caught.value)
+
+
+def test_a_long_report_holds_no_token_split_where_it_is_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    kept = ear_module._EXCERPT_CHARS  # pyright: ignore[reportPrivateUsage]  # where a report is cut
+    path, half = f"/opt/{TOKEN}/bin/uvx", len(TOKEN) // 2
+    # The report is cut inside each mention of the path: its kept start ends with the token's
+    # first half, and its kept end begins with the second half.
+    head = "w" * (kept - len("/opt/") - half) + path
+    tail = path + "z" * (kept - len(path) + len("/opt/") + half)
+    fake = FakeWorker(answer, returncode=1, stderr=f"{head} {tail}")
+
+    with pytest.raises(EarError, match=r"exited 1: w+/opt/") as caught:
+        _ears(fake).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert TOKEN not in str(caught.value).replace(" ... ", "")
 
 
 def test_a_request_that_cannot_be_written_is_one_ear_error(
