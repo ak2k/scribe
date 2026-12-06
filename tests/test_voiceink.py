@@ -50,6 +50,14 @@ def test_words_sort_as_voiceink_sorts_them_ignoring_case_with_numbers_by_value(
     assert Dictionary(store).read() == ("_x", "aardvark", "Beta", "Word2", "Word10", "zeta")
 
 
+def test_punctuation_sorts_before_a_number_at_the_same_place_as_voiceink_sorts_it(
+    store: Path,
+) -> None:
+    closed_store(store, "Word2", "Word10", "Word-2")
+
+    assert Dictionary(store).read() == ("Word-2", "Word2", "Word10")
+
+
 def test_a_padded_word_sorts_by_its_stored_padding_as_voiceink_fetches_it(store: Path) -> None:
     # VoiceInk sorts the stored values before it trims them, so leading padding moves a word up.
     closed_store(store, "Mango", " Zorblatt", "Aplix", "zorblatt")
