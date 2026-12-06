@@ -92,7 +92,9 @@ SCHEMA: dict[str, object] = {
 
 _APOSTROPHE = re.compile("\u2019")
 _DASH_OR_SLASH = re.compile("[-\u2013\u2014/]")
-_NOT_WORD = re.compile(r"[^\w\s']")
+# A '.' or ':' between two digits (2.5, 3:30) stays in its token, as in vote._NOT_TOKEN;
+# elsewhere it goes.
+_NOT_WORD = re.compile(r"[^\w\s'.:]|(?<!\d)[.:]|[.:](?!\d)")
 
 # DIVERGE: extra="ignore" on the response envelope, which carries fields this never
 # reads (safety ratings, token details, model version) and gains new ones unannounced.
@@ -263,7 +265,10 @@ class Spend:
 
 
 def norm_tokens(text: str) -> list[str]:
-    """Lowercase `text`, drop punctuation but apostrophes, and split it into tokens."""
+    """Lowercase `text`, drop punctuation but apostrophes, and split it into tokens.
+
+    A point or colon between two digits stays in its token, so '2.5' and '25' differ.
+    """
     kept = _NOT_WORD.sub("", _DASH_OR_SLASH.sub(" ", _APOSTROPHE.sub("'", text.lower())))
     return [token.strip("'") for token in kept.split() if token.strip("'")]
 

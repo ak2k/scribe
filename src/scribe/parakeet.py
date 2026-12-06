@@ -764,9 +764,14 @@ class ParakeetCpp:
             return {}
         return {"the Parakeet model": model}
 
-    def _check_length(self, seconds: int, pieces: int, pace: float) -> None:
+    def _check_length(
+        self, seconds: int, pieces: int, pace: float, left: float, converted: float
+    ) -> None:
         heard = seconds + (pieces - 1) * _OVERLAP_SECONDS
-        if heard * (pace / 60) > self.timeout_s:
+        # The cuts together rewrite about the converted wav once, so they are budgeted
+        # the conversion's own measured time.
+        room = left - (converted if pieces > 1 else 0.0)
+        if heard * (pace / 60) > room:
             raise ExternalServiceError(
                 f"the audio is {seconds / 60:.1f} min long; at up to {pace:g} min per audio hour,"
                 f" parakeet-cli would not finish within {self.timeout_s:g} s"
@@ -845,12 +850,16 @@ class ParakeetCpp:
             # Absolute, so an audio name that begins with "-" is not read as an option.
             argv = [tools.ffmpeg, "-nostdin", "-v", "error", "-i", str(audio.absolute())]
             argv += ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)]
+            converting = time.monotonic()
             self._call(argv, deadline)
+            converted = time.monotonic() - converting
             # Whole seconds: the wav's header, tags included, is under one.
             size = wav.stat().st_size
             seconds = size // _WAV_BYTES_PER_SECOND
             starts = _piece_starts(seconds)
-            self._check_length(seconds, len(starts), tools.pace)
+            self._check_length(
+                seconds, len(starts), tools.pace, deadline - time.monotonic(), converted
+            )
             if len(starts) == 1:
                 words = self._hear(wav, tools, deadline)
             else:

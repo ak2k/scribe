@@ -43,8 +43,9 @@ more per hour under 11 min of audio (5 min of audio took 1.5 to 5 min).
 `parakeet-cli` holds all the audio it is given in memory, about 15 GB for 31 min,
 and heard no words in an hour of audio, so audio over 31 min goes to it in
 overlapping pieces of about 30 min, one at a time. Audio it could not finish
-within the run's limit at its slow pace, about 2.1 h with the 60-min limit, is
-refused before it runs, and the cross-check checks that audio by loudness
+within the run's limit at its slow pace, about 2.1 h with the 60-min limit, less
+the conversion's time and the same again for the cuts, is refused before it
+runs, and the cross-check checks that audio by loudness
 instead. A host measured faster or slower sets its own slow pace in
 `SCRIBE_PARAKEET_PACE`, in minutes per audio hour; at 12, the 60-min limit
 holds about 5 h. `scribe parakeet AUDIO` runs it alone.
