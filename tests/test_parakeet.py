@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -1678,6 +1679,30 @@ def test_audio_just_under_what_the_timeout_covers_runs(
     _cpp(fake).transcribe(_audio(tmp_path), source=SOURCE)
 
     assert len(_cuts(fake)) == 5
+
+
+def test_the_timeout_check_counts_the_conversion_and_the_cuts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 7600 s is cut into 5 pieces and heard as 7660 s, 3574.7 s at the slow pace. Of the
+    # 3600 s, a 20 s conversion leaves 3580 s, and the cuts, budgeted the conversion's
+    # own 20 s, leave 3560 s, which does not hold it.
+    _model(tmp_path, monkeypatch)
+    now = [0.0]
+    monkeypatch.setattr("scribe.parakeet.time", SimpleNamespace(monotonic=lambda: now[0]))
+    fake = FakeCpp(seconds=7600)
+
+    def run(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        if not fake.calls:
+            now[0] += 20.0
+        return fake.run(argv, env=env, timeout=timeout)
+
+    with contextlib.suppress(ExternalServiceError):
+        ParakeetCpp(run=run, which=_tools).transcribe(_audio(tmp_path), source=SOURCE)
+
+    assert [Path(argv[0]).name for argv in fake.calls] == ["ffmpeg"]
 
 
 def test_the_timeout_check_counts_the_overlaps_heard_twice(

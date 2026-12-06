@@ -5,9 +5,11 @@ import shutil
 from pathlib import Path
 
 import pytest
+from typer.core import TyperGroup, TyperOption
+from typer.main import get_command
 from typer.testing import CliRunner
 
-from scribe.cli import app
+from scribe.cli import app, terms_app
 from scribe.schema import Engine, Source, Transcript, Word
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -357,3 +359,30 @@ def test_schema_prints_parseable_json() -> None:
     printed: object = json.loads(result.stdout)
     assert printed == Transcript.model_json_schema()
     assert '"title": "Transcript"' in result.stdout
+
+
+def test_help_at_60_columns_shows_every_option_name_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("typer.rich_utils.MAX_WIDTH", 60)
+    group = get_command(app)
+    assert isinstance(group, TyperGroup)
+    cut: list[str] = []
+    for name, command in sorted(group.commands.items()):
+        shown = runner.invoke(app, [name, "--help"]).stdout
+        names = [
+            option
+            for param in command.params
+            if isinstance(param, TyperOption) and not param.hidden
+            for option in (*param.opts, *param.secondary_opts)
+            if option.startswith("--")
+        ]
+        cut += [f"{name} {option}" for option in names if option not in shown]
+    assert cut == []
+
+
+def test_terms_help_is_plain_like_the_top_level_help() -> None:
+    # `scribe terms` is built with the top-level app's mode; terms_app holds the same one so
+    # the group built on its own prints the same plain help.
+    assert app.rich_markup_mode is None
+    assert terms_app.rich_markup_mode is None

@@ -931,3 +931,13 @@ def test_a_temporary_directory_that_cannot_be_made_exits_2_with_one_line(
     assert len(output.splitlines()) == 1
     assert seen == []
     assert not (tmp_path / "meeting.gemini.json").exists()
+
+
+def test_norm_tokens_keeps_a_point_or_colon_between_digits() -> None:
+    assert gemini_stt.norm_tokens("About 2.5 million, at 3:30.") == [
+        "about",
+        "2.5",
+        "million",
+        "at",
+        "3:30",
+    ]
