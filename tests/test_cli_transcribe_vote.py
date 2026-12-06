@@ -109,6 +109,8 @@ def _engines(
     def run_parakeet(
         argv: list[str], *, env: dict[str, str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
+        if "format=duration" in argv:
+            return subprocess.CompletedProcess(argv, 0, f"{duration}\n", "")
         calls.parakeet.append(argv)
         workdir = Path(argv[argv.index("--output-dir") + 1])
         name = argv[argv.index("--output-template") + 1]
