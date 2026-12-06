@@ -813,6 +813,38 @@ def test_rehearing_a_pick_whose_context_kept_a_spot_without_that_context_exits_t
     assert not (tmp_path / "reheard.json").exists()
 
 
+@pytest.mark.parametrize("blank", ["", "  ", "\t\n"], ids=["empty", "spaces", "tab-newline"])
+def test_rehearing_a_pick_whose_context_kept_a_spot_with_a_blank_context_exits_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    said, heard = tmp_path / "dmitri.json", tmp_path / "dmitri.parakeet.json"
+    sentence = "we met {} in the office and saw {} times"
+    transcript(_said(*sentence.format("Demitri", "these").split())).dump(said)
+    transcript(_said(*sentence.format("Dmitri", "this").split()), engine="parakeet-mlx").dump(heard)
+    inputs, picked = [said, heard], tmp_path / "dmitri.picked.json"
+    _patch(monkeypatch, reply=answering(choosing({"Dmitri", "this"})))
+    assert runner.invoke(app, ["pick", *map(str, inputs), "--out", str(picked)]).exit_code == 0
+    texts = [sentence.format("Demitri", "these")] * 2
+    _, audio = _ears(tmp_path, monkeypatch, texts, texts)
+    out = tmp_path / "heard.json"
+    command = ["pick", *map(str, inputs), "--sides-from", str(picked), "--audio", str(audio)]
+    context = ["--context", "People at this meeting: Dmitri, Alice"]
+    assert runner.invoke(app, [*command, *context, "--out", str(out)]).exit_code == 0
+    fake, again = _ears(tmp_path / "again", monkeypatch, texts, texts)
+    rehear = ["pick", *map(str, inputs), "--sides-from", str(out), "--audio", str(again)]
+    reheard = tmp_path / "reheard.json"
+
+    result = runner.invoke(app, [*rehear, "--context", blank, "--out", str(reheard)])
+
+    assert result.exit_code == 2
+    assert result.stderr.splitlines() == [
+        f"scribe: --sides-from {out}: its ears kept a spot for a --context; "
+        "give that --context with --audio"
+    ]
+    assert fake.calls == []
+    assert not reheard.exists()
+
+
 def test_the_pick_help_names_the_rehear_that_needs_its_context() -> None:
     help_text = " ".join(runner.invoke(app, ["pick", "--help"], terminal_width=200).stdout.split())
     kept = "Where PICKED's ears kept a spot for a --context, --audio needs a --context."
