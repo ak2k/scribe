@@ -2113,14 +2113,14 @@ def _hear(
     if not windows:
         return (
             picking,
-            "scribe: no third ear: there is no spot to hear; the pick's readings stand",
+            "scribe: no third ear, the pick's readings stand: there is no spot to hear",
             picking.picked,
         )
     try:
         heard = LocalEars().hear(audio, windows)
     # OSError too: the run's temporary directory can fail to be made.
     except (EarError, OSError) as exc:
-        return picking, f"scribe: no third ear: {exc}; the pick's readings stand", picking.picked
+        return picking, f"scribe: no third ear, the pick's readings stand: {exc}", picking.picked
     sides, params = third_ear.vote(
         transcript, reference, picking.spots, picking.picked, heard, background=context
     )
