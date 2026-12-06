@@ -60,7 +60,18 @@ def _digits(run: str) -> str:
     return "".join(str(unicodedata.decimal(char)) for char in run)
 
 
-def _order(word: str) -> tuple[list[str | tuple[int, str]], list[str], list[tuple[int, str]]]:
+_Text = tuple[tuple[bool, str], ...]
+
+
+def _text(text: str, *, run_follows: bool) -> _Text:
+    # Punctuation sorts before a digit run and a digit run before a letter, so each
+    # character compares as (is alphanumeric, char) and a run that follows is a "0" among
+    # the alphanumerics.
+    keys = tuple((char.isalnum(), char) for char in text)
+    return (*keys, (True, "0")) if run_follows else keys
+
+
+def _order(word: str) -> tuple[list[_Text | tuple[int, str]], list[str], list[tuple[int, str]]]:
     # VoiceInk sorts with localizedStandardCompare: letters ignoring case and accents with
     # digit runs by value, then accents, then case and leading zeros, whichever differs
     # first from the left, the lowercase twin and fewer zeros first. A run is compared by
@@ -68,10 +79,13 @@ def _order(word: str) -> tuple[list[str | tuple[int, str]], list[str], list[tupl
     folded = unicodedata.normalize("NFKD", word.casefold())
     bare = "".join(char for char in folded if not unicodedata.combining(char))
     parts = re.split(r"(\d+)", bare)
-    primary: list[str | tuple[int, str]] = [parts[0]]
-    for run, text in zip(parts[1::2], parts[2::2], strict=True):
-        value = _digits(run).lstrip("0")
-        primary += [(len(value), value), text]
+    primary: list[_Text | tuple[int, str]] = [_text(parts[0], run_follows=len(parts) > 1)]
+    for index in range(1, len(parts), 2):
+        value = _digits(parts[index]).lstrip("0")
+        primary += [
+            (len(value), value),
+            _text(parts[index + 1], run_follows=index + 2 < len(parts)),
+        ]
     accents: list[str] = []
     for char in folded:
         if unicodedata.combining(char) and accents:
