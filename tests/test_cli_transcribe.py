@@ -696,3 +696,43 @@ def test_a_clip_that_disappears_after_the_check_exits_two(
     assert result.exit_code == 2
     assert _one_line_failure(result.output)
     assert "cannot read audio file" in result.output
+
+
+def test_a_keyterm_file_line_past_the_limits_is_named_by_its_number_not_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    terms = tmp_path / "terms.txt"
+    line = "the board agreed to move the closing date " * 3
+    terms.write_text(f"# names\nAcme\n{line}\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["transcribe", str(clip), "--keyterm-file", str(terms), "--no-cross-check"]
+    )
+
+    assert result.exit_code == 2
+    assert _one_line_failure(result.output)
+    assert f"{terms}:3" in result.output
+    assert "board agreed" not in result.output
+    assert calls == []
+
+
+def test_a_keyterm_file_line_with_a_control_character_is_named_by_its_number_not_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    terms = tmp_path / "terms.txt"
+    terms.write_text("Acme\nquarterly\x07review\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["transcribe", str(clip), "--keyterm-file", str(terms), "--no-cross-check"]
+    )
+
+    assert result.exit_code == 2
+    assert _one_line_failure(result.output)
+    assert f"{terms}:2" in result.output
+    assert "control character" in result.output
+    assert "quarterly" not in result.output
+    assert calls == []
