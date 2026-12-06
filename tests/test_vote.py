@@ -614,3 +614,7 @@ def test_an_inserted_word_has_no_speaker_exactly_when_its_run_fills_a_backbone_h
         dropped = hole is not None and spoken >= MIN_DROP_WORDS
         for word in _split(run)[1]:
             assert (word.speaker is None) == (dropped or not slotted)
+
+
+def test_a_point_or_colon_between_digits_stays_in_its_token() -> None:
+    assert norm_tokens("About 2.5 million, at 3:30.") == ["about", "2.5", "million", "at", "3:30"]
