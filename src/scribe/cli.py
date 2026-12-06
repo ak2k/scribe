@@ -113,6 +113,7 @@ from scribe.writers import to_markdown, to_srt, to_vtt
 from scribe.xai_stt import (
     DEFAULT_MODEL,
     DEFAULT_VAD_THRESHOLD,
+    MAX_KEYTERM_CHARS,
     MAX_UPLOAD_BYTES,
     XaiStt,
     check_input,
@@ -215,8 +216,20 @@ def _keyterms(items: list[str], path: Path | None) -> list[str]:
             raw = read_regular_bytes(path, "--keyterm-file").decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise InputValidationError(f"cannot read --keyterm-file {path}: {exc}") from exc
-        lines = [line.strip() for line in raw.splitlines()]
-        terms = [line for line in lines if line and not line.startswith("#")]
+        for number, text in enumerate(raw.splitlines(), start=1):
+            line = text.strip()
+            if not line or line.startswith("#"):
+                continue
+            # The error names the line, not its text: a pasted transcript
+            # sentence must not reach a log.
+            if any(unicodedata.category(char) == "Cc" for char in line):
+                rule = "holds a control character"
+            elif len(line) > MAX_KEYTERM_CHARS:
+                rule = f"is {len(line)} characters; xAI accepts at most {MAX_KEYTERM_CHARS}"
+            else:
+                terms.append(line)
+                continue
+            raise InputValidationError(f"--keyterm-file {path}:{number}: {rule}")
     # A repeat would spend one of the request's term slots on nothing.
     merged = list(dict.fromkeys([*terms, *(item.strip() for item in items)]))
     check_keyterms(merged)
