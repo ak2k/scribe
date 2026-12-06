@@ -596,6 +596,21 @@ def test_a_long_report_holds_no_token_split_where_it_is_cut(
     assert TOKEN not in str(caught.value).replace(" ... ", "")
 
 
+def test_a_token_the_marker_would_spell_is_not_in_the_ear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", "redacted")
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / TOKEN / "hub"))
+
+    # Through hear, which redacts resolve's message a second time.
+    with pytest.raises(EarError, match="is not in the Hugging Face cache") as caught:
+        _ears(FakeWorker(answer)).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert "redacted" not in str(caught.value)
+    assert re.search(rf" under {re.escape(str(tmp_path))}/\S/hub/models--", str(caught.value))
+
+
 def test_a_request_that_cannot_be_written_is_one_ear_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

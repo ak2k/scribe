@@ -8,6 +8,7 @@ build on every platform the flake targets.
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import os
 import platform
@@ -192,9 +193,21 @@ def _spellings(env: Mapping[str, str]) -> set[str]:
 
 def _redacted(message: str) -> str:
     # The longer spelling goes first, so a spelling that holds another is not left in part.
-    for form in sorted(_spellings(os.environ), key=lambda form: (-len(form), form)):
-        message = message.replace(form, "[redacted]")
-    return message
+    forms = sorted(_spellings(os.environ), key=lambda form: (-len(form), form))
+
+    def marked(marker: str) -> str:
+        text = message
+        for form in forms:
+            text = text.replace(form, marker)
+        return text
+
+    text = marked("[redacted]")
+    if any(form in text for form in forms):
+        # The marker, alone or with what is beside it, spells a token; a character that no
+        # spelling holds cannot.
+        free = (chr(code) for code in itertools.count(ord("*")))
+        text = marked(next(char for char in free if not any(char in form for form in forms)))
+    return text
 
 
 def _without_secrets[**P, R](call: Callable[P, R]) -> Callable[P, R]:
