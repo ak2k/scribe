@@ -106,8 +106,11 @@ _LEASE_WAIT_SECONDS = 60.0
 # One returned turn. Loose where a model varies without meaning anything (a
 # quoted id, a copied speaker attribute) and strict where it matters: the text
 # cannot run across another turn's opening tag, so an unclosed tag takes no
-# other turn's words with it.
-_TAG = re.compile(r"<t\s+id\s*=\s*['\"]?(\d+)['\"]?[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>", re.S)
+# other turn's words with it. A self-closing tag is an empty turn; the body form
+# is tried first, so "<t id=N/>text</t>" is still read as that text.
+_TAG = re.compile(
+    r"<t\s+id\s*=\s*['\"]?(\d+)['\"]?(?:[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>|[^<>]*?/\s*>)", re.S
+)
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
 # Words after a cut that are read with the piece before it, to tell whether the
@@ -533,7 +536,7 @@ def _read_reply(
         # The input names the speaker. A label written inside the turn, read in
         # place, would pass for a change of speaker at that line, and one can
         # stand behind another, so labels go until none opens a line.
-        text, count = html.unescape(match.group(2)), 1
+        text, count = html.unescape(match.group(2) or ""), 1
         # A label the input turn itself opens with is that turn's speech, not
         # one the reply added: returned in place, it stays and is not counted.
         own = label_prefix(turn.text.lstrip(), labels)

@@ -1120,6 +1120,16 @@ def test_a_self_closing_reply_tag_is_read_as_an_empty_turn() -> None:
     assert result.truncated_chunks == []
 
 
+def test_a_reply_tag_with_a_slash_before_its_text_keeps_the_text() -> None:
+    reply = "<t id=1/>We ship on Monday.</t>"
+    backend = FakeBackend(mutate=_replying(reply))
+
+    result = clean(_request([("Speaker 1", "we ship on monday")]), backend)
+
+    assert result.text == "Speaker 1: We ship on Monday.\n"
+    assert result.truncated_chunks == []
+
+
 def test_a_chunk_of_filler_answered_with_an_invented_sentence_is_short() -> None:
     reply = "<t id=1>The board approved a merger for 5000000 dollars yesterday in private.</t>"
     backend = FakeBackend(mutate=_replying(reply))
