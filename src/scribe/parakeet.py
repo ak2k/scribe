@@ -600,7 +600,13 @@ def _piece_starts(seconds: int) -> list[int]:
     # Past the first piece, each adds only what it does not share with the one before.
     span = seconds - _OVERLAP_SECONDS
     count = math.ceil(span / (_PIECE_SECONDS - _OVERLAP_SECONDS))
-    step = math.ceil(span / count)
+    # Even, so the pieces' 80 ms frame grids (25 frames to 2 s) line up at each
+    # seam; the last piece may run past the others, by at most one second per piece.
+    step = math.ceil(span / count) // 2 * 2
+    # Past about 30 h that excess can take the last piece over the whole limit.
+    while seconds - (count - 1) * step > _WHOLE_SECONDS:
+        count += 1
+        step = math.ceil(span / count) // 2 * 2
     return [index * step for index in range(count)]
 
 
