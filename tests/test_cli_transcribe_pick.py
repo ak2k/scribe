@@ -82,6 +82,8 @@ def _setup(
     def run_parakeet(
         argv: list[str], *, env: dict[str, str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
+        if "format=duration" in argv:
+            return subprocess.CompletedProcess(argv, 0, "9.0\n", "")
         tokens = [
             {
                 "text": f" {text}",

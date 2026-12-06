@@ -72,6 +72,9 @@ def _setup(
     def run_parakeet(
         argv: list[str], *, env: dict[str, str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
+        if "format=duration" in argv:
+            calls.parakeet.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "9.0\n", "")
         calls.parakeet.append(argv)
         heard = [(f" {text}", start, end) for text, start, end in SAID[:2]] + HEARD
         heard.append((" Bye.", 8.0, 8.4))
@@ -158,7 +161,7 @@ def test_the_cross_check_fills_the_hole_xai_left_with_parakeets_words(
     assert sorted(path.name for path in tmp_path.iterdir()) == [
         *("clip.parakeet.json", "clip.transcript.json", "clip.wav")
     ]
-    assert (len(calls.parakeet), calls.ffmpeg) == (1, [])
+    assert (len(calls.parakeet), calls.ffmpeg) == (2, [])
 
 
 def _linux_cpp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int = 9) -> list[str]:

@@ -90,9 +90,13 @@ class FakeParakeet:
         returncode: int = 0,
         stdout: str = "",
         error: Exception | None = None,
+        seconds: float = 2.6,
     ) -> None:
         self.body, self.returncode, self.stdout, self.error = body, returncode, stdout, error
+        self.seconds = seconds
         self.calls: list[list[str]] = []
+        # ffprobe asked for the audio's length, kept apart from the tool's calls.
+        self.probes: list[list[str]] = []
         self.env: dict[str, str] = {}
         self.timeout = 0.0
         self.workdir = Path()
@@ -100,6 +104,9 @@ class FakeParakeet:
     def run(
         self, argv: list[str], *, env: dict[str, str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
+        if "format=duration" in argv:
+            self.probes.append(argv)
+            return subprocess.CompletedProcess(argv, 0, f"{self.seconds}\n", "")
         self.calls.append(argv)
         self.env, self.timeout = env, timeout
         self.workdir = Path(argv[argv.index("--output-dir") + 1])
@@ -141,6 +148,97 @@ def test_words_are_rebuilt_from_pieces_within_each_sentence(tmp_path: Path) -> N
         model="mlx-community/parakeet-tdt-0.6b-v3",
         params={"package_version": "0.5.2", "exclude_newer": "2026-09-24T00:00:00Z"},
     )
+
+
+def test_the_mlx_backend_records_the_audios_length_as_ffprobe_reports_it(tmp_path: Path) -> None:
+    fake = FakeParakeet(seconds=125.5)
+
+    transcript = _backend(fake).transcribe(_audio(tmp_path), source=SOURCE)
+
+    assert transcript.duration == 125.5
+    assert transcript.words == SAMPLE_WORDS
+
+
+def _probe_fails(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(argv, 1, "12.5\n", "ffprobe: no such file")
+
+
+def _probe_missing(_argv: list[str]) -> subprocess.CompletedProcess[str]:
+    raise FileNotFoundError(2, "No such file or directory", "ffprobe")
+
+
+def _probe_hangs(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    raise subprocess.TimeoutExpired(argv, 30.0)
+
+
+def _probe_says(text: str) -> Callable[[list[str]], subprocess.CompletedProcess[str]]:
+    return lambda argv: subprocess.CompletedProcess(argv, 0, text, "")
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        pytest.param(_probe_fails, id="exits_nonzero"),
+        pytest.param(_probe_missing, id="not_installed"),
+        pytest.param(_probe_hangs, id="times_out"),
+        pytest.param(_probe_says(""), id="prints_nothing"),
+        pytest.param(_probe_says("N/A\n"), id="not_a_number"),
+        pytest.param(_probe_says("nan\n"), id="nan"),
+        pytest.param(_probe_says("inf\n"), id="infinite"),
+        pytest.param(_probe_says("0.0\n"), id="zero"),
+        pytest.param(_probe_says("-4.0\n"), id="negative"),
+    ],
+)
+def test_a_probe_that_gives_no_length_leaves_the_duration_unset(
+    tmp_path: Path, probe: Callable[[list[str]], subprocess.CompletedProcess[str]]
+) -> None:
+    fake = FakeParakeet()
+
+    def run(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        return (
+            probe(argv) if "format=duration" in argv else fake.run(argv, env=env, timeout=timeout)
+        )
+
+    backend = ParakeetMlx(run=run, which=_found, host=lambda: ("Darwin", "arm64"))
+
+    transcript = backend.transcribe(_audio(tmp_path), source=SOURCE)
+
+    assert transcript.duration is None
+    assert transcript.words == SAMPLE_WORDS
+
+
+def test_the_length_is_asked_of_ffprobe_after_the_tool_has_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeParakeet()
+    _audio(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    _backend(fake).transcribe(Path("clip.wav"), source=SOURCE)
+
+    argv = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]
+    # Absolute, so an audio name that begins with "-" is not read as an option.
+    assert fake.probes == [[*argv, str(tmp_path.absolute() / "clip.wav")]]
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "returncode"),
+    [
+        pytest.param(SAMPLE, 1, id="tool_fails"),
+        pytest.param(None, 0, id="writes_nothing"),
+        pytest.param("{", 0, id="unreadable"),
+    ],
+)
+def test_a_failed_run_never_asks_ffprobe(tmp_path: Path, body: str | None, returncode: int) -> None:
+    fake = FakeParakeet(body, returncode=returncode)
+
+    with pytest.raises(ExternalServiceError):
+        _backend(fake).transcribe(_audio(tmp_path), source=SOURCE)
+
+    assert fake.probes == []
 
 
 def test_the_child_runs_the_pinned_tool_with_its_own_defaults(

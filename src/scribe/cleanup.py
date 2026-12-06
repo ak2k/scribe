@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
+import stat
+import time
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
@@ -94,6 +97,11 @@ _PRIOR_TAIL_PARAGRAPHS = 2
 # Two paragraphs are enough to pick up mid-thought, but a turn with no blank
 # lines is one paragraph, and a split monologue would then carry a whole chunk.
 _PRIOR_TAIL_WORDS = 200
+
+# Above the kernel's default lease-break-time (45 s), by which a holder that
+# ignores the break has lost its lease. A holder that takes the lease back after
+# each break would otherwise keep the retries going without end.
+_LEASE_WAIT_SECONDS = 60.0
 
 # One returned turn. Loose where a model varies without meaning anything (a
 # quoted id, a copied speaker attribute) and strict where it matters: the text
@@ -850,6 +858,52 @@ def parse_pairs(items: Iterable[str], option: str) -> dict[str, str]:
     return pairs
 
 
+def read_regular_bytes(path: Path, option: str) -> bytes:
+    """Read a regular file's bytes, refusing a FIFO, device or directory.
+
+    Args:
+        path: File to read.
+        option: Option name to name in an error message.
+
+    Returns:
+        The file's bytes.
+
+    Raises:
+        InputValidationError: the file is unreadable or not a regular file.
+
+    """
+    try:
+        deadline = time.monotonic() + _LEASE_WAIT_SECONDS
+        while True:
+            try:
+                # O_NONBLOCK: opening a FIFO with no writer would block forever.
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                break
+            except BlockingIOError:
+                # Linux refuses that open of a file another process holds a
+                # lease on and starts breaking the lease, which the kernel ends
+                # within lease-break-time. A special file may refuse every
+                # non-blocking open, so only a regular file is tried again.
+                if not stat.S_ISREG(path.stat().st_mode):
+                    raise InputValidationError(
+                        f"cannot read {option} {path}: not a regular file"
+                    ) from None
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        try:
+            # Checked on the descriptor before any read: a FIFO or /dev/zero
+            # never ends, and fdopen of a directory raises with fd still open.
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise InputValidationError(f"cannot read {option} {path}: not a regular file")
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                return handle.read()
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise InputValidationError(f"cannot read {option} {path}: {exc}") from exc
+
+
 def read_pairs_file(path: Path, option: str) -> dict[str, str]:
     """Read a `KEY=VALUE` per line file, skipping blanks and `#` comments.
 
@@ -861,14 +915,14 @@ def read_pairs_file(path: Path, option: str) -> dict[str, str]:
         The mapping.
 
     Raises:
-        InputValidationError: the file is unreadable, not UTF-8, or malformed.
+        InputValidationError: the file is unreadable, not a regular file, not
+            UTF-8, or malformed.
 
     """
     try:
         # utf-8-sig: a byte order mark some editors write is not part of a key.
-        raw = path.read_text(encoding="utf-8-sig")
-    # ValueError too: a non-UTF-8 file raises UnicodeDecodeError, not OSError.
-    except (OSError, ValueError) as exc:
+        raw = read_regular_bytes(path, option).decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
         raise InputValidationError(f"cannot read {option} {path}: {exc}") from exc
     lines = [line.strip() for line in raw.splitlines()]
     return parse_pairs([line for line in lines if line and not line.startswith("#")], option)
