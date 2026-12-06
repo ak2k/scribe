@@ -90,9 +90,13 @@ class FakeParakeet:
         returncode: int = 0,
         stdout: str = "",
         error: Exception | None = None,
+        seconds: float = 2.6,
     ) -> None:
         self.body, self.returncode, self.stdout, self.error = body, returncode, stdout, error
+        self.seconds = seconds
         self.calls: list[list[str]] = []
+        # ffprobe asked for the audio's length, kept apart from the tool's calls.
+        self.probes: list[list[str]] = []
         self.env: dict[str, str] = {}
         self.timeout = 0.0
         self.workdir = Path()
@@ -100,6 +104,9 @@ class FakeParakeet:
     def run(
         self, argv: list[str], *, env: dict[str, str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
+        if "format=duration" in argv:
+            self.probes.append(argv)
+            return subprocess.CompletedProcess(argv, 0, f"{self.seconds}\n", "")
         self.calls.append(argv)
         self.env, self.timeout = env, timeout
         self.workdir = Path(argv[argv.index("--output-dir") + 1])
@@ -141,6 +148,97 @@ def test_words_are_rebuilt_from_pieces_within_each_sentence(tmp_path: Path) -> N
         model="mlx-community/parakeet-tdt-0.6b-v3",
         params={"package_version": "0.5.2", "exclude_newer": "2026-09-24T00:00:00Z"},
     )
+
+
+def test_the_mlx_backend_records_the_audios_length_as_ffprobe_reports_it(tmp_path: Path) -> None:
+    fake = FakeParakeet(seconds=125.5)
+
+    transcript = _backend(fake).transcribe(_audio(tmp_path), source=SOURCE)
+
+    assert transcript.duration == 125.5
+    assert transcript.words == SAMPLE_WORDS
+
+
+def _probe_fails(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(argv, 1, "12.5\n", "ffprobe: no such file")
+
+
+def _probe_missing(_argv: list[str]) -> subprocess.CompletedProcess[str]:
+    raise FileNotFoundError(2, "No such file or directory", "ffprobe")
+
+
+def _probe_hangs(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    raise subprocess.TimeoutExpired(argv, 30.0)
+
+
+def _probe_says(text: str) -> Callable[[list[str]], subprocess.CompletedProcess[str]]:
+    return lambda argv: subprocess.CompletedProcess(argv, 0, text, "")
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
+        pytest.param(_probe_fails, id="exits_nonzero"),
+        pytest.param(_probe_missing, id="not_installed"),
+        pytest.param(_probe_hangs, id="times_out"),
+        pytest.param(_probe_says(""), id="prints_nothing"),
+        pytest.param(_probe_says("N/A\n"), id="not_a_number"),
+        pytest.param(_probe_says("nan\n"), id="nan"),
+        pytest.param(_probe_says("inf\n"), id="infinite"),
+        pytest.param(_probe_says("0.0\n"), id="zero"),
+        pytest.param(_probe_says("-4.0\n"), id="negative"),
+    ],
+)
+def test_a_probe_that_gives_no_length_leaves_the_duration_unset(
+    tmp_path: Path, probe: Callable[[list[str]], subprocess.CompletedProcess[str]]
+) -> None:
+    fake = FakeParakeet()
+
+    def run(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        return (
+            probe(argv) if "format=duration" in argv else fake.run(argv, env=env, timeout=timeout)
+        )
+
+    backend = ParakeetMlx(run=run, which=_found, host=lambda: ("Darwin", "arm64"))
+
+    transcript = backend.transcribe(_audio(tmp_path), source=SOURCE)
+
+    assert transcript.duration is None
+    assert transcript.words == SAMPLE_WORDS
+
+
+def test_the_length_is_asked_of_ffprobe_after_the_tool_has_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeParakeet()
+    _audio(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    _backend(fake).transcribe(Path("clip.wav"), source=SOURCE)
+
+    argv = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]
+    # Absolute, so an audio name that begins with "-" is not read as an option.
+    assert fake.probes == [[*argv, str(tmp_path.absolute() / "clip.wav")]]
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "returncode"),
+    [
+        pytest.param(SAMPLE, 1, id="tool_fails"),
+        pytest.param(None, 0, id="writes_nothing"),
+        pytest.param("{", 0, id="unreadable"),
+    ],
+)
+def test_a_failed_run_never_asks_ffprobe(tmp_path: Path, body: str | None, returncode: int) -> None:
+    fake = FakeParakeet(body, returncode=returncode)
+
+    with pytest.raises(ExternalServiceError):
+        _backend(fake).transcribe(_audio(tmp_path), source=SOURCE)
+
+    assert fake.probes == []
 
 
 def test_the_child_runs_the_pinned_tool_with_its_own_defaults(
@@ -1252,7 +1350,9 @@ def test_the_help_says_what_each_platform_runs_and_where_the_model_comes_from() 
     shown = " ".join(result.stdout.split())
     for needed in ["Apple silicon", "parakeet-mlx", "parakeet-cli", "SCRIBE_PARAKEET_MODEL"]:
         assert needed in shown, needed
-    assert "overlapping pieces" in shown
+    assert "overlapping pieces of about 30 min" in shown
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "overlapping pieces of about 30 min, one at a time." in " ".join(readme.split())
     assert "6 to 28 min per audio hour" in shown
     assert "SCRIBE_PARAKEET_PACE" in shown
 
@@ -1286,9 +1386,9 @@ def test_audio_of_exactly_the_whole_limit_makes_the_same_two_calls(
 @pytest.mark.parametrize(
     ("seconds", "starts", "span"),
     [
-        (31 * 60 + 1, ["0", "923"], "938"),
-        (2 * 1800 - 15, ["0", "1785"], "1800"),
-        (2 * 1800 - 14, ["0", "1191", "2382"], "1206"),
+        (31 * 60 + 1, ["0", "922"], "937"),
+        (2 * 1800 - 15, ["0", "1784"], "1799"),
+        (2 * 1800 - 14, ["0", "1190", "2380"], "1205"),
     ],
 )
 def test_audio_over_the_whole_limit_is_cut_into_pieces(
@@ -1319,8 +1419,8 @@ def test_a_piece_is_cut_exactly_from_the_converted_audio_and_is_what_the_tool_he
     first, _, second, _ = fake.calls[1:]
     opening = [FFMPEG, "-nostdin", "-v", "error", "-ss"]
     closing = ["-i", wav, "-c:a", "pcm_s16le"]
-    assert first[:-1] == [*opening, "0", "-t", "1508", *closing]
-    assert second[:-1] == [*opening, "1493", *closing]
+    assert first[:-1] == [*opening, "0", "-t", "1507", *closing]
+    assert second[:-1] == [*opening, "1492", *closing]
     assert [_flag(argv, "-f") for argv in fake.calls[2::2]] == [first[-1], second[-1]]
     assert first[-1] != second[-1]
 
@@ -1342,9 +1442,59 @@ def test_every_piece_stays_in_the_measured_range_and_overlaps_the_next(
     assert starts[0] == 0
     assert [start + span - 15 for start, span in zip(starts, spans, strict=False)] == starts[1:]
     assert all(span <= 1800 for span in spans)
-    assert seconds - starts[-1] <= spans[0]
+    assert seconds - starts[-1] <= 31 * 60
     # Under about 11 min of audio the tool costs more per hour.
     assert seconds - starts[-1] > 11 * 60
+
+
+# Two seconds are 25 of the tool's 80 ms frames: pieces opening an odd second apart
+# hear on grids half a frame apart, and a word at the seam doubles or drops.
+@pytest.mark.parametrize("seconds", [1861, 3000, 3585, 3586, 5370, 5371, 7200, 12007])
+def test_every_piece_opens_on_an_even_second(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int
+) -> None:
+    _model(tmp_path, monkeypatch)
+    fake = FakeCpp(seconds=seconds)
+
+    ParakeetCpp(run=fake.run, which=_tools, timeout_s=36000).transcribe(
+        _audio(tmp_path), source=SOURCE
+    )
+
+    starts = [int(_flag(argv, "-ss") or "") for argv in _cuts(fake)]
+    assert [start % 2 for start in starts] == [0] * len(starts)
+
+
+# At 1.9 min per audio hour the default limit admits the first three lengths; the
+# last needs a longer one. Past 110684 s no even step over the fewest pieces keeps
+# the last piece within the whole limit.
+@pytest.mark.parametrize(
+    ("seconds", "timeout_s"),
+    [
+        (110684, DEFAULT_TIMEOUT_S),
+        (110685, DEFAULT_TIMEOUT_S),
+        (112469, DEFAULT_TIMEOUT_S),
+        (156565, 6000.0),
+    ],
+    ids=["110684", "110685", "112469", "156565"],
+)
+def test_the_last_piece_stays_within_the_whole_limit_at_a_fast_pace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int, timeout_s: float
+) -> None:
+    _model(tmp_path, monkeypatch)
+    monkeypatch.setenv("SCRIBE_PARAKEET_PACE", "1.9")
+    fake = FakeCpp(seconds=seconds)
+
+    ParakeetCpp(run=fake.run, which=_tools, timeout_s=timeout_s).transcribe(
+        _audio(tmp_path), source=SOURCE
+    )
+
+    cuts = _cuts(fake)
+    starts = [int(_flag(argv, "-ss") or "") for argv in cuts]
+    spans = [int(_flag(argv, "-t") or "") for argv in cuts[:-1]]
+    assert seconds - starts[-1] <= 31 * 60
+    assert [start + span - 15 for start, span in zip(starts, spans, strict=False)] == starts[1:]
+    assert all(span <= 1800 for span in spans)
+    assert [start % 2 for start in starts] == [0] * len(starts)
 
 
 def test_only_one_piece_is_on_disk_when_the_tool_hears_it(
@@ -1372,7 +1522,7 @@ def test_each_pieces_words_are_timed_from_the_start_of_the_recording(
 
     assert transcript.words == [
         Word(text="opening", start=1.0, end=1.3),
-        Word(text="closing", start=1503.12, end=1503.42),
+        Word(text="closing", start=1502.12, end=1502.42),
     ]
     assert transcript.text == "opening closing"
 
@@ -1380,20 +1530,20 @@ def test_each_pieces_words_are_timed_from_the_start_of_the_recording(
 def test_the_boundary_in_the_overlap_gives_each_seam_word_to_one_piece(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 3000 s cuts at 1493 s, so the overlap's boundary is at 1500.5 s, 7.5 s into the second piece.
+    # 3000 s cuts at 1492 s, so the overlap's boundary is at 1499.5 s, 7.5 s into the second piece.
     _model(tmp_path, monkeypatch)
     pieces = [
-        _segments([_piece("a0", 1500.4), _piece("b0", 1500.5), _piece("c0", 1500.6)]),
+        _segments([_piece("a0", 1499.4), _piece("b0", 1499.5), _piece("c0", 1499.6)]),
         _segments([_piece("a1", 7.4), _piece("b1", 7.5), _piece("c1", 7.6), _piece("d1", 9.0)]),
     ]
 
     transcript = _cpp(FakeCpp(pieces, seconds=3000)).transcribe(_audio(tmp_path), source=SOURCE)
 
     assert [(word.text, word.start) for word in transcript.words] == [
-        ("a0", 1500.4),
-        ("b1", 1500.5),
-        ("c1", 1500.6),
-        ("d1", 1502.0),
+        ("a0", 1499.4),
+        ("b1", 1499.5),
+        ("c1", 1499.6),
+        ("d1", 1501.0),
     ]
 
 
@@ -1477,7 +1627,7 @@ def test_a_failed_cut_fails_the_whole_run(tmp_path: Path, monkeypatch: pytest.Mo
     def run(
         argv: list[str], *, env: dict[str, str], timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        if _flag(argv, "-ss") == "1493":
+        if _flag(argv, "-ss") == "1492":
             return subprocess.CompletedProcess(argv, 1, "", "Invalid data found")
         return fake.run(argv, env=env, timeout=timeout)
 

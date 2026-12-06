@@ -45,6 +45,8 @@ EXCLUDE_NEWER = "2026-09-24T00:00:00Z"
 # downloads the package and a ~1.2 GB model, which a slow link stretches.
 DEFAULT_TIMEOUT_S = 3600.0
 _OUTPUT_NAME = "transcript"
+# ffprobe reads a header: a call that takes longer is not one that will answer.
+_PROBE_TIMEOUT_S = 30.0
 # Kept from each end of a long report: it names the file first and ends with the cause.
 _EXCERPT_CHARS = 150
 # Wide enough that the tool's console does not wrap a report line mid-word, and
@@ -396,6 +398,19 @@ class ParakeetMlx:
             raise ExternalServiceError("uvx is not on PATH; parakeet-mlx runs through it")
         return found
 
+    def _probe_duration(self, audio: Path) -> float | None:
+        """Return the audio's length as ffprobe reports it, or None when it gives none."""
+        argv = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]
+        try:
+            done = self._run([*argv, str(audio.absolute())], env=_env(), timeout=_PROBE_TIMEOUT_S)
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        try:
+            seconds = float(done.stdout.strip()) if done.returncode == 0 else math.nan
+        except ValueError:
+            seconds = math.nan
+        return seconds if math.isfinite(seconds) and seconds > 0 else None
+
     def transcribe(self, audio: Path, *, source: Source) -> Transcript:
         """Transcribe `audio` and return its words as a transcript.
 
@@ -439,6 +454,7 @@ class ParakeetMlx:
         words = parse_output(raw)
         return Transcript(
             source=source,
+            duration=self._probe_duration(audio),
             engine=Engine(
                 name=PACKAGE,
                 model=MODEL,
@@ -584,7 +600,13 @@ def _piece_starts(seconds: int) -> list[int]:
     # Past the first piece, each adds only what it does not share with the one before.
     span = seconds - _OVERLAP_SECONDS
     count = math.ceil(span / (_PIECE_SECONDS - _OVERLAP_SECONDS))
-    step = math.ceil(span / count)
+    # Even, so the pieces' 80 ms frame grids (25 frames to 2 s) line up at each
+    # seam; the last piece may run past the others, by at most one second per piece.
+    step = math.ceil(span / count) // 2 * 2
+    # Past about 30 h that excess can take the last piece over the whole limit.
+    while seconds - (count - 1) * step > _WHOLE_SECONDS:
+        count += 1
+        step = math.ceil(span / count) // 2 * 2
     return [index * step for index in range(count)]
 
 
