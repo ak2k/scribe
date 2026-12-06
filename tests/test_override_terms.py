@@ -305,10 +305,20 @@ def test_a_person_file_removed_after_a_good_read_gives_no_person_terms(
     assert _override(served)["state"] == "missing"
 
 
-def test_a_bad_reread_is_logged_once(served: Served) -> None:
+@pytest.mark.parametrize(
+    ("text", "mode", "error"),
+    [
+        ("ok\nbad =>\n", 0o644, "{path}:2"),
+        # Nobody may open it, so an error that names its size came before any open.
+        ("Omega\n" * 200_000, 0, "{path} is {size} bytes; at most 1048576"),
+    ],
+    ids=["malformed", "over the size cap and unreadable"],
+)
+def test_a_bad_reread_is_logged_once(served: Served, text: str, mode: int, error: str) -> None:
     served.person.write_text(GOOD, encoding="utf-8")
     assert served.start().exit_code == 0
-    served.person.write_text("ok\nbad =>\n", encoding="utf-8")
+    served.person.write_text(text, encoding="utf-8")
+    served.person.chmod(mode)
 
     with capture_logs() as logs:
         (served_app,) = served.apps
@@ -326,7 +336,8 @@ def test_a_bad_reread_is_logged_once(served: Served) -> None:
 
     errors = [entry for entry in logs if entry["log_level"] == "error"]
     assert len(errors) == 1
-    assert f"{served.person}:2" in str(errors[0]["error"])  # pyright: ignore[reportAny]  # captured log values are Any
+    expected = error.format(path=served.person, size=served.person.stat().st_size)
+    assert expected in str(errors[0]["error"])  # pyright: ignore[reportAny]  # captured log values are Any
 
 
 def test_a_person_file_over_the_size_cap_is_not_read(served: Served) -> None:
