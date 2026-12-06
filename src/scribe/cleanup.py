@@ -107,11 +107,12 @@ _LEASE_WAIT_SECONDS = 60.0
 # quoted id, a copied speaker attribute) and strict where it matters: the text
 # cannot run across another turn's opening tag, so an unclosed tag takes no
 # other turn's words with it. A self-closing tag is an empty turn; the body form
-# is tried first, so "<t id=N/>text</t>" is still read as that text. The id of a
-# self-closing tag ends at a space or the slash: "2a" read as 2 would empty turn 2.
+# is tried first, so "<t id=N/>text</t>" is still read as that text. A self-closing
+# tag's id is its digits, bare or in one pair of quotes, then a space or the slash:
+# "2a" or "2 a" read as 2 would empty turn 2.
 _TAG = re.compile(
-    r"<t\s+id\s*=\s*['\"]?(\d+)['\"]?"
-    r"(?:[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>|(?=[\s/])[^<>]*?/\s*>)",
+    r"<t\s+id\s*=\s*(?P<quote>['\"]?)(?P<id>\d+)"
+    r"(?:['\"]?[^<>]*>(?P<text>(?:(?!<t[\s>]|</t>).)*)</t>|(?P=quote)(?=[\s/])[^<>]*?/\s*>)",
     re.S,
 )
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
@@ -530,7 +531,7 @@ def _read_reply(
     if _TAG.sub("", completion.text).strip():
         return "outside_text"
     matches = list(_TAG.finditer(completion.text))
-    broken = _id_rule([int(match.group(1)) for match in matches], ids)
+    broken = _id_rule([int(match.group("id")) for match in matches], ids)
     if broken is not None:
         return broken
     texts: list[str] = []
@@ -539,7 +540,7 @@ def _read_reply(
         # The input names the speaker. A label written inside the turn, read in
         # place, would pass for a change of speaker at that line, and one can
         # stand behind another, so labels go until none opens a line.
-        text, count = html.unescape(match.group(2) or ""), 1
+        text, count = html.unescape(match.group("text") or ""), 1
         # A label the input turn itself opens with is that turn's speech, not
         # one the reply added: returned in place, it stays and is not counted.
         own = label_prefix(turn.text.lstrip(), labels)

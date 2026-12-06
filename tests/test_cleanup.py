@@ -710,6 +710,11 @@ THREE_CLEANED = (
             id="self-closing-tag-whose-id-runs-on",
         ),
         pytest.param(
+            '<t id=1>We ship on Monday.</t><t id="2 a"/><t id=3>Then we rest.</t>',
+            "outside_text",
+            id="self-closing-tag-whose-quotes-hold-more-than-the-id",
+        ),
+        pytest.param(
             "<t id=1>We</t><t id=99>ship on Monday.</t><t id=2>The deploy is on Thursday.</t>"
             "<t id=3>Then we rest.</t>",
             "foreign_id",
