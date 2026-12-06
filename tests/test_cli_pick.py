@@ -959,8 +959,8 @@ def test_when_the_ears_fail_the_picks_readings_stand_with_one_line(
     assert out.read_bytes() == picked.read_bytes()
     _, *lines = result.stderr.splitlines()
     assert len(lines) == 1
-    assert lines[0].startswith(f"scribe: no third ear: {cause}")
-    assert lines[0].endswith("; the pick's readings stand")
+    assert lines[0].startswith("scribe: no third ear, the pick's readings stand: ")
+    assert cause in lines[0]
 
 
 def test_the_no_third_ear_line_ends_with_its_cause(
@@ -1066,7 +1066,7 @@ def test_with_no_spot_to_hear_no_recognizer_runs(
     assert result.exit_code == 0, result.output
     assert fake.calls == []
     assert result.stderr.splitlines()[1:] == [
-        "scribe: no third ear: there is no spot to hear; the pick's readings stand"
+        "scribe: no third ear, the pick's readings stand: there is no spot to hear"
     ]
     assert not any(
         key.startswith("ear_")
