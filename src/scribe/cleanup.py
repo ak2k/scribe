@@ -107,9 +107,12 @@ _LEASE_WAIT_SECONDS = 60.0
 # quoted id, a copied speaker attribute) and strict where it matters: the text
 # cannot run across another turn's opening tag, so an unclosed tag takes no
 # other turn's words with it. A self-closing tag is an empty turn; the body form
-# is tried first, so "<t id=N/>text</t>" is still read as that text.
+# is tried first, so "<t id=N/>text</t>" is still read as that text. The id of a
+# self-closing tag ends at a space or the slash: "2a" read as 2 would empty turn 2.
 _TAG = re.compile(
-    r"<t\s+id\s*=\s*['\"]?(\d+)['\"]?(?:[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>|[^<>]*?/\s*>)", re.S
+    r"<t\s+id\s*=\s*['\"]?(\d+)['\"]?"
+    r"(?:[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>|(?=[\s/])[^<>]*?/\s*>)",
+    re.S,
 )
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
