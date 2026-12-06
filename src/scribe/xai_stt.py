@@ -128,8 +128,9 @@ def check_keyterms(keyterms: Sequence[str]) -> None:
 
     Raises:
         InputValidationError: there are more than `MAX_KEYTERMS` terms, or a term
-            is blank, holds a control character such as a newline, or is longer
-            than `MAX_KEYTERM_CHARS` characters.
+            is blank, holds a control character such as a newline or a line or
+            paragraph separator (U+2028, U+2029), or is longer than
+            `MAX_KEYTERM_CHARS` characters.
 
     """
     if len(keyterms) > MAX_KEYTERMS:
@@ -141,6 +142,9 @@ def check_keyterms(keyterms: Sequence[str]) -> None:
             raise InputValidationError("a keyterm is empty")
         if any(unicodedata.category(char) == "Cc" for char in term):
             raise InputValidationError(f"keyterm {term!r} holds a control character")
+        # Zl and Zp are not Cc, yet they break a line as a newline does.
+        if any(unicodedata.category(char) in {"Zl", "Zp"} for char in term):
+            raise InputValidationError(f"keyterm {term!r} holds a line or paragraph separator")
         if len(term) > MAX_KEYTERM_CHARS:
             raise InputValidationError(
                 f"keyterm {term!r} is {len(term)} characters; "
