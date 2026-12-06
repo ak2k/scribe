@@ -1058,3 +1058,27 @@ def test_the_pick_help_says_the_restore_counts_a_spelled_out_number_word_by_word
     text = " ".join(runner.invoke(app, ["pick", "--help"], terminal_width=200).stdout.split())
 
     assert "counted as said (a spelled-out number word by word), fillers and repeats aside" in text
+
+
+def test_a_refusal_naming_a_path_with_a_run_of_spaces_prints_the_path_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spaced = tmp_path / "two  spaces"
+    spaced.mkdir()
+    inputs, picked = _picked(spaced, monkeypatch)
+    _digested(inputs[0], "a" * 64)
+    _digested(inputs[1], "a" * 64)
+    _digested(picked, "b" * 64)
+    made = _patch(monkeypatch)
+    out = spaced / "replayed.json"
+
+    result = runner.invoke(
+        app, ["pick", *map(str, inputs), "--sides-from", str(picked), "--out", str(out)]
+    )
+
+    assert result.exit_code == 2
+    assert result.stderr.splitlines() == [
+        f"scribe: PICKED {picked} was made from other audio than these inputs: their sha256 differ"
+    ]
+    assert made == []
+    assert not out.exists()
