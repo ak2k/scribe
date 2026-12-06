@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import traceback
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -447,6 +448,59 @@ def test_a_program_whose_path_holds_a_line_break_is_one_line(tmp_path: Path) -> 
         _ears(fake, which=found_in_odd_place).hear(_audio(tmp_path), [(0.0, 3.0)])
 
     assert str(caught.value).splitlines() == [str(caught.value)]
+
+
+def test_a_token_in_uvxs_path_is_not_in_the_ear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    fake = FakeWorker(answer, error=OSError("exec format error"))
+
+    def found_under_the_token(name: str) -> str | None:
+        return {"uvx": f"/opt/{TOKEN}/bin/uvx", "ffmpeg": FFMPEG}.get(name)
+
+    with pytest.raises(EarError, match="cannot run") as caught:
+        _ears(fake, which=found_under_the_token).hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert TOKEN not in str(caught.value)
+    assert TOKEN not in "".join(traceback.format_exception(caught.value))
+
+
+def test_a_token_in_the_fill_advice_is_redacted_and_an_unset_one_redacts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", TOKEN)
+    monkeypatch.setenv("HF_TOKEN", "")
+    uvx = f"/opt/{TOKEN}/bin/uvx"
+    fake = FakeWorker(answer, returncode=1, stderr=_UV_CACHE_MISS)
+
+    def found_under_the_token(name: str) -> str | None:
+        return {"uvx": uvx, "ffmpeg": FFMPEG}.get(name)
+
+    with pytest.raises(EarError, match="fill it once") as caught:
+        _ears(fake, which=found_under_the_token).hear(
+            _audio(tmp_path), [(0.0, 3.0)], recognizers=(QWEN,)
+        )
+
+    message = str(caught.value)
+    assert TOKEN not in message
+    assert message.endswith("python -c pass")
+    assert "/opt/[redacted]/bin/uvx --python" in message
+    assert "HF_TOKEN" not in message
+
+
+def test_a_token_in_the_cache_path_is_not_in_the_resolve_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / TOKEN / "hub"))
+    monkeypatch.setenv("HUGGING_FACE_HUB_TOKEN", TOKEN[:20])
+
+    with pytest.raises(EarError, match="is not in the Hugging Face cache") as caught:
+        _ears(FakeWorker(answer)).resolve()
+
+    assert TOKEN not in str(caught.value)
+    assert str(tmp_path / "[redacted]" / "hub") in str(caught.value)
 
 
 def test_a_request_that_cannot_be_written_is_one_ear_error(
