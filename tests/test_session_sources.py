@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import sys
 import threading
 import time
@@ -569,6 +570,37 @@ def test_the_runner_kills_a_program_past_its_timeout() -> None:
     with pytest.raises(ExternalServiceError, match=r"no answer within 0\.3 s"):
         run_program(_python("import time; time.sleep(30)"), 0.3)
     assert time.monotonic() - started < 5  # far below the child's 30 s
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_the_runner_kills_the_programs_children_past_its_timeout(tmp_path: Path) -> None:
+    # An ssh ProxyCommand helper is such a child: killing ssh alone leaves it running.
+    pid_file = tmp_path / "child.pid"
+    child = "import time; time.sleep(30)"
+    code = (
+        "import subprocess, sys, time; "
+        f"child = subprocess.Popen([sys.executable, '-c', {child!r}], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid)); time.sleep(30)"
+    )
+    with pytest.raises(ExternalServiceError, match=r"no answer within 2 s"):
+        run_program(_python(code), 2)
+    pid = int(pid_file.read_text())
+    try:
+        deadline = time.monotonic() + 5
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(pid)
+    finally:
+        if _alive(pid):
+            os.kill(pid, signal.SIGKILL)
 
 
 def test_the_runner_gives_its_child_no_stdin() -> None:
