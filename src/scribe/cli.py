@@ -151,15 +151,19 @@ _MALFORMED: dict[MalformedCause, str] = {
     "short": "came back with far fewer words than it was sent",
 }
 
+# DIVERGE: plain click help, not rich's panels: rich's options table cuts long option
+# names at a narrow terminal, where click's formatter wraps the help text instead.
 app = typer.Typer(
     help="Turn recorded speech into a diarized, cleaned transcript.",
     no_args_is_help=True,
     add_completion=False,
+    rich_markup_mode=None,
 )
 main = app
 terms_app = typer.Typer(
     help="Keep the vocabulary of Claude Code sessions for dictation.",
     no_args_is_help=True,
+    rich_markup_mode=None,
 )
 app.add_typer(terms_app, name="terms")
 
