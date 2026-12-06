@@ -4,6 +4,7 @@ import json
 import os
 import threading
 from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import anyio
@@ -19,7 +20,6 @@ from tests.xai_fixtures import xai_payload
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-    from pathlib import Path
 
     from starlette.types import ASGIApp
     from typer.testing import Result
@@ -327,6 +327,18 @@ def test_a_bad_reread_is_logged_once(served: Served) -> None:
     errors = [entry for entry in logs if entry["log_level"] == "error"]
     assert len(errors) == 1
     assert f"{served.person}:2" in str(errors[0]["error"])  # pyright: ignore[reportAny]  # captured log values are Any
+
+
+def test_a_person_file_over_the_size_cap_is_not_read(served: Served) -> None:
+    # Reading and parsing a 100 MB file took 16 s, and the read blocks each request.
+    served.person.write_text(GOOD + "Omega\n" * 200_000, encoding="utf-8")
+
+    assert served.start().exit_code == 0
+    assert "Lucas" in served.dictate()
+    assert served.keyterms() == ["herdr", "Alpha"]
+    assert _override(served)["state"] == "failed"
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "over 100 terms, over 1 MiB (1,048,576 bytes) or not a regular file" in readme
 
 
 EDITED = GOOD + "Omega\nOmicron => Omega\n"
