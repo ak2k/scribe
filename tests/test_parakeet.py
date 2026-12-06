@@ -1366,6 +1366,39 @@ def test_every_piece_opens_on_an_even_second(
     assert [start % 2 for start in starts] == [0] * len(starts)
 
 
+# At 1.9 min per audio hour the default limit admits the first three lengths; the
+# last needs a longer one. Past 110684 s no even step over the fewest pieces keeps
+# the last piece within the whole limit.
+@pytest.mark.parametrize(
+    ("seconds", "timeout_s"),
+    [
+        (110684, DEFAULT_TIMEOUT_S),
+        (110685, DEFAULT_TIMEOUT_S),
+        (112469, DEFAULT_TIMEOUT_S),
+        (156565, 6000.0),
+    ],
+    ids=["110684", "110685", "112469", "156565"],
+)
+def test_the_last_piece_stays_within_the_whole_limit_at_a_fast_pace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int, timeout_s: float
+) -> None:
+    _model(tmp_path, monkeypatch)
+    monkeypatch.setenv("SCRIBE_PARAKEET_PACE", "1.9")
+    fake = FakeCpp(seconds=seconds)
+
+    ParakeetCpp(run=fake.run, which=_tools, timeout_s=timeout_s).transcribe(
+        _audio(tmp_path), source=SOURCE
+    )
+
+    cuts = _cuts(fake)
+    starts = [int(_flag(argv, "-ss") or "") for argv in cuts]
+    spans = [int(_flag(argv, "-t") or "") for argv in cuts[:-1]]
+    assert seconds - starts[-1] <= 31 * 60
+    assert [start + span - 15 for start, span in zip(starts, spans, strict=False)] == starts[1:]
+    assert all(span <= 1800 for span in spans)
+    assert [start % 2 for start in starts] == [0] * len(starts)
+
+
 def test_only_one_piece_is_on_disk_when_the_tool_hears_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
