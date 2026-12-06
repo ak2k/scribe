@@ -66,6 +66,12 @@ def test_punctuation_above_zero_in_code_point_sorts_before_a_number_at_the_same_
     assert Dictionary(store).read() == ("Word_2", "Word2")
 
 
+def test_punctuation_sorts_before_a_second_number_at_the_same_place(store: Path) -> None:
+    closed_store(store, "W1x2", "W1x-2")
+
+    assert Dictionary(store).read() == ("W1x-2", "W1x2")
+
+
 def test_a_padded_word_sorts_by_its_stored_padding_as_voiceink_fetches_it(store: Path) -> None:
     # VoiceInk sorts the stored values before it trims them, so leading padding moves a word up.
     closed_store(store, "Mango", " Zorblatt", "Aplix", "zorblatt")
