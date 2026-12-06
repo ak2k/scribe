@@ -1317,3 +1317,17 @@ def test_a_pairs_file_line_with_an_empty_key_or_value_is_named_by_its_rule(tmp_p
     assert "secretvalue" not in str(empty_key.value)
     assert f"--speakers-file {path}:2: expects a non-empty value" in str(empty_value.value)
     assert "secretkey" not in str(empty_value.value)
+
+
+def test_a_reply_tag_with_its_id_in_single_quotes_is_read_as_the_turn() -> None:
+    reply = THREE_CLEANED.replace("<t id=1>", "<t id='1'>").replace("<t id=3>", "<t id='3'>")
+    backend = FakeBackend(mutate=_replying(reply))
+
+    result = clean(_request(THREE), backend)
+
+    assert result.text == (
+        "Speaker 1: We ship on Monday.\n\n"
+        "Speaker 2: The deploy is on Thursday.\n\n"
+        "Speaker 1: Then we rest.\n"
+    )
+    assert result.truncated_chunks == []

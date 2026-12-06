@@ -107,7 +107,7 @@ _LEASE_WAIT_SECONDS = 60.0
 # quoted id, a copied speaker attribute) and strict where it matters: the text
 # cannot run across another turn's opening tag, so an unclosed tag takes no
 # other turn's words with it.
-_TAG = re.compile(r'<t\s+id\s*=\s*"?(\d+)"?[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>', re.S)
+_TAG = re.compile(r"<t\s+id\s*=\s*['\"]?(\d+)['\"]?[^<>]*>((?:(?!<t[\s>]|</t>).)*)</t>", re.S)
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
 # Words after a cut that are read with the piece before it, to tell whether the
