@@ -75,8 +75,8 @@ RESTORED_ADD = 10
 _CONTRACTIONS = {
     "gonna": "going to", "wanna": "want to", "gotta": "got to", "hafta": "have to",
     "kinda": "kind of", "sorta": "sort of", "lemme": "let me", "gimme": "give me",
-    "dunno": "do not know", "cause": "because", "cuz": "because", "coz": "because",
-    "cos": "because", "ya": "you", "y'all": "you all", "it's": "it is", "that's": "that is",
+    "dunno": "do not know", "cuz": "because", "coz": "because",
+    "y'all": "you all", "it's": "it is", "that's": "that is",
     "there's": "there is", "here's": "here is", "what's": "what is", "who's": "who is",
     "where's": "where is", "how's": "how is", "he's": "he is", "she's": "she is",
     "let's": "let us", "i'm": "i am", "we're": "we are", "they're": "they are",
@@ -90,10 +90,13 @@ _CONTRACTIONS = {
     "shouldn't": "should not", "couldn't": "could not", "isn't": "is not", "aren't": "are not",
     "wasn't": "was not", "weren't": "were not", "haven't": "have not", "hasn't": "has not",
     "hadn't": "had not", "ain't": "is not", "there're": "there are", "what're": "what are",
-    "gotcha": "got you", "alright": "all right", "ok": "okay", "k": "okay", "yeah": "yes",
+    "gotcha": "got you", "alright": "all right", "ok": "okay", "yeah": "yes",
     "yep": "yes", "yup": "yes", "yea": "yes", "yah": "yes", "nope": "no", "nah": "no",
-    "til": "until", "till": "until", "em": "them",
 }
+# Written with an apostrophe these are contractions; without one they are words ("root
+# cause", "ask Em", "section K"). `norm_tokens` strips the apostrophe, so `_read` expands them.
+_CLIPPED = {"cause": "because", "cos": "because", "em": "them", "til": "until"}
+_CLIPPED_AT = re.compile(r"(?<![\w'])['\u2019](cause|cos|em|til)(?!\w)", re.IGNORECASE)
 # `digitize` leaves ordinals as written, so "1st" and "first" would differ.
 _ORDINALS = {
     "1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth",
@@ -191,7 +194,8 @@ def _folded(token: str) -> str:
 
 def _read(text: str) -> list[str]:
     """Split text into the tokens the comparison sees, before fillers go: "%" reads as "percent"."""
-    return norm_tokens(digitize(text.replace("%", " percent")))
+    clipped = _CLIPPED_AT.sub(lambda found: " " + _CLIPPED[found[1].lower()] + " ", text)
+    return norm_tokens(digitize(clipped.replace("%", " percent")))
 
 
 def _parts(token: str) -> list[str]:
