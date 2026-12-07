@@ -736,3 +736,47 @@ def test_a_keyterm_file_line_with_a_control_character_is_named_by_its_number_not
     assert "control character" in result.output
     assert "quarterly" not in result.output
     assert calls == []
+
+
+def test_a_keyterm_file_line_with_a_vertical_tab_or_next_line_is_refused_not_split(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    terms = tmp_path / "terms.txt"
+
+    for mark in ("\x0b", "\x85"):
+        terms.write_text(f"Acme\nquarterly{mark}review\n", encoding="utf-8")
+
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--keyterm-file", str(terms), "--no-cross-check"]
+        )
+
+        assert result.exit_code == 2, result.output
+        assert _one_line_failure(result.output)
+        assert f"{terms}:2" in result.output
+        assert "control character" in result.output
+        assert "quarterly" not in result.output
+    assert calls == []
+
+
+def test_a_keyterm_file_line_with_a_line_separator_is_named_by_its_number_not_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    terms = tmp_path / "terms.txt"
+
+    for mark in ("\u2028", "\u2029"):
+        terms.write_text(f"Acme\nquarterly{mark}review\n", encoding="utf-8")
+
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--keyterm-file", str(terms), "--no-cross-check"]
+        )
+
+        assert result.exit_code == 2, result.output
+        assert _one_line_failure(result.output)
+        assert f"{terms}:2" in result.output
+        assert "line or paragraph separator" in result.output
+        assert "quarterly" not in result.output
+    assert calls == []
