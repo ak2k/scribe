@@ -199,7 +199,7 @@ call, and there is one call per chunk, with a floor near $0.10 a call.
 `--curated PATH` also writes a reading copy of the same words, each turn as
 `**Speaker | HH:MM:SS**` over its cleaned text; a turn holding words a fill
 pass inserted (the cross-check or `scribe fill`) opens with a bracketed note of
-when. `--front FILE` puts
+when; a fill that spans several turns is noted once, on the first. `--front FILE` puts
 that file's text, exactly as written, at the top of the reading copy, above a
 `---` rule.
 
