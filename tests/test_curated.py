@@ -192,6 +192,16 @@ def test_an_equal_range_in_two_lists_is_noted_once_in_each() -> None:
     )
 
 
+def test_a_note_ends_at_the_last_kept_turn_its_ranges_touch() -> None:
+    kept = [(_turn("A", 0.0, 10.0), "First."), (_turn("A", 50.0, 60.0), "Second.")]
+
+    copy = render_curated(_request(), kept, [(5.0, 30.0)])
+
+    assert copy == (
+        f"**A | 00:00:00**\n{_note('00:00:05', '00:00:10')}First.\n\n**A | 00:00:50**\nSecond.\n"
+    )
+
+
 def _engine(**params: float | int | bool | str) -> Engine:
     return Engine(name="xai-stt", params=params)
 
