@@ -99,6 +99,13 @@ def test_the_same_words_in_another_order_are_a_spot() -> None:
     assert find_spots(transcript, reference) == [Spot(range(3), range(3))]
 
 
+def test_a_word_said_a_different_number_of_times_is_a_spot() -> None:
+    transcript = _said("we", "can", "we", "go")
+    reference = _said("we", "can", "can", "go")
+
+    assert find_spots(transcript, reference) == [Spot(range(2, 3), range(2, 3))]
+
+
 @pytest.mark.parametrize(
     ("transcript", "reference"),
     [
