@@ -50,6 +50,9 @@ _SLEEP_TOLERANCE_SECONDS = 1.0
 _BODY_EXCERPT_CHARS = 300
 _SAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_UPLOAD_NAME_CHARS = 96
+_INVISIBLE_KEYTERM_CHARS = frozenset(
+    {"\N{ZERO WIDTH SPACE}", "\N{WORD JOINER}", "\N{ZERO WIDTH NO-BREAK SPACE}"}
+)
 
 # stamina's default instrumentation reports each scheduled retry through
 # structlog, which prints to stdout until something configures it. The CLI owns
@@ -129,8 +132,9 @@ def check_keyterms(keyterms: Sequence[str]) -> None:
     Raises:
         InputValidationError: there are more than `MAX_KEYTERMS` terms, or a term
             is blank, holds a control character such as a newline or a line or
-            paragraph separator (U+2028, U+2029), or is longer than
-            `MAX_KEYTERM_CHARS` characters.
+            paragraph separator (U+2028, U+2029), holds an invisible
+            zero-width space, word joiner or byte-order mark (U+200B, U+2060,
+            U+FEFF), or is longer than `MAX_KEYTERM_CHARS` characters.
 
     """
     if len(keyterms) > MAX_KEYTERMS:
@@ -145,6 +149,9 @@ def check_keyterms(keyterms: Sequence[str]) -> None:
         # Zl and Zp are not Cc, yet they break a line as a newline does.
         if any(unicodedata.category(char) in {"Zl", "Zp"} for char in term):
             raise InputValidationError(f"keyterm {term!r} holds a line or paragraph separator")
+        # ZWNJ and ZWJ (U+200C, U+200D) stay allowed: Persian and Indic spellings need them.
+        if any(char in _INVISIBLE_KEYTERM_CHARS for char in term):
+            raise InputValidationError(f"keyterm {term!r} holds an invisible zero-width character")
         if len(term) > MAX_KEYTERM_CHARS:
             raise InputValidationError(
                 f"keyterm {term!r} is {len(term)} characters; "
