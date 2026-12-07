@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from scribe.pick import RESTORED_ADD, Spot, find_spots, restored
+from scribe.pick import RESTORED_ADD, Spot, alike, find_spots, restored
 from scribe.schema import Word
 from scribe.vote import TOLERANCE_S, align_words
 from tests.pick_fakes import heard_early_at_an_edge, heard_late
@@ -262,6 +262,31 @@ def test_a_stutter_at_a_spots_edge_is_still_no_spot(
 ) -> None:
     assert find_spots(transcript, reference) == []
     assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        # A contraction said twice: "dunno" is three tokens.
+        (_said("I", "dunno", "dunno", "why"), _said("I", "I", "dunno", "why")),
+        (_said("I", "dunno", "dunno", "why"), _said("I", "dunno", "why", "why")),
+        (_said("I", "dunno", "um", "dunno", "why"), _said("I", "I", "dunno", "why")),
+        # A repeated pair that holds a contraction.
+        (_said("I'm", "fine", "I'm", "fine", "today"), _said("I'm", "fine", "today", "today")),
+        (_said("so", "it", "is", "fine"), _said("so", "it's", "fine", "it's", "fine")),
+    ],
+    ids=["word", "word-before-a-repeat", "filler-between", "pair", "pair-spelled-out"],
+)
+def test_a_repeat_of_a_contraction_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+def test_a_repeat_of_a_contraction_reads_alike() -> None:
+    assert alike(["dunno", "dunno"], ["dunno"], ["i"], ["why"])
+    assert alike(["I'm", "fine", "I'm", "fine"], ["I'm", "fine"], ["so"], ["today"])
 
 
 def test_runs_one_long_word_joins_are_one_spot() -> None:
