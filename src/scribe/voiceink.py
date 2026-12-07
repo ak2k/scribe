@@ -60,6 +60,14 @@ def _digits(run: str) -> str:
     return "".join(str(unicodedata.decimal(char)) for char in run)
 
 
+def _wrapped(run: str) -> int:
+    # int() of the whole run refuses one past 4,300 digits, so it is built a digit at a time.
+    value = 0
+    for digit in _digits(run):
+        value = (value * 10 + int(digit)) % (1 << 64)
+    return value
+
+
 _Text = tuple[tuple[bool, str], ...]
 
 
@@ -75,15 +83,14 @@ def _order(word: str) -> tuple[list[_Text | tuple[int, str]], list[str], list[tu
     # VoiceInk sorts with localizedStandardCompare: letters ignoring case and accents with
     # digit runs by value, then accents, then case and leading zeros, whichever differs
     # first from the left, the lowercase twin and fewer zeros first. A run is compared by
-    # its digits, as int() refuses a long one.
+    # its value modulo 2**64, as Foundation does.
     folded = unicodedata.normalize("NFKD", word.casefold())
     bare = "".join(char for char in folded if not unicodedata.combining(char))
     parts = re.split(r"(\d+)", bare)
     primary: list[_Text | tuple[int, str]] = [_text(parts[0], run_follows=len(parts) > 1)]
     for index in range(1, len(parts), 2):
-        value = _digits(parts[index]).lstrip("0")
         primary += [
-            (len(value), value),
+            (_wrapped(parts[index]), ""),
             _text(parts[index + 1], run_follows=index + 2 < len(parts)),
         ]
     accents: list[str] = []

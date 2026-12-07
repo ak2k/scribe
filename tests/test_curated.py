@@ -130,7 +130,86 @@ def test_a_point_range_on_a_boundary_marks_both_neighbors() -> None:
     copy = render_curated(_request(), kept, [(10.0, 10.0)])
 
     note = _note("00:00:10", "00:00:10")
-    assert copy == f"**A | 00:00:00**\n{note}First.\n\n**B | 00:00:10**\n{note}Second.\n"
+    assert copy == f"**A | 00:00:00**\n{note}First.\n\n**B | 00:00:10**\nSecond.\n"
+
+
+def test_a_fill_range_across_several_turns_is_noted_once_on_the_first() -> None:
+    kept = [
+        (_turn("A", 3947.0, 3947.9), "Don't you have color"),
+        (_turn("B", 3947.9, 3948.4), "in circles"),
+        (_turn("A", 3948.4, 3949.08), "don't you have color."),
+    ]
+
+    copy = render_curated(_request(), kept, [(3947.0, 3949.08)])
+
+    note = _note("01:05:47", "01:05:50")
+    assert copy == (
+        f"**A | 01:05:47**\n{note}Don't you have color\n\n"
+        "**B | 01:05:47**\nin circles\n\n"
+        "**A | 01:05:48**\ndon't you have color.\n"
+    )
+
+
+def test_a_later_turn_notes_only_the_ranges_not_yet_noted() -> None:
+    kept = [(_turn("A", 0.0, 10.0), "First."), (_turn("B", 10.0, 20.0), "Second.")]
+
+    copy = render_curated(_request(), kept, [(5.0, 12.0), (15.0, 18.0)])
+
+    assert copy == (
+        f"**A | 00:00:00**\n{_note('00:00:05', '00:00:12')}First.\n\n"
+        f"**B | 00:00:10**\n{_note('00:00:15', '00:00:18')}Second.\n"
+    )
+
+
+def test_a_range_is_noted_once_within_each_speakers_own_list() -> None:
+    kept = [
+        (_turn("C", 0.0, 5.0), "Zero."),
+        (_turn("A", 10.0, 20.0), "First."),
+        (_turn("B", 20.0, 30.0), "Second."),
+        (_turn("A", 30.0, 40.0), "Third."),
+        (_turn("B", 40.0, 50.0), "Fourth."),
+    ]
+
+    copy = render_curated(_request(), kept, [(0.0, 5.0)], by_speaker={"A": [(10.0, 45.0)]})
+
+    assert copy == (
+        f"**C | 00:00:00**\n{_note('00:00:00', '00:00:05')}Zero.\n\n"
+        f"**A | 00:00:10**\n{_note('00:00:10', '00:00:40')}First.\n\n"
+        "**B | 00:00:20**\nSecond.\n\n"
+        "**A | 00:00:30**\nThird.\n\n"
+        "**B | 00:00:40**\nFourth.\n"
+    )
+
+
+def test_an_equal_range_in_two_lists_is_noted_once_in_each() -> None:
+    kept = [(_turn("B", 0.0, 10.0), "First."), (_turn("A", 10.0, 20.0), "Second.")]
+
+    copy = render_curated(_request(), kept, [(8.0, 12.0)], by_speaker={"A": [(8.0, 12.0)]})
+
+    assert copy == (
+        f"**B | 00:00:00**\n{_note('00:00:08', '00:00:10')}First.\n\n"
+        f"**A | 00:00:10**\n{_note('00:00:10', '00:00:12')}Second.\n"
+    )
+
+
+def test_a_note_ends_at_the_last_kept_turn_its_ranges_touch() -> None:
+    kept = [(_turn("A", 0.0, 10.0), "First."), (_turn("A", 50.0, 60.0), "Second.")]
+
+    copy = render_curated(_request(), kept, [(5.0, 30.0)])
+
+    assert copy == (
+        f"**A | 00:00:00**\n{_note('00:00:05', '00:00:10')}First.\n\n**A | 00:00:50**\nSecond.\n"
+    )
+
+
+def test_a_note_starts_at_the_earliest_kept_turn_its_ranges_touch_in_any_order() -> None:
+    kept = [(_turn("A", 10.0, 20.0), "Second."), (_turn("B", 0.0, 10.0), "First.")]
+
+    copy = render_curated(_request(), kept, [(5.0, 15.0)])
+
+    assert copy == (
+        f"**A | 00:00:10**\n{_note('00:00:05', '00:00:15')}Second.\n\n**B | 00:00:00**\nFirst.\n"
+    )
 
 
 def _engine(**params: float | int | bool | str) -> Engine:
@@ -254,7 +333,7 @@ def _body_blocks(body: str) -> list[str]:
     front=st.none() | st.text(),
     data=st.data(),
 )
-def test_the_copy_carries_exactly_the_kept_texts_and_notes_exactly_the_touched_turns(
+def test_the_copy_carries_exactly_the_kept_texts_and_notes_each_range_on_its_first_touched_turn(
     specs: list[tuple[str, float, float, str]],
     spans: list[Span],
     max_words: int,
@@ -292,11 +371,14 @@ def test_the_copy_carries_exactly_the_kept_texts_and_notes_exactly_the_touched_t
     assert copy.startswith(ruled)
     blocks = _body_blocks(copy.removeprefix(ruled))
     assert len(blocks) == len(result.kept)
+    noted: set[int] = set()
     for block, (turn, text) in zip(blocks, result.kept, strict=True):
         header, rest = block.split("\n", 1)
         hours, rest_of_hour = divmod(math.floor(turn.start), 3600)
         minutes, seconds = divmod(rest_of_hour, 60)
         assert header == f"{turn_label(request, turn)} | {hours:02d}:{minutes:02d}:{seconds:02d}**"
         note = _NOTE.match(rest)
-        assert (note is not None) == any(_touches(turn, span) for span in ranges)
+        fresh = {index for index, span in enumerate(ranges) if _touches(turn, span)} - noted
+        assert (note is not None) == bool(fresh)
+        noted |= fresh
         assert rest.removeprefix(note.group() if note else "") == text
