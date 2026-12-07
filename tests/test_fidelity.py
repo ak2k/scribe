@@ -563,3 +563,15 @@ def test_a_filler_removed_or_a_hedge_kept_is_not_a_content_edit(spoken: str, cle
     result = check_fidelity(_request([("Speaker 1", spoken)]), f"Speaker 1: {cleaned}")
 
     assert result.content_edit_words == 0
+
+
+def test_a_restart_cleanup_removed_is_not_a_content_edit() -> None:
+    # The alignment drops the first "we can" in one case and the second in the other.
+    for spoken, cleaned in [
+        ("we can just we can ship it", "We can ship it."),
+        ("so we can just we can ship", "So we can ship."),
+    ]:
+        result = check_fidelity(_request([("Speaker 1", spoken)]), f"Speaker 1: {cleaned}")
+
+        assert result.content_edit_words == 0, spoken
+        assert result.content_spans == [], spoken
