@@ -202,6 +202,16 @@ def test_a_note_ends_at_the_last_kept_turn_its_ranges_touch() -> None:
     )
 
 
+def test_a_note_starts_at_the_earliest_kept_turn_its_ranges_touch_in_any_order() -> None:
+    kept = [(_turn("A", 10.0, 20.0), "Second."), (_turn("B", 0.0, 10.0), "First.")]
+
+    copy = render_curated(_request(), kept, [(5.0, 15.0)])
+
+    assert copy == (
+        f"**A | 00:00:10**\n{_note('00:00:05', '00:00:15')}Second.\n\n**B | 00:00:00**\nFirst.\n"
+    )
+
+
 def _engine(**params: float | int | bool | str) -> Engine:
     return Engine(name="xai-stt", params=params)
 

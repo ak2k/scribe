@@ -130,16 +130,16 @@ def _notes(
         if not new:
             notes.append("")
             continue
-        # The note runs from this turn to the last kept turn a new range
-        # touches, not to a place in a turn: cleanup rewrites words, so no
-        # position inside a turn survives it.
-        last = max(
-            other.end
+        # The note runs from the earliest to the latest kept turn a new range
+        # touches, wherever they sit in `kept`, not to a place in a turn:
+        # cleanup rewrites words, so no position inside a turn survives it.
+        touched = [
+            other
             for other, _ in kept
             if own(other) == key and any(_touches(other, *spans[index]) for index in new)
-        )
-        low = max(min(spans[index][0] for index in new), turn.start)
-        high = min(max(spans[index][1] for index in new), last)
+        ]
+        low = max(min(spans[index][0] for index in new), min(other.start for other in touched))
+        high = min(max(spans[index][1] for index in new), max(other.end for other in touched))
         notes.append(
             "[Includes speech recovered by a second transcription pass, "
             f"{hms(math.floor(low))}\N{EN DASH}{hms(math.ceil(high))}.] "
