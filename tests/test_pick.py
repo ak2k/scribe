@@ -296,6 +296,30 @@ def test_a_repeat_of_a_contraction_reads_alike() -> None:
     assert alike(["I'm", "fine", "I'm", "fine"], ["I'm", "fine"], ["so"], ["today"])
 
 
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("dunno", "dunno"), _said("don't", "know", "dunno")),
+        (_said("I", "do", "not", "know", "dunno", "why"), _said("I", "dunno", "dunno", "why")),
+    ],
+    ids=["contracted-then-not", "spelled-out-then-contracted"],
+)
+def test_a_repeat_written_two_ways_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+def test_a_repeated_pair_holding_a_percent_is_no_spot() -> None:
+    # "5%" reads as two tokens, so the pair is three.
+    transcript = _said("fine", "said", "that", "go", "five", "percent")
+    reference = _said("fine", "said", "that", "go", "5%", "go", "5%")
+
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
 def test_runs_one_long_word_joins_are_one_spot() -> None:
     # Two runs, each widened to the whole of one four-token word, overlap.
     transcript = _timed(("go", 0.0, 0.3), ("alpha-beta-gamma-delta", 1.0, 1.8), ("now", 3.0, 3.3))

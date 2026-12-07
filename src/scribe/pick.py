@@ -135,10 +135,13 @@ def _without_fillers(tokens: Sequence[str]) -> list[str]:
     return [tokens[index] for index in _filler_free(tokens)]
 
 
-def _stutter(kept: Sequence[str], foldable: Sequence[bool]) -> tuple[int, int] | None:
-    """Find a word said twice running or a false start, else a repeated pair: (start, length).
+def _stutter(
+    kept: Sequence[str], foldable: Sequence[bool], longest: int = 2
+) -> tuple[int, int] | None:
+    """Find a word said twice running or a false start, else the shortest run said twice running.
 
-    A false start the next word begins folds only where both tokens are `foldable`.
+    Returns (start, length), the run no more than `longest` tokens. A false start the next word
+    begins folds only where both tokens are `foldable`.
     """
     repeat = next(
         (
@@ -156,19 +159,25 @@ def _stutter(kept: Sequence[str], foldable: Sequence[bool]) -> tuple[int, int] |
     )
     if repeat is not None:
         return repeat, 1
-    pair = next(
-        (
-            index
-            for index in range(len(kept) - 3)
-            if kept[index : index + 2] == kept[index + 2 : index + 4]
-        ),
-        None,
-    )
-    return None if pair is None else (pair, 2)
+    for length in range(2, longest + 1):
+        run = next(
+            (
+                index
+                for index in range(len(kept) - 2 * length + 1)
+                if kept[index] == kept[index + length]
+                and kept[index : index + length] == kept[index + length : index + 2 * length]
+            ),
+            None,
+        )
+        if run is not None:
+            return run, length
+    return None
 
 
-def _without_stutters(tokens: Sequence[str], own: range | None = None) -> list[str]:
-    """Drop a word said twice running, a false start the next word begins, and a repeated pair.
+def _without_stutters(
+    tokens: Sequence[str], own: range | None = None, longest: int = 2
+) -> list[str]:
+    """Drop a word said twice running, a false start the next word begins, and a repeated run.
 
     Given `own`, a false start and the word it begins must both be among those
     tokens: "not" and "no" before a matched "note" would otherwise both drop,
@@ -176,7 +185,7 @@ def _without_stutters(tokens: Sequence[str], own: range | None = None) -> list[s
     """
     kept = list(tokens)
     mine = [own is None or index in own for index in range(len(kept))]
-    while (found := _stutter(kept, mine)) is not None:
+    while (found := _stutter(kept, mine, longest)) is not None:
         start, length = found
         del kept[start : start + length], mine[start : start + length]
     return kept
@@ -292,7 +301,9 @@ def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
     # apart: off only where a number, a filler pair or a repeat sits at an edge.
     own = range(len(_said_once(" ".join(before))), len(tokens) - len(_said_once(" ".join(after))))
-    return [_folded(token) for token in _without_stutters(tokens, own)]
+    # A run of any length: a copy written another way ("don't know" against
+    # "dunno", "5%") is found only once expanded, and then is longer than a pair.
+    return [_folded(token) for token in _without_stutters(tokens, own, len(tokens))]
 
 
 def _fillers_only(said: Sequence[str]) -> bool:
