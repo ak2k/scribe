@@ -220,7 +220,10 @@ def _keyterms(items: list[str], path: Path | None) -> list[str]:
             raw = read_regular_bytes(path, "--keyterm-file").decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise InputValidationError(f"cannot read --keyterm-file {path}: {exc}") from exc
-        for number, text in enumerate(raw.splitlines(), start=1):
+        # Split on "\n" only: splitlines() also breaks on U+000B, U+000C, U+001C-U+001E,
+        # U+0085, U+2028 and U+2029, which would turn one bad line into two terms. A "\r"
+        # before the newline (a CRLF file) is stripped with the rest of the line's whitespace.
+        for number, text in enumerate(raw.split("\n"), start=1):
             line = text.strip()
             if not line or line.startswith("#"):
                 continue
@@ -228,6 +231,9 @@ def _keyterms(items: list[str], path: Path | None) -> list[str]:
             # sentence must not reach a log.
             if any(unicodedata.category(char) == "Cc" for char in line):
                 rule = "holds a control character"
+            # Not Cc, but check_keyterms would refuse it by quoting the line.
+            elif any(unicodedata.category(char) in {"Zl", "Zp"} for char in line):
+                rule = "holds a line or paragraph separator"
             elif len(line) > MAX_KEYTERM_CHARS:
                 rule = f"is {len(line)} characters; xAI accepts at most {MAX_KEYTERM_CHARS}"
             else:
