@@ -1171,3 +1171,22 @@ def test_a_keyterm_holding_a_line_or_paragraph_separator_raises_before_any_reque
 
     assert refused == ["\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}"]
     assert seen == []
+
+
+def test_a_keyterm_holding_a_zero_width_space_or_word_joiner_raises_before_any_request(
+    tmp_path: Path,
+) -> None:
+    client, seen = _client(_ok)
+    # ZWNJ and ZWJ spell words in Persian and Indic scripts, so they pass.
+    client.transcribe(_clip(tmp_path), keyterms=["\N{ZERO WIDTH NON-JOINER}".join(("ab", "cd"))])
+    client.transcribe(_clip(tmp_path), keyterms=["\N{ZERO WIDTH JOINER}".join(("ab", "cd"))])
+    refused: list[str] = []
+
+    for mark in ("\N{ZERO WIDTH SPACE}", "\N{WORD JOINER}", "\N{ZERO WIDTH NO-BREAK SPACE}"):
+        try:
+            client.transcribe(_clip(tmp_path), keyterms=[f"Ann{mark}Lee"])
+        except InputValidationError:
+            refused.append(mark)
+
+    assert refused == ["\N{ZERO WIDTH SPACE}", "\N{WORD JOINER}", "\N{ZERO WIDTH NO-BREAK SPACE}"]
+    assert len(seen) == 2
