@@ -67,8 +67,7 @@ def test_equal_readings_hold_no_spot() -> None:
         (_timed(("oh", 0.0, 0.2), ("okay", 0.3, 0.6)), _timed(("ok", 0.0, 0.6))),
         # A repeat that the neighboring words make the same.
         (_said("that", "that", "is"), _said("that", "is", "is")),
-        # The same words in another order, or spaced differently, or accented.
-        (_said("yes", "no"), _said("no", "yes")),
+        # The same words spaced differently, or accented.
         (_timed(("every", 0.0, 0.4), ("day", 0.4, 0.8)), _timed(("everyday", 0.0, 0.8))),
         (_said("café"), _said("cafe")),
         # An ordinal in digits or in words.
@@ -81,7 +80,6 @@ def test_equal_readings_hold_no_spot() -> None:
         "percent",
         "filler",
         "repeat",
-        "order",
         "spacing",
         "accent",
         "ordinal",
@@ -92,6 +90,13 @@ def test_a_difference_in_form_alone_is_no_spot(
 ) -> None:
     assert find_spots(transcript, reference) == []
     assert find_spots(reference, transcript) == []
+
+
+def test_the_same_words_in_another_order_are_a_spot() -> None:
+    transcript = _said("John", "fired", "Mary", "yesterday")
+    reference = _said("Mary", "fired", "John", "yesterday")
+
+    assert find_spots(transcript, reference) == [Spot(range(3), range(3))]
 
 
 @pytest.mark.parametrize(
