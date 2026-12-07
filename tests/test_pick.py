@@ -95,6 +95,37 @@ def test_a_difference_in_form_alone_is_no_spot(
 
 
 @pytest.mark.parametrize(
+    ("said", "heard"),
+    [
+        (("the", "root", "cause", "is"), ("the", "root", "because", "is")),
+        (("we", "ask", "Em", "now"), ("we", "ask", "them", "now")),
+        (("the", "section", "K", "says"), ("the", "section", "okay", "says")),
+    ],
+    ids=["cause", "em", "k"],
+)
+def test_a_word_a_contraction_is_also_written_as_is_a_spot(
+    said: tuple[str, ...], heard: tuple[str, ...]
+) -> None:
+    # With no apostrophe these are words, not the contractions they also spell.
+    assert find_spots(_said(*said), _said(*heard)) == [Spot(range(2, 3), range(2, 3))]
+
+
+@pytest.mark.parametrize(
+    ("said", "heard"),
+    [
+        ("'cause", "because"),
+        ("\u2019cause", "because"),
+        ("'cos", "because"),
+        ("'Em", "them"),
+        ("'til", "until"),
+    ],
+    ids=["cause", "curly", "cos", "em", "til"],
+)
+def test_a_contraction_written_with_its_apostrophe_is_no_spot(said: str, heard: str) -> None:
+    assert find_spots(_said("so", said, "now"), _said("so", heard, "now")) == []
+
+
+@pytest.mark.parametrize(
     ("transcript", "reference"),
     [
         (_said("so", "um", "we"), _said("so", "and", "we")),
