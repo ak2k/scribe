@@ -311,6 +311,21 @@ def test_a_repeat_written_two_ways_is_no_spot(
     assert find_spots(reference, transcript) == []
 
 
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("pl-please", "please"), _said("ple-please", "please")),
+        (_said("so", "pl-please", "please", "go"), _said("so", "ple-please", "please", "go")),
+    ],
+    ids=["at-the-start", "between-words"],
+)
+def test_false_starts_before_a_matched_repeat_are_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
 def test_a_repeated_pair_holding_a_percent_is_no_spot() -> None:
     # "5%" reads as two tokens, so the pair is three.
     transcript = _said("fine", "said", "that", "go", "five", "percent")

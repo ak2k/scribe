@@ -208,11 +208,7 @@ def _parts(token: str) -> list[str]:
 
 
 def _spoken(text: str) -> list[str]:
-    return _expanded(_read(text))
-
-
-def _expanded(tokens: Sequence[str]) -> list[str]:
-    return _without_fillers([part for token in tokens for part in _parts(token)])
+    return _without_fillers([part for token in _read(text) for part in _parts(token)])
 
 
 def _zeros(text: str) -> str:
@@ -275,34 +271,14 @@ def normalized(text: str) -> list[str]:
     return [_folded(token) for token in _without_stutters(_spoken(text))]
 
 
-def _unrepeated(tokens: list[str]) -> list[str]:
-    """Drop the first copy of a word said twice running or of a repeated pair, fillers aside."""
-    while True:
-        free = _filler_free(tokens)
-        found = _stutter([tokens[index] for index in free], [False] * len(free))
-        if found is None:
-            return tokens
-        start, length = found
-        gone = free[start : start + length]
-        tokens = [token for index, token in enumerate(tokens) if index not in gone]
-
-
-def _said_once(text: str) -> list[str]:
-    """Return the tokens `_spoken` does, a repeat dropped before contractions expand as well.
-
-    "dunno dunno" is three tokens twice, a repeat the fold after expansion never finds.
-    """
-    return _expanded(_unrepeated(_read(text)))
-
-
 def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]) -> list[str]:
     """Normalize a reading with the matched tokens around it, so a number can span its edge."""
-    tokens = _said_once(" ".join([*before, *said, *after]))
+    tokens = _spoken(" ".join([*before, *said, *after]))
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
-    # apart: off only where a number, a filler pair or a repeat sits at an edge.
-    own = range(len(_said_once(" ".join(before))), len(tokens) - len(_said_once(" ".join(after))))
-    # A run of any length: a copy written another way ("don't know" against
-    # "dunno", "5%") is found only once expanded, and then is longer than a pair.
+    # apart: off only where a number or a filler pair sits at an edge.
+    own = range(len(_spoken(" ".join(before))), len(tokens) - len(_spoken(" ".join(after))))
+    # A run of any length: a repeat is found only once contractions expand
+    # ("dunno" against "don't know", "5%"), and then can be longer than a pair.
     return [_folded(token) for token in _without_stutters(tokens, own, len(tokens))]
 
 
