@@ -2,9 +2,9 @@
 
 Each turn the cleaned text keeps is a block under its speaker and the time it
 started, in the words the cleaned text has, with no provenance header: that
-stays in the cleaned markdown and its sidecar. A turn holding speech a second
-transcription pass recovered says so, and an optional front section, copied as
-written, opens the copy.
+stays in the cleaned markdown and its sidecar. The first turn holding speech a
+second transcription pass recovered says so, once for each recovered span, and
+an optional front section, copied as written, opens the copy.
 """
 
 from __future__ import annotations
@@ -98,25 +98,53 @@ def read_front(path: Path) -> str:
 
 def _touches(turn: Turn, start: float, end: float) -> bool:
     # A fill of words timed with no length is a point. On the boundary of two
-    # turns it marks both: a note too many costs a reader less than recovered
-    # speech left unmarked.
+    # turns it touches both; the earlier one carries its note.
     if start == end:
         return turn.start <= start <= turn.end
     return start < turn.end and turn.start < end
 
 
-def _note(turn: Turn, ranges: Sequence[tuple[float, float]]) -> str:
-    touched = [(start, end) for start, end in ranges if _touches(turn, start, end)]
-    if not touched:
-        return ""
-    # The note covers the whole turn, not a place in it: cleanup rewrites
-    # words, so no position inside a turn survives it.
-    low = max(min(start for start, _ in touched), turn.start)
-    high = min(max(end for _, end in touched), turn.end)
-    return (
-        "[Includes speech recovered by a second transcription pass, "
-        f"{hms(math.floor(low))}\N{EN DASH}{hms(math.ceil(high))}.] "
-    )
+def _notes(
+    kept: Sequence[tuple[Turn, str]],
+    ranges: Sequence[tuple[float, float]],
+    by_speaker: Mapping[str, Sequence[tuple[float, float]]],
+) -> list[str]:
+    # One note per fill range, on the first kept turn it touches: a fill that
+    # spans several turns is one recovered passage, not one per fragment. A
+    # range counts as noted within its own list: `ranges`, or the by_speaker
+    # entry a turn uses.
+    def own(turn: Turn) -> str | None:
+        return turn.speaker if turn.speaker in by_speaker else None
+
+    noted: set[tuple[str | None, int]] = set()
+    notes: list[str] = []
+    for turn, _ in kept:
+        key = own(turn)
+        spans = ranges if key is None else by_speaker[key]
+        new = [
+            index
+            for index, (start, end) in enumerate(spans)
+            if (key, index) not in noted and _touches(turn, start, end)
+        ]
+        noted.update((key, index) for index in new)
+        if not new:
+            notes.append("")
+            continue
+        # The note runs from this turn to the last kept turn a new range
+        # touches, not to a place in a turn: cleanup rewrites words, so no
+        # position inside a turn survives it.
+        last = max(
+            other.end
+            for other, _ in kept
+            if own(other) == key and any(_touches(other, *spans[index]) for index in new)
+        )
+        low = max(min(spans[index][0] for index in new), turn.start)
+        high = min(max(spans[index][1] for index in new), last)
+        notes.append(
+            "[Includes speech recovered by a second transcription pass, "
+            f"{hms(math.floor(low))}\N{EN DASH}{hms(math.ceil(high))}.] "
+        )
+    return notes
 
 
 def render_curated(
@@ -141,15 +169,15 @@ def render_curated(
             speaker label named, as a merged transcript's mic track has.
 
     Returns:
-        One `**Label | HH:MM:SS**` block per kept turn, its note if it
-        touches a range, then its text; blocks separated by a blank line,
-        ending in a newline.
+        One `**Label | HH:MM:SS**` block per kept turn, its note if it is
+        the first kept turn to touch a range, then its text; blocks
+        separated by a blank line, ending in a newline.
 
     """
+    notes = _notes(kept, ranges, by_speaker or {})
     blocks = [
-        f"**{turn_label(request, turn)} | {hms(math.floor(turn.start))}**\n"
-        f"{_note(turn, (by_speaker or {}).get(turn.speaker, ranges))}{text}"
-        for turn, text in kept
+        f"**{turn_label(request, turn)} | {hms(math.floor(turn.start))}**\n{note}{text}"
+        for (turn, text), note in zip(kept, notes, strict=True)
     ]
     body = "\n\n".join(blocks) + "\n"
     if front is None:
