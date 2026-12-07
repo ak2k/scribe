@@ -104,6 +104,8 @@ _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "o
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
 # A one-letter token ("a" before "about") is a word too often to be a false start.
 _FALSE_START_LETTERS = 2
+# A run of up to this many tokens said twice running is a stutter wherever it is.
+_STUTTER_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
@@ -136,12 +138,12 @@ def _without_fillers(tokens: Sequence[str]) -> list[str]:
 
 
 def _stutter(
-    kept: Sequence[str], foldable: Sequence[bool], longest: int = 2
+    kept: Sequence[str], foldable: Sequence[bool], runs: Collection[tuple[str, ...]] = ()
 ) -> tuple[int, int] | None:
     """Find a word said twice running or a false start, else the shortest run said twice running.
 
-    Returns (start, length), the run no more than `longest` tokens. A false start the next word
-    begins folds only where both tokens are `foldable`.
+    Returns (start, length). A run longer than a pair is one of `runs`. A false start the next
+    word begins folds only where both tokens are `foldable`.
     """
     repeat = next(
         (
@@ -159,13 +161,15 @@ def _stutter(
     )
     if repeat is not None:
         return repeat, 1
-    for length in range(2, longest + 1):
+    for length in sorted(
+        {_STUTTER_TOKENS, *(len(run) for run in runs if len(run) > _STUTTER_TOKENS)}
+    ):
         run = next(
             (
                 index
                 for index in range(len(kept) - 2 * length + 1)
-                if kept[index] == kept[index + length]
-                and kept[index : index + length] == kept[index + length : index + 2 * length]
+                if kept[index : index + length] == kept[index + length : index + 2 * length]
+                and (length == _STUTTER_TOKENS or tuple(kept[index : index + length]) in runs)
             ),
             None,
         )
@@ -175,7 +179,7 @@ def _stutter(
 
 
 def _without_stutters(
-    tokens: Sequence[str], own: range | None = None, longest: int = 2
+    tokens: Sequence[str], own: range | None = None, runs: Collection[tuple[str, ...]] = ()
 ) -> list[str]:
     """Drop a word said twice running, a false start the next word begins, and a repeated run.
 
@@ -185,7 +189,7 @@ def _without_stutters(
     """
     kept = list(tokens)
     mine = [own is None or index in own for index in range(len(kept))]
-    while (found := _stutter(kept, mine, longest)) is not None:
+    while (found := _stutter(kept, mine, runs)) is not None:
         start, length = found
         del kept[start : start + length], mine[start : start + length]
     return kept
@@ -278,8 +282,15 @@ def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]
     # apart: off only where a number or a filler pair sits at an edge.
     own = range(len(_spoken(" ".join(before))), len(tokens) - len(_spoken(" ".join(after))))
     # A repeat is found only once contractions expand and accents fold ("dunno"
-    # against "don't know", "José" against "Jose"), and then can be longer than a pair.
-    return _without_stutters([_folded(token) for token in tokens], own, len(tokens))
+    # against "don't know", "José" against "Jose"). It is longer than a pair only
+    # where one or two words read as it ("dunno", "go 5%"): no clause is a stutter.
+    pieces = [*before, *said, *after]
+    runs = {
+        tuple(_folded(token) for token in _spoken(" ".join(pieces[index : index + size])))
+        for size in (1, 2)
+        for index in range(len(pieces))
+    }
+    return _without_stutters([_folded(token) for token in tokens], own, runs)
 
 
 def _fillers_only(said: Sequence[str]) -> bool:

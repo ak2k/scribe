@@ -351,6 +351,17 @@ def test_a_repeated_pair_holding_a_percent_is_no_spot() -> None:
     assert find_spots(reference, transcript) == []
 
 
+def test_clauses_said_in_another_order_are_a_spot() -> None:
+    # The accents widen the spot to all three clauses, and each side says one twice.
+    accented = "José called María today.", "María called José today."
+    plain = "Jose called Maria today.", "Maria called Jose today."
+    transcript = _said(*" ".join([accented[0], *accented]).split())
+    reference = _said(*" ".join([*plain, plain[1]]).split())
+
+    assert find_spots(transcript, reference) == [Spot(range(11), range(11))]
+    assert find_spots(reference, transcript) == [Spot(range(11), range(11))]
+
+
 def test_runs_one_long_word_joins_are_one_spot() -> None:
     # Two runs, each widened to the whole of one four-token word, overlap.
     transcript = _timed(("go", 0.0, 0.3), ("alpha-beta-gamma-delta", 1.0, 1.8), ("now", 3.0, 3.3))
