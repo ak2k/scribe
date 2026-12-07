@@ -140,42 +140,37 @@ def _without_fillers(tokens: Sequence[str]) -> list[str]:
 def _stutter(
     kept: Sequence[str], foldable: Sequence[bool], runs: Collection[tuple[str, ...]] = ()
 ) -> tuple[int, int] | None:
-    """Find a word said twice running or a false start, else the shortest run said twice running.
+    """Find the shortest run said twice running, else a false start the next word begins.
 
-    Returns (start, length). A run longer than a pair is one of `runs`. A false start the next
-    word begins folds only where both tokens are `foldable`.
+    Returns (start, length). A run longer than a pair is one of `runs`. A false start folds only
+    where both tokens are `foldable`, and only once no repeat is left: "can" in "we can we can
+    cancel" is the pair's.
     """
-    repeat = next(
-        (
-            index
-            for index in range(len(kept) - 1)
-            if kept[index] == kept[index + 1]
-            or (
-                foldable[index]
-                and foldable[index + 1]
-                and len(kept[index]) >= _FALSE_START_LETTERS
-                and kept[index + 1].startswith(kept[index])
-            )
-        ),
-        None,
-    )
-    if repeat is not None:
-        return repeat, 1
-    for length in sorted(
-        {_STUTTER_TOKENS, *(len(run) for run in runs if len(run) > _STUTTER_TOKENS)}
-    ):
+    longer = (len(run) for run in runs if len(run) > _STUTTER_TOKENS)
+    for length in sorted({*range(1, _STUTTER_TOKENS + 1), *longer}):
         run = next(
             (
                 index
                 for index in range(len(kept) - 2 * length + 1)
                 if kept[index : index + length] == kept[index + length : index + 2 * length]
-                and (length == _STUTTER_TOKENS or tuple(kept[index : index + length]) in runs)
+                and (length <= _STUTTER_TOKENS or tuple(kept[index : index + length]) in runs)
             ),
             None,
         )
         if run is not None:
             return run, length
-    return None
+    start = next(
+        (
+            index
+            for index in range(len(kept) - 1)
+            if foldable[index]
+            and foldable[index + 1]
+            and len(kept[index]) >= _FALSE_START_LETTERS
+            and kept[index + 1].startswith(kept[index])
+        ),
+        None,
+    )
+    return None if start is None else (start, 1)
 
 
 def _without_stutters(
@@ -191,6 +186,9 @@ def _without_stutters(
     mine = [own is None or index in own for index in range(len(kept))]
     while (found := _stutter(kept, mine, runs)) is not None:
         start, length = found
+        # Of a repeat the second copy goes: a false start before it began the first.
+        if kept[start : start + length] == kept[start + length : start + 2 * length]:
+            start += length
         del kept[start : start + length], mine[start : start + length]
     return kept
 

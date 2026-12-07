@@ -362,6 +362,24 @@ def test_clauses_said_in_another_order_are_a_spot() -> None:
     assert find_spots(reference, transcript) == [Spot(range(11), range(11))]
 
 
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (
+            _said("we", "can", "cancel", "now", "now"),
+            _said("we", "can", "we", "can", "cancel", "now"),
+        ),
+        (_said("on", "not", "note", "it", "is"), _said("on", "not", "on", "not", "note", "it's")),
+    ],
+    ids=["pair", "pair-of-a-false-start"],
+)
+def test_a_repeat_before_a_false_start_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
 def test_runs_one_long_word_joins_are_one_spot() -> None:
     # Two runs, each widened to the whole of one four-token word, overlap.
     transcript = _timed(("go", 0.0, 0.3), ("alpha-beta-gamma-delta", 1.0, 1.8), ("now", 3.0, 3.3))
