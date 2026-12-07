@@ -258,13 +258,13 @@ class NumberDiff(BaseModel):
 
     @property
     def drifted(self) -> bool:
-        """Whether a number did not survive: one is missing, or one changed.
+        """Whether a number did not survive, or cleanup invented one.
 
-        A count drop alone is a merged restatement. A count drop beside a new
-        value is one copy rewritten as another ("5 and 5" to "5 and 7"), so
-        it fails like a missing value.
+        A count drop alone is a merged restatement. A value `after` carries
+        that `before` lacks is invented, with or without a loss beside it
+        ("about half" to "about 50%"), so it fails like a missing value.
         """
-        return bool(self.missing) or bool(self.reduced and self.added)
+        return bool(self.missing) or bool(self.added)
 
 
 class CleanupBackend(Protocol):

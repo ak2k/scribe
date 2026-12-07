@@ -344,7 +344,7 @@ def test_one_copy_of_a_repeated_value_changed_is_drift() -> None:
         (NumberDiff(checked=2), False),
         (NumberDiff(missing=["5"], checked=2), True),
         (NumberDiff(reduced=["5"], checked=2), False),
-        (NumberDiff(added=["7"], checked=2), False),
+        (NumberDiff(added=["7"], checked=2), True),
         (NumberDiff(reduced=["5"], added=["7"], checked=2), True),
     ],
 )
