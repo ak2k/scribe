@@ -563,3 +563,84 @@ def test_a_filler_removed_or_a_hedge_kept_is_not_a_content_edit(spoken: str, cle
     result = check_fidelity(_request([("Speaker 1", spoken)]), f"Speaker 1: {cleaned}")
 
     assert result.content_edit_words == 0
+
+
+def test_a_restart_cleanup_removed_is_not_a_content_edit() -> None:
+    # The alignment drops the first "we can" in one case and the second in the other.
+    for spoken, cleaned in [
+        ("we can just we can ship it", "We can ship it."),
+        ("so we can just we can ship", "So we can ship."),
+    ]:
+        result = check_fidelity(_request([("Speaker 1", spoken)]), f"Speaker 1: {cleaned}")
+
+        assert result.content_edit_words == 0, spoken
+        assert result.content_spans == [], spoken
+
+
+@pytest.mark.parametrize(
+    ("specs", "cleaned", "dropped"),
+    [
+        # Five words deleted is a clause dropped, not a restart.
+        (
+            [("Speaker 1", "we can just wait now we can ship")],
+            "Speaker 1: We can ship.",
+            "we can just wait now",
+        ),
+        # The deleted word is said again further away than right beside the run.
+        (
+            [("Speaker 1", "we ship it then we ship it")],
+            "Speaker 1: We it then we ship it.",
+            "ship",
+        ),
+        # The word beside the run belongs to another turn.
+        (
+            [("Speaker 1", "ship it we can"), ("Speaker 2", "we can ship it")],
+            "Speaker 1: Ship it.\n\nSpeaker 2: We can ship it.",
+            "we can",
+        ),
+        # The word beside the run is deleted too, so nothing was resumed.
+        (
+            [("Speaker 1", "we can just we can ship it")],
+            "Speaker 1: Just ship it.",
+            "we can",
+        ),
+        # The run is more than its words: the input words after "we can" were replaced.
+        (
+            [("Speaker 1", "we can just we can ship")],
+            "Speaker 1: We can quickly ship.",
+            "just we can",
+        ),
+        # The run runs over a turn boundary, though the word before it is its last word.
+        (
+            [("Speaker 1", "can it we"), ("Speaker 2", "can ship")],
+            "Speaker 1: Can.\n\nSpeaker 2: Ship.",
+            "it we can",
+        ),
+    ],
+)
+def test_a_deletion_that_is_no_restart_stays_a_content_edit(
+    specs: list[Spec], cleaned: str, dropped: str
+) -> None:
+    result = check_fidelity(_request(specs), cleaned)
+
+    assert {span.before for span in result.content_spans} == {dropped}
+
+
+def test_a_restart_judged_after_moves_leaves_a_moved_run_a_move() -> None:
+    # Only the move search across regions pairs the deleted run with its copy
+    # under Speaker 2; in the second case the tail it leaves, "it ship", is a
+    # restart at its own place in the input.
+    for specs, cleaned in [
+        (
+            [("Speaker 1", "ok ship we can ship"), ("Speaker 2", "hmm yes")],
+            "Speaker 1: Ok ship.\n\nSpeaker 2: Hmm. We can ship. Yes.",
+        ),
+        (
+            [("Speaker 1", "ok we can ship it ship done"), ("Speaker 2", "hmm yes")],
+            "Speaker 1: Ok done.\n\nSpeaker 2: Hmm. We can ship. Yes.",
+        ),
+    ]:
+        result = check_fidelity(_request(specs), cleaned)
+
+        assert result.moved_words == 3, specs
+        assert result.content_edit_words == 0, specs
