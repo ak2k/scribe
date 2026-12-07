@@ -7,7 +7,7 @@ as a maximal run of unmatched steps holding tokens of both sides, such runs
 MERGE_GAP matched steps apart or fewer joined: words only one side heard are
 the fill's to handle, so a run of them is never joined into a spot. It then
 widens until it holds whole words on both sides. A spot whose readings match
-once numbers, contractions, fillers, stutters, order, spacing and accents are
+once numbers, contractions, fillers, stutters, spacing and accents are
 set aside, or where one side holds only fillers, is not a disagreement worth
 asking about.
 
@@ -279,7 +279,7 @@ def _fillers_only(said: Sequence[str]) -> bool:
 
 
 def _same(first: Sequence[str], second: Sequence[str]) -> bool:
-    return list(first) == list(second) or set(first) == set(second) or _respaced(first, second)
+    return list(first) == list(second) or _respaced(first, second)
 
 
 def alike(
@@ -415,9 +415,9 @@ def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Sp
     Returns:
         The spots, disjoint and in order on both sides, each holding words of
         both. Readings the same once normalized, with up to CONTEXT_TOKENS
-        matched tokens on each side, are left out: equal, the same set of
-        tokens, or one word written apart on the other side. So is a spot
-        where either side holds only fillers other than "like".
+        matched tokens on each side, are left out: equal, or one word written
+        apart on the other side. So is a spot where either side holds only
+        fillers other than "like".
 
     """
     return list(spot_contexts(transcript, reference))
