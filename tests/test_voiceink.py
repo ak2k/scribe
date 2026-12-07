@@ -50,6 +50,29 @@ def test_words_sort_as_voiceink_sorts_them_ignoring_case_with_numbers_by_value(
     assert Dictionary(store).read() == ("_x", "aardvark", "Beta", "Word2", "Word10", "zeta")
 
 
+def test_digit_runs_sort_by_their_value_wrapped_to_64_bits_as_voiceink_sorts_them(
+    store: Path,
+) -> None:
+    closed_store(
+        store,
+        "x9999999999999999999y",
+        "x18446744073709551615y",
+        "x2y",
+        "x99999999999999999999y",
+        "x18446744073709551616y",
+        "x20000000000000000000y",
+    )
+
+    assert Dictionary(store).read() == (
+        "x18446744073709551616y",
+        "x2y",
+        "x20000000000000000000y",
+        "x99999999999999999999y",
+        "x9999999999999999999y",
+        "x18446744073709551615y",
+    )
+
+
 def test_punctuation_sorts_before_a_number_at_the_same_place_as_voiceink_sorts_it(
     store: Path,
 ) -> None:
