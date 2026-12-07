@@ -94,7 +94,8 @@ _CONTRACTIONS = {
     "yep": "yes", "yup": "yes", "yea": "yes", "yah": "yes", "nope": "no", "nah": "no",
 }
 # Written with an apostrophe these are contractions; without one they are words ("root
-# cause", "ask Em", "section K"). `norm_tokens` strips the apostrophe, so `_read` expands them.
+# cause", "ask Em", "section K"). `norm_tokens` strips the apostrophe, so `_unclipped` expands
+# them first, for the comparison and the restore count alike.
 _CLIPPED = {"cause": "because", "cos": "because", "em": "them", "til": "until"}
 _CLIPPED_AT = re.compile(r"(?<![\w'])['\u2019](cause|cos|em|til)(?!\w)", re.IGNORECASE)
 # `digitize` leaves ordinals as written, so "1st" and "first" would differ.
@@ -192,10 +193,13 @@ def _folded(token: str) -> str:
     return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
+def _unclipped(text: str) -> str:
+    return _CLIPPED_AT.sub(lambda found: " " + _CLIPPED[found[1].lower()] + " ", text)
+
+
 def _read(text: str) -> list[str]:
     """Split text into the tokens the comparison sees, before fillers go: "%" reads as "percent"."""
-    clipped = _CLIPPED_AT.sub(lambda found: " " + _CLIPPED[found[1].lower()] + " ", text)
-    return norm_tokens(digitize(clipped.replace("%", " percent")))
+    return norm_tokens(digitize(_unclipped(text).replace("%", " percent")))
 
 
 def _parts(token: str) -> list[str]:
@@ -247,7 +251,7 @@ def _as_said(before: str, reading: str, after: str) -> int:
     twice running and a repeated pair count none, across the reading's edges as well.
     """
     pieces = [
-        piece.lower().translate(_HYPHENS).replace("%", " percent")
+        _unclipped(piece.lower().translate(_HYPHENS)).replace("%", " percent")
         for piece in (before, reading, after)
     ]
     spelled = _zeros(" ".join(pieces))

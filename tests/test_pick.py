@@ -498,6 +498,29 @@ def test_the_restore_counts_no_repeat_or_filler_in_a_passage(passage: str) -> No
     assert restored(said, more, Spot(range(1, 2), range(1, len(words) + 2)))
 
 
+# Nine words and a contraction beside its expansion: RESTORED_ADD words as said, one short.
+@pytest.mark.parametrize(
+    ("clipped", "spelled"),
+    [
+        ("'cause", "because"),
+        ("because", "\u2019cause"),
+        ("'cos", "because"),
+        ("'Em", "them"),
+        ("'til", "until"),
+    ],
+    ids=["cause", "curly-after", "cos", "em", "til"],
+)
+def test_the_restore_counts_a_contraction_beside_its_expansion_once(
+    clipped: str, spelled: str
+) -> None:
+    words = ["we", "sold", "it", clipped, spelled, "the", "old", "car", "broke", "down", "again"]
+    said = _said("so", "it", "yes")
+    heard, more = _said("so", *words, "yes"), _said("so", *words, "today", "yes")
+
+    assert not restored(said, heard, Spot(range(1, 2), range(1, len(words) + 1)))
+    assert restored(said, more, Spot(range(1, 2), range(1, len(words) + 2)))
+
+
 # The spot starts after the first "we", so the reference's reading opens with its repeat.
 def test_the_restore_counts_a_word_repeated_across_the_spots_edge_as_none() -> None:
     passage = ["we", "paid", "exactly", "five", "hundred", "dollars", "for", "the", "old", "red"]
