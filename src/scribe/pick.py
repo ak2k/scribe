@@ -97,7 +97,8 @@ _CONTRACTIONS = {
 # cause", "ask Em", "section K"). `norm_tokens` strips the apostrophe, so `_unclipped` expands
 # them first, for the comparison and the restore count alike.
 _CLIPPED = {"cause": "because", "cos": "because", "em": "them", "til": "until"}
-_CLIPPED_AT = re.compile(r"(?<![\w'])['\u2019](cause|cos|em|til)(?!\w)", re.IGNORECASE)
+# The case fold is ASCII only: a Unicode one matches a dotless i or a long s, which no key holds.
+_CLIPPED_AT = re.compile(r"(?<![\w'])['\u2019](?ai:(cause|cos|em|til))(?!\w)")
 # `digitize` leaves ordinals as written, so "1st" and "first" would differ.
 _ORDINALS = {
     "1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth",

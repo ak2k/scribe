@@ -125,6 +125,23 @@ def test_a_contraction_written_with_its_apostrophe_is_no_spot(said: str, heard: 
     assert find_spots(_said("so", said, "now"), _said("so", heard, "now")) == []
 
 
+# Unicode case folding reads a dotless i, a dotted capital I and a long s as ASCII letters.
+@pytest.mark.parametrize(
+    ("said", "heard"),
+    [
+        ("'t\u0131l", "until"),
+        ("'T\u0130L", "until"),
+        ("'cau\u017fe", "because"),
+        ("'co\u017f", "because"),
+    ],
+    ids=["dotless-i", "dotted-capital-i", "long-s-cause", "long-s-cos"],
+)
+def test_a_contraction_spelled_with_a_non_ascii_letter_is_a_spot(said: str, heard: str) -> None:
+    spots = find_spots(_said("so", said, "now"), _said("so", heard, "now"))
+
+    assert spots == [Spot(range(1, 2), range(1, 2))]
+
+
 @pytest.mark.parametrize(
     ("transcript", "reference"),
     [
