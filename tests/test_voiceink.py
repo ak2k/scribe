@@ -73,6 +73,20 @@ def test_digit_runs_sort_by_their_value_wrapped_to_64_bits_as_voiceink_sorts_the
     )
 
 
+def test_digit_runs_equal_modulo_64_bits_sort_fewer_leading_zeros_first_as_voiceink_does(
+    store: Path,
+) -> None:
+    closed_store(store, "x00y", "x0y", "x18446744073709551616y", "x01y", "x18446744073709551617y")
+
+    assert Dictionary(store).read() == (
+        "x18446744073709551616y",
+        "x0y",
+        "x00y",
+        "x18446744073709551617y",
+        "x01y",
+    )
+
+
 def test_punctuation_sorts_before_a_number_at_the_same_place_as_voiceink_sorts_it(
     store: Path,
 ) -> None:
