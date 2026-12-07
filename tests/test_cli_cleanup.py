@@ -474,7 +474,7 @@ def test_a_number_added_with_none_lost_exits_three(
     result = runner.invoke(app, ["cleanup", str(staged)])
 
     assert result.exit_code == 3
-    assert "1 number(s) new after cleanup: 50%" in result.output
+    assert "1 number(s) new after cleanup: 50%" in result.stderr
     sidecar = _sidecar(tmp_path / "transcript_numbers.cleanup.json")
     assert (sidecar["numbers_missing"], sidecar["numbers_reduced"]) == ([], [])
     assert sidecar["numbers_added"] == ["50%"]
@@ -482,7 +482,7 @@ def test_a_number_added_with_none_lost_exits_three(
     result = runner.invoke(app, ["cleanup", str(staged), "--allow-number-drift"])
 
     assert result.exit_code == 0, result.output
-    assert "1 number(s) new after cleanup: 50%" in result.output
+    assert "1 number(s) new after cleanup: 50%" in result.stderr
 
 
 def test_allow_number_drift_downgrades_the_exit_but_still_warns(
