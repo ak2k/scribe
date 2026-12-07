@@ -181,6 +181,17 @@ def test_a_range_is_noted_once_within_each_speakers_own_list() -> None:
     )
 
 
+def test_an_equal_range_in_two_lists_is_noted_once_in_each() -> None:
+    kept = [(_turn("B", 0.0, 10.0), "First."), (_turn("A", 10.0, 20.0), "Second.")]
+
+    copy = render_curated(_request(), kept, [(8.0, 12.0)], by_speaker={"A": [(8.0, 12.0)]})
+
+    assert copy == (
+        f"**B | 00:00:00**\n{_note('00:00:08', '00:00:10')}First.\n\n"
+        f"**A | 00:00:10**\n{_note('00:00:10', '00:00:12')}Second.\n"
+    )
+
+
 def _engine(**params: float | int | bool | str) -> Engine:
     return Engine(name="xai-stt", params=params)
 
