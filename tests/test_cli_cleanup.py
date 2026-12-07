@@ -465,6 +465,26 @@ def test_one_copy_of_a_repeated_value_changed_exits_three(
     assert "new after cleanup: 7" in result.output
 
 
+def test_a_number_added_with_none_lost_exits_three(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = _restaged(tmp_path, ["We hired about half of them."])
+    patch_backend(monkeypatch, mutate=lambda user: user.replace("about half", "about 50%"))
+
+    result = runner.invoke(app, ["cleanup", str(staged)])
+
+    assert result.exit_code == 3
+    assert "1 number(s) new after cleanup: 50%" in result.output
+    sidecar = _sidecar(tmp_path / "transcript_numbers.cleanup.json")
+    assert (sidecar["numbers_missing"], sidecar["numbers_reduced"]) == ([], [])
+    assert sidecar["numbers_added"] == ["50%"]
+
+    result = runner.invoke(app, ["cleanup", str(staged), "--allow-number-drift"])
+
+    assert result.exit_code == 0, result.output
+    assert "1 number(s) new after cleanup: 50%" in result.output
+
+
 def test_allow_number_drift_downgrades_the_exit_but_still_warns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
