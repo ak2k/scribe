@@ -326,6 +326,22 @@ def test_false_starts_before_a_matched_repeat_are_no_spot(
     assert find_spots(reference, transcript) == []
 
 
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("José", "Jose"), _said("Jose", "Jose")),
+        (_said("José", "José"), _said("Jose", "José")),
+        (_said("we", "saw", "José", "Jose", "there"), _said("we", "saw", "Jose", "Jose", "there")),
+    ],
+    ids=["first-accented", "last-accented", "between-words"],
+)
+def test_a_repeat_with_one_copy_accented_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
 def test_a_repeated_pair_holding_a_percent_is_no_spot() -> None:
     # "5%" reads as two tokens, so the pair is three.
     transcript = _said("fine", "said", "that", "go", "five", "percent")

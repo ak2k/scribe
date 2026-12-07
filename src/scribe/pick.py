@@ -277,9 +277,9 @@ def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
     # apart: off only where a number or a filler pair sits at an edge.
     own = range(len(_spoken(" ".join(before))), len(tokens) - len(_spoken(" ".join(after))))
-    # A run of any length: a repeat is found only once contractions expand
-    # ("dunno" against "don't know", "5%"), and then can be longer than a pair.
-    return [_folded(token) for token in _without_stutters(tokens, own, len(tokens))]
+    # A repeat is found only once contractions expand and accents fold ("dunno"
+    # against "don't know", "José" against "Jose"), and then can be longer than a pair.
+    return _without_stutters([_folded(token) for token in tokens], own, len(tokens))
 
 
 def _fillers_only(said: Sequence[str]) -> bool:
