@@ -39,13 +39,25 @@ from scribe.session_terms import SessionBlock
 from tests.herdr_fixtures import SENTINEL, Herdr, pane_reply
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
     from pathlib import Path
 
 NOW = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
 TITLE = "Fix the widget panel"
 # A fake answers at once, yet a loaded machine can run its thread later than the real cap.
 ROOMY = 30.0
+
+
+@pytest.fixture(autouse=True)
+def no_thread_outlives_its_test() -> Iterator[None]:
+    # A focus thread can outlive the pick that started it: a check is never awaited, a
+    # capped query is abandoned, and an answered query exits only after waking the pick.
+    # Left running, it can be counted, or exit, during the next test.
+    before = set(threading.enumerate())
+    yield
+    for thread in set(threading.enumerate()) - before:
+        thread.join(ROOMY)
+        assert not thread.is_alive(), thread.name
 
 
 def _block(
@@ -427,8 +439,7 @@ def test_a_directory_lookup_hanging_past_the_cap_is_slow_and_never_blocks_the_lo
 def test_requests_timing_out_on_a_stalled_lookup_hold_one_worker_between_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A directory no other test stalls on: a thread an earlier one abandoned can still be
-    # resolving its own when the lookup below is swapped in.
+    # A directory no other test stalls on.
     stuck = "/held-mount/proj"
     real = os.path.realpath
     release = threading.Event()
