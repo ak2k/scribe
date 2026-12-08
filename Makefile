@@ -23,8 +23,8 @@ format: ## ruff format (writes)
 typecheck: ## basedpyright strict
 	uv run basedpyright src tests
 
-test: ## pytest
-	uv run pytest
+test: ## pytest at -vv, failing if the canary secret shows in its output
+	./scripts/check-canary.sh
 
 clean: ## remove caches
 	rm -rf .pytest_cache .ruff_cache .basedpyright .hypothesis .coverage htmlcov dist build

@@ -28,14 +28,55 @@ cd "$(git rev-parse --show-toplevel)"
 refs=$(cat)
 pushing=""
 head_mismatch=""
+ranges=()
+pushed_shas=()
+ref_names=()
+# The scanners read the objects the push sends, not local replacements.
+export GIT_NO_REPLACE_OBJECTS=1
+# Commits the destination already holds are not scanned again. Only the
+# destination itself says which those are: tracking refs can describe another
+# URL (a pushurl, pushInsteadOf, origin after set-url) or be stale. If it
+# cannot be read, the whole reachable history is scanned. With no URL (a
+# manual run), origin's tracking refs stand in.
+already_sent=""
+if [ -n "${2:-}" ]; then
+  if advertised=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$2" 2>/dev/null); then
+    held=()
+    while read -r sha _; do
+      if [ -n "$sha" ] && git cat-file -e "$sha^{commit}" 2>/dev/null; then
+        held+=("$sha")
+      fi
+    done <<<"$advertised"
+    if [ "${#held[@]}" -gt 0 ]; then
+      already_sent="--not ${held[*]}"
+    fi
+  fi
+elif git remote | grep -qxF -- "${1:-origin}"; then
+  already_sent="--not --remotes=${1:-origin}"
+fi
 head=$(git rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null) || true
-while read -r _ local_sha remote_ref _; do
+while read -r local_ref local_sha remote_ref remote_sha; do
   [ -n "$local_sha" ] || continue
   case "$local_sha" in
   *[!0]*) ;;     # contains a non-zero digit → something is being pushed
   *) continue ;; # all-zero OID → ref deletion
   esac
   pushing=1
+  pushed_shas+=("$local_sha")
+  ref_names+=("$local_ref" "$remote_ref")
+  # The commits this push sends: past the remote's old tip when we have it,
+  # else (a new ref, or a remote tip we never fetched) every commit the
+  # destination does not hold.
+  case "${remote_sha:-0}" in
+  *[!0]*)
+    if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+      ranges+=("$remote_sha..$local_sha")
+    else
+      ranges+=("$local_sha $already_sent")
+    fi
+    ;;
+  *) ranges+=("$local_sha $already_sent") ;;
+  esac
   # The gate can only vouch for HEAD's tree — note when pushing anything else.
   if pushed=$(git rev-parse --quiet --verify "$local_sha^{commit}" 2>/dev/null) &&
     [ -n "$head" ] && [ "$pushed" != "$head" ]; then
@@ -48,6 +89,7 @@ if [ -n "$refs" ] && [ -z "$pushing" ]; then
 fi
 if [ -z "$refs" ]; then
   echo "pre-push: no ref list on stdin (manual invocation) — running the full gate"
+  ranges=("HEAD $already_sent")
 fi
 
 # Divergence NOTEs: dirty tracked files are seen by BOTH local gates but not
@@ -71,6 +113,120 @@ if untracked=$(git ls-files --others --exclude-standard); then
   fi
 else
   echo "pre-push: NOTE — could not inspect untracked files (git ls-files failed)" >&2
+fi
+
+# Leak scan over what this push sends: the repo is public, so a secret or a
+# private name must be refused here, before it leaves the machine. gitleaks
+# in CI only reports what already landed.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-push: gitleaks not on PATH — enter the dev shell (nix develop) first, or $BYPASS" >&2
+  exit 1
+fi
+scan_dir=$(mktemp -d)
+trap 'rm -rf "$scan_dir"' EXIT
+# A user's log.showRoot=false would hide a root commit's patch from the git
+# logs below; quoted paths would hide non-ASCII names from the term match.
+# --text below overrides a local -diff attribute.
+scan_git() { git -c log.showRoot=true -c core.quotePath=false "$@"; }
+scan_failed() {
+  echo "pre-push: could not read the pushed commits for the leak scan — $BYPASS" >&2
+  exit 1
+}
+
+# What the push adds, per range: messages and identities whole; of the
+# patches only added lines (-U0: no unchanged context, no removed lines) and
+# the paths of added or changed files. --cc shows what a merge itself adds.
+# Annotated tag objects carry a message of their own; ref names are published.
+printf 'ref %s\n' ${ref_names[@]+"${ref_names[@]}"} >"$scan_dir/text"
+: >"$scan_dir/added"
+for range in "${ranges[@]}"; do
+  # $range is deliberately split: it holds rev-list arguments.
+  # shellcheck disable=SC2086
+  {
+    scan_git log --no-color --format='commit %H%n%an <%ae>%n%cn <%ce>%n%n%B' $range >>"$scan_dir/text" &&
+      scan_git log -z --no-color --cc --name-only --diff-filter=AMRCT --format='commit %H' $range | tr '\0' '\n' >>"$scan_dir/added" &&
+      scan_git log -p -U0 --cc --text --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch"
+  } || scan_failed
+  # "+++ b/<path>" headers stay in: they name a path the push adds anyway.
+  add_status=0
+  grep -a -e '^+' "$scan_dir/patch" >>"$scan_dir/added" || add_status=$?
+  [ "$add_status" -le 1 ] || scan_failed
+done
+for sha in ${pushed_shas[@]+"${pushed_shas[@]}"}; do
+  while [ "$(git cat-file -t "$sha" 2>/dev/null)" = tag ]; do
+    git cat-file tag "$sha" >"$scan_dir/tag" || scan_failed
+    cat "$scan_dir/tag" >>"$scan_dir/text"
+    sha=$(sed -n '1s/^object //p' "$scan_dir/tag")
+  done
+  # A tag on a blob or tree sends content no commit range covers.
+  type=$(git cat-file -t "$sha" 2>/dev/null) || scan_failed
+  if [ "$type" != commit ]; then
+    echo "pre-push: a pushed tag points at a $type, which the leak scan does not read — tag a commit, or $BYPASS" >&2
+    exit 1
+  fi
+done
+
+for range in "${ranges[@]}"; do
+  echo "pre-push › gitleaks ($range)"
+  # A root commit's files and a merge's own changes are diffed whatever
+  # log.showRoot and log.diffMerges say (a push's git -c reaches this git log
+  # too); no local attribute, textconv or diff driver may hide or rewrite a
+  # file.
+  gitleaks git --log-opts="--root --diff-merges=separate --text --no-textconv --no-ext-diff $range" --redact --no-banner -v . || {
+    echo "pre-push: gitleaks found a possible secret in the pushed commits — remove it from history, or $BYPASS" >&2
+    exit 1
+  }
+done
+echo "pre-push › gitleaks (commit and tag messages)"
+gitleaks stdin --redact --no-banner -v <"$scan_dir/text" || {
+  echo "pre-push: gitleaks found a possible secret in a pushed commit or tag message — reword it, or $BYPASS" >&2
+  exit 1
+}
+
+# Private names (home paths, host names, client names) are listed outside this
+# public repo, one fixed string per line, matched case-insensitively.
+terms_file=${SCRIBE_PRIVATE_TERMS:-$HOME/.config/scribe/private-terms}
+if [ ! -e "$terms_file" ]; then
+  echo "pre-push: WARNING — private-term list not found at $terms_file; skipping the private-term check (gitleaks still ran)" >&2
+else
+  # Comments and blank lines dropped: an empty pattern would match every line.
+  if [ ! -f "$terms_file" ] || ! tr -d '\r' <"$terms_file" >"$scan_dir/terms-raw"; then
+    echo "pre-push: cannot read the private-term list $terms_file — fix it, or $BYPASS" >&2
+    exit 1
+  fi
+  terms_status=0
+  grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$scan_dir/terms-raw" >"$scan_dir/terms" || terms_status=$?
+  if [ "$terms_status" -gt 1 ]; then
+    echo "pre-push: cannot read the private-term list $terms_file — fix it, or $BYPASS" >&2
+    exit 1
+  fi
+  if [ ! -s "$scan_dir/terms" ]; then
+    echo "pre-push: WARNING — private-term list $terms_file holds no terms; skipping the private-term check" >&2
+  else
+    # Case folding beyond ASCII needs a UTF-8 locale, whatever the push runs under.
+    match_locale=""
+    for loc in C.UTF-8 en_US.UTF-8; do
+      if printf 'JOS\303\211\n' | LC_ALL=$loc grep -qiF "$(printf 'jos\303\251')" 2>/dev/null; then
+        match_locale=$loc
+        break
+      fi
+    done
+    if [ -z "$match_locale" ]; then
+      echo "pre-push: NOTE — no UTF-8 locale found; a non-ASCII term matches only in the case it is listed" >&2
+    fi
+    # grep reads both files itself, so an unreadable one is an error, not a miss.
+    hit_status=0
+    LC_ALL=${match_locale:-${LC_ALL:-}} grep -h -a -i -F -f "$scan_dir/terms" "$scan_dir/text" "$scan_dir/added" >"$scan_dir/hits" || hit_status=$?
+    if [ "$hit_status" -eq 0 ]; then
+      echo "pre-push: private term in the pushed commits (list: $terms_file):" >&2
+      head -20 "$scan_dir/hits" >&2
+      echo "pre-push: remove it from history, or $BYPASS" >&2
+      exit 1
+    elif [ "$hit_status" -gt 1 ]; then
+      echo "pre-push: the private-term check failed (grep exit $hit_status) — $BYPASS" >&2
+      exit 1
+    fi
+  fi
 fi
 
 # The gates need the dev toolchain; report a missing environment as such, not
