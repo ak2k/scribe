@@ -525,16 +525,18 @@ def check_fidelity(
         for turn_id, (_, turn) in enumerate(sent, start=1)
         for word in _fold(turn.text, glossary)
     ]
-    # A pair folds the output only where the input held its left side: an output that
-    # writes the left side over an input that read the right side is a pair written
-    # backward, an edit to count. The input fold applies the pairs in order, so a
-    # left side can appear only once an earlier pair is replaced, and only within a piece.
-    heard = [_spoken_words(turn.text) for _, turn in sent]
-    applied: list[tuple[list[str], list[str]]] = []
+    # A pair folds the output only when some piece of the input held its left side at a
+    # step of the input fold: an output that writes the left side over an input that read
+    # the right side is a pair written backward, an edit to count. A step counts whether a
+    # later pair consumes the left side or an earlier one makes it, since the output may
+    # make those pairs or not.
+    pieces = [_spoken_words(turn.text) for _, turn in sent]
+    heard = list(pieces)
     for wrong, right in glossary:
-        if any(_contains(words, wrong) for words in heard):
-            applied.append((wrong, right))
-        heard = [_replace(words, wrong, right) for words in heard]
+        replaced = [_replace(words, wrong, right) for words in pieces]
+        heard += [new for new, old in zip(replaced, pieces, strict=True) if new != old]
+        pieces = replaced
+    applied = [pair for pair in glossary if any(_contains(words, pair[0]) for words in heard)]
     after: list[_Word] = [
         (label, word, index)
         for index, (label, line) in enumerate(_output_lines(text, final_speakers(request)))

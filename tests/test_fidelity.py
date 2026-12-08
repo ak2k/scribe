@@ -136,6 +136,17 @@ def test_a_split_turn_echoed_unchanged_counts_no_glossary_edit() -> None:
     assert result.content_edit_words == 0
 
 
+def test_a_glossary_pair_made_beside_a_missed_one_it_overlaps_is_not_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we asked Doctor Hobing yesterday")],
+        glossary={"Doctor Hobing": "Doctor Hoving", "Hobing": "Hoving", "Doctor": "Dr"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We asked Dr. Hobing yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
 def test_a_glossary_pair_written_backward_is_counted() -> None:
     request = _request(
         [("Speaker 1", "we toured the walter hoving home")],
