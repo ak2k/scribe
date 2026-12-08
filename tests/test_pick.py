@@ -855,3 +855,24 @@ def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() 
         "counted as said (a spelled-out number word by word), fillers and repeats aside"
         in " ".join(readme.split())
     )
+
+
+def test_a_compound_repeated_beside_its_split_form_is_no_spot() -> None:
+    # "every day" said running with "everyday" is the word said twice, one copy written apart.
+    rows = [
+        (
+            "day after day everyday everyday every week",
+            "day after day every day everyday every week",
+        ),
+        ("I go everyday everyday now", "I go every day everyday now"),
+        ("I go everyday everyday now", "I go everyday every day now"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+
+    assert spots == [[], [], []]
+
+
+def test_a_word_beside_its_article_split_form_is_not_said_twice() -> None:
+    # "the rapist" is not "therapist" written apart, so saying it beside "therapist" is no repeat.
+    assert not alike(["therapist", "the", "rapist"], ["therapist"], ["saw"], ["now"])
