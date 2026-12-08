@@ -13,6 +13,9 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home" # isolate global git config
 mkdir -p "$HOME"
+# Without these, git --global writes to an existing $XDG_CONFIG_HOME/git/config.
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+unset XDG_CONFIG_HOME
 export GIT_CONFIG_NOSYSTEM=1
 # A developer's own term list must not leak into (or decide) the scenarios.
 unset SCRIBE_PRIVATE_TERMS
