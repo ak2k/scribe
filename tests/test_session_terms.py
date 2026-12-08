@@ -424,25 +424,21 @@ def test_a_hook_that_sized_the_log_before_another_moved_it_aside_does_not_move_i
     full = '{"prompt": "older"}\n' * 20
     (tmp_path / "prompts.jsonl").write_text(full)
     real = os.stat
-    racer: list[threading.Thread] = []
+    racers: list[Callable[[], None]] = []
 
     def sizing(path: str | os.PathLike[str], **options: bool) -> os.stat_result:
         result = real(path, **options)
-        # The first hook has the log's size; a second hook gets every chance to finish first.
-        if Path(path).name == "prompts.jsonl" and not racer:
-            racer.append(
-                threading.Thread(
-                    target=_event, args=(tmp_path, "s2", "UserPromptSubmit"), kwargs={"prompt": "b"}
-                )
-            )
-            racer[0].start()
-            racer[0].join(timeout=0.5)
+        # The first hook has the log's size; a second hook runs until it ends or waits on a lock.
+        if Path(path).name == "prompts.jsonl" and _first_hook() and not racers:
+            racers.append(_race(tmp_path, monkeypatch, "b"))
         return result
 
     monkeypatch.setattr(os, "stat", sizing)
     _event(tmp_path, "s1", "UserPromptSubmit", prompt="a")
-    racer[0].join()
+    for finish in racers:
+        finish()
 
+    assert racers
     assert (tmp_path / "prompts.jsonl.1").read_text() == full
     assert sorted(_kept_prompts(tmp_path)) == sorted(["older"] * 20 + ["a", "b"])
 
