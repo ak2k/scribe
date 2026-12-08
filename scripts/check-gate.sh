@@ -130,6 +130,8 @@ new_repo "$WORK/leak"
 cd "$WORK/leak"
 LBASE=$(git rev-parse HEAD)
 # A remote-tracking ref marks what the remote already has.
+ORIGIN_URL=https://example.invalid/scribe.git
+git remote add origin "$ORIGIN_URL"
 git update-ref refs/remotes/origin/main "$LBASE"
 push_ref() { # push_ref <local-sha> <remote-sha> — one stdin record for the hook
   printf 'refs/heads/main %s refs/heads/main %s\n' "$1" "$2"
@@ -327,6 +329,36 @@ out=$(printf 'refs/tags/vblob %s refs/tags/vblob %s\n' "$(git rev-parse vblob)" 
 check "leak: a tag on a blob refuses" 1 "points at a blob" "$rc" "$out"
 git tag -d vblob >/dev/null
 
+out=$(printf 'refs/heads/secrethost-7 %s refs/heads/secrethost-7 %s\n' "$LCLEAN" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: listed term in a pushed ref name refuses" 1 "private term" "$rc" "$out"
+
+# Tracking refs describe the fetch URL; a push that goes anywhere else (a
+# pushurl, pushInsteadOf, a URL) gets no exclusion from them.
+git checkout -q -b urlcase "$LBASE"
+echo "on secrethost-7" >url.txt && git add url.txt && git commit -qm url
+git update-ref refs/remotes/origin/topic "$(git rev-parse HEAD)"
+git commit -q --allow-empty -m "clean on top"
+LURL=$(git rev-parse HEAD)
+out=$(push_ref "$LURL" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push origin "$ORIGIN_URL" 2>&1) && rc=0 || rc=$?
+check "leak: a push to the fetch URL skips what its tracking refs hold" 0 "SHIM-MAKE check" "$rc" "$out"
+out=$(push_ref "$LURL" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push origin https://example.invalid/public.git 2>&1) && rc=0 || rc=$?
+check "leak: a push to another URL scans what tracking refs hold" 1 "private term" "$rc" "$out"
+git update-ref -d refs/remotes/origin/topic
+git checkout -q main
+out=$(push_ref "$LCLEAN" "$Z40" | ./.githooks/pre-push "$WORK/a mirror/r.git" "$WORK/a mirror/r.git" 2>&1) && rc=0 || rc=$?
+check "leak: a push to a path with spaces is scanned" 0 "SHIM-MAKE check" "$rc" "$out"
+
+# A replacement ref must not stand in for the commit the push sends.
+git checkout -q -b replcase "$LDROP"
+echo "on secrethost-7" >repl.txt && git add repl.txt && git commit -qm repl
+LREPL=$(git rev-parse HEAD)
+LSHOW=$(git commit-tree "$LDROP^{tree}" -p "$LDROP" -m clean)
+git replace "$LREPL" "$LSHOW"
+out=$(push_ref "$LREPL" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: a replacement ref does not hide the pushed commit" 1 "private term" "$rc" "$out"
+git replace -d "$LREPL" >/dev/null
+git checkout -q main
+
 # gitleaks absent: PATH without any directory that holds a gitleaks binary,
 # keeping the shims and whatever the hook needs from those directories.
 mkdir -p "$WORK/bin-nogl"
@@ -381,6 +413,20 @@ if [ -n "$REAL_GITLEAKS" ]; then
   out=$(push_ref "$(git rev-parse HEAD)" "$LCLEAN" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
   check "leak: real gitleaks refuses a token in a file marked -diff" 1 "gitleaks found" "$rc" "$out"
   rm .git/info/attributes
+  git checkout -q -b tokconv "$LCLEAN"
+  echo '*.txt diff=redact' >.git/info/attributes
+  git config diff.redact.textconv "sed s/ghp_/REDACTED_/"
+  printf 'k = "%s"\n' "$FAKE_TOKEN" >conv.txt && git add conv.txt && git commit -qm conv
+  out=$(push_ref "$(git rev-parse HEAD)" "$LCLEAN" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: real gitleaks refuses a token a textconv would rewrite" 1 "gitleaks found" "$rc" "$out"
+  rm .git/info/attributes
+  git config --unset diff.redact.textconv
+  git checkout -q tokmerge
+  git config log.diffMerges off
+  out=$(push_ref "$(git rev-parse HEAD)" "$LCLEAN" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: real gitleaks refuses a merge token with log.diffMerges off" 1 "gitleaks found" "$rc" "$out"
+  git config --unset log.diffMerges
+  git checkout -q main
   git checkout -q main
 else
   echo "note: gitleaks not installed — real-scanner scenarios not run" >&2
