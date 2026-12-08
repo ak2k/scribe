@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from scribe.pick import RESTORED_ADD, Spot, find_spots, restored
+from scribe.pick import RESTORED_ADD, Spot, alike, find_spots, restored
 from scribe.schema import Word
 from scribe.vote import TOLERANCE_S, align_words
 from tests.pick_fakes import heard_early_at_an_edge, heard_late
@@ -67,8 +67,7 @@ def test_equal_readings_hold_no_spot() -> None:
         (_timed(("oh", 0.0, 0.2), ("okay", 0.3, 0.6)), _timed(("ok", 0.0, 0.6))),
         # A repeat that the neighboring words make the same.
         (_said("that", "that", "is"), _said("that", "is", "is")),
-        # The same words in another order, or spaced differently, or accented.
-        (_said("yes", "no"), _said("no", "yes")),
+        # The same words spaced differently, or accented.
         (_timed(("every", 0.0, 0.4), ("day", 0.4, 0.8)), _timed(("everyday", 0.0, 0.8))),
         (_said("café"), _said("cafe")),
         # An ordinal in digits or in words.
@@ -81,7 +80,6 @@ def test_equal_readings_hold_no_spot() -> None:
         "percent",
         "filler",
         "repeat",
-        "order",
         "spacing",
         "accent",
         "ordinal",
@@ -92,6 +90,20 @@ def test_a_difference_in_form_alone_is_no_spot(
 ) -> None:
     assert find_spots(transcript, reference) == []
     assert find_spots(reference, transcript) == []
+
+
+def test_the_same_words_in_another_order_are_a_spot() -> None:
+    transcript = _said("John", "fired", "Mary", "yesterday")
+    reference = _said("Mary", "fired", "John", "yesterday")
+
+    assert find_spots(transcript, reference) == [Spot(range(3), range(3))]
+
+
+def test_a_word_said_a_different_number_of_times_is_a_spot() -> None:
+    transcript = _said("we", "can", "we", "go")
+    reference = _said("we", "can", "can", "go")
+
+    assert find_spots(transcript, reference) == [Spot(range(2, 3), range(2, 3))]
 
 
 @pytest.mark.parametrize(
@@ -378,6 +390,115 @@ def test_readings_that_each_begin_the_matched_word_after_them_are_a_spot(
     ids=["repeat", "false-start"],
 )
 def test_a_stutter_at_a_spots_edge_is_still_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        # A contraction said twice: "dunno" is three tokens.
+        (_said("I", "dunno", "dunno", "why"), _said("I", "I", "dunno", "why")),
+        (_said("I", "dunno", "dunno", "why"), _said("I", "dunno", "why", "why")),
+        (_said("I", "dunno", "um", "dunno", "why"), _said("I", "I", "dunno", "why")),
+        # A repeated pair that holds a contraction.
+        (_said("I'm", "fine", "I'm", "fine", "today"), _said("I'm", "fine", "today", "today")),
+        (_said("so", "it", "is", "fine"), _said("so", "it's", "fine", "it's", "fine")),
+    ],
+    ids=["word", "word-before-a-repeat", "filler-between", "pair", "pair-spelled-out"],
+)
+def test_a_repeat_of_a_contraction_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+def test_a_repeat_of_a_contraction_reads_alike() -> None:
+    assert alike(["dunno", "dunno"], ["dunno"], ["i"], ["why"])
+    assert alike(["I'm", "fine", "I'm", "fine"], ["I'm", "fine"], ["so"], ["today"])
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("dunno", "dunno"), _said("don't", "know", "dunno")),
+        (_said("I", "do", "not", "know", "dunno", "why"), _said("I", "dunno", "dunno", "why")),
+    ],
+    ids=["contracted-then-not", "spelled-out-then-contracted"],
+)
+def test_a_repeat_written_two_ways_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("pl-please", "please"), _said("ple-please", "please")),
+        (_said("so", "pl-please", "please", "go"), _said("so", "ple-please", "please", "go")),
+    ],
+    ids=["at-the-start", "between-words"],
+)
+def test_false_starts_before_a_matched_repeat_are_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("José", "Jose"), _said("Jose", "Jose")),
+        (_said("José", "José"), _said("Jose", "José")),
+        (_said("we", "saw", "José", "Jose", "there"), _said("we", "saw", "Jose", "Jose", "there")),
+    ],
+    ids=["first-accented", "last-accented", "between-words"],
+)
+def test_a_repeat_with_one_copy_accented_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+def test_a_repeated_pair_holding_a_percent_is_no_spot() -> None:
+    # "5%" reads as two tokens, so the pair is three.
+    transcript = _said("fine", "said", "that", "go", "five", "percent")
+    reference = _said("fine", "said", "that", "go", "5%", "go", "5%")
+
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+def test_clauses_said_in_another_order_are_a_spot() -> None:
+    # The accents widen the spot to all three clauses, and each side says one twice.
+    accented = "José called María today.", "María called José today."
+    plain = "Jose called Maria today.", "Maria called Jose today."
+    transcript = _said(*" ".join([accented[0], *accented]).split())
+    reference = _said(*" ".join([*plain, plain[1]]).split())
+
+    assert find_spots(transcript, reference) == [Spot(range(11), range(11))]
+    assert find_spots(reference, transcript) == [Spot(range(11), range(11))]
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (
+            _said("we", "can", "cancel", "now", "now"),
+            _said("we", "can", "we", "can", "cancel", "now"),
+        ),
+        (_said("on", "not", "note", "it", "is"), _said("on", "not", "on", "not", "note", "it's")),
+    ],
+    ids=["pair", "pair-of-a-false-start"],
+)
+def test_a_repeat_before_a_false_start_is_no_spot(
     transcript: list[Word], reference: list[Word]
 ) -> None:
     assert find_spots(transcript, reference) == []
