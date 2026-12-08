@@ -174,8 +174,16 @@ class Fidelity(BaseModel):
     content_spans: list[ContentSpan] = Field(default_factory=list)
 
 
+def _spoken_words(text: str) -> list[str]:
+    return [word for word, _ in folded_words(spoken_values(_FRAGMENT.sub("", text)))]
+
+
+def _contains(words: list[str], part: list[str]) -> bool:
+    return bool(part) and any(words[i : i + len(part)] == part for i in range(len(words)))
+
+
 def _fold(text: str, glossary: Sequence[tuple[list[str], list[str]]]) -> list[str]:
-    words = [word for word, _ in folded_words(spoken_values(_FRAGMENT.sub("", text)))]
+    words = _spoken_words(text)
     for wrong, right in glossary:
         words = _replace(words, wrong, right)
     for filler, allowed in _FILLERS:
@@ -472,7 +480,8 @@ def check_fidelity(
     Allowed edits are taken out of both sides before aligning: the fillers the
     prompt lists, except a hedge or a "like" that carries meaning, stutter
     fragments, a run repeated in a row, case and punctuation, value rewrites
-    the number check accepts, glossary substitutions, and a restart: up to
+    the number check accepts, glossary substitutions (a pair written backward, the
+    right side of the input read as its left side, is not one), and a restart: up to
     `_REPEAT_WORDS` words of one turn deleted right beside the same word said
     again in that turn, judged once moves are settled. Words are matched
     with their speaker first, so a word repeated across a turn boundary pairs
@@ -516,10 +525,15 @@ def check_fidelity(
         for turn_id, (_, turn) in enumerate(sent, start=1)
         for word in _fold(turn.text, glossary)
     ]
+    # A pair folds the output only where the input held its left side: an output that
+    # writes the left side over an input that read the right side is a pair written
+    # backward, an edit to count.
+    heard = [_spoken_words(turn.text) for turn in request.turns]
+    applied = [pair for pair in glossary if any(_contains(words, pair[0]) for words in heard)]
     after: list[_Word] = [
         (label, word, index)
         for index, (label, line) in enumerate(_output_lines(text, final_speakers(request)))
-        for word in _fold(line, glossary)
+        for word in _fold(line, applied)
     ]
     findings = _Findings()
     leftovers: list[_Leftover] = []
