@@ -886,3 +886,23 @@ def test_a_contraction_before_a_word_it_begins_then_a_repeat_is_no_spot(
     # would make the same words differ.
     assert find_spots(transcript, reference) == []
     assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (
+            _said("dunno", "John", "mat", "do", "not", "note", "note", "dunno", "it", "today"),
+            _said("dunno", "John", "mat", "don't", "note", "dunno", "it", "today"),
+        ),
+        (_said("so", "kind", "of", "often", "often", "go"), _said("so", "kinda", "often", "go")),
+    ],
+    ids=["not", "of"],
+)
+def test_the_spelled_out_side_saying_the_next_word_twice_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    # Only the spelled-out spot holds the repeat's first copy, so "not" folding into "note" there
+    # would make the same words differ.
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
