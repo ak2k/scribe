@@ -501,6 +501,8 @@ def test_sides_from_replays_a_pick_and_asks_no_model(
     assert (params["pick_chunks"], params["pick_chunks_failed"], before["pick_chunks"]) == (0, 0, 1)
     same = ("pick_model", "pick_prompt_version", "pick_context_chars", "pick_unsure")
     assert {key: params[key] for key in same} == {key: before[key] for key in same}
+    assert params["pick_replayed_from"] == str(picked)
+    assert "pick_replayed_from" not in before
 
 
 def test_sides_from_a_pick_with_a_failed_chunk_says_how_many_spots_it_failed(
@@ -525,6 +527,99 @@ def test_sides_from_a_pick_with_a_failed_chunk_says_how_many_spots_it_failed(
     assert Transcript.load(out).words == Transcript.load(picked).words
 
 
+def test_sides_from_keeps_the_model_prompt_and_context_the_pick_was_made_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, reply=answering(_hat_then_unsure))
+    inputs, picked = _inputs(tmp_path), tmp_path / "meeting.picked.json"
+    context = "People at this meeting: Ann Lee"
+    command = ["pick", *map(str, inputs), "--model", "sonnet", "--context", context]
+    assert runner.invoke(app, [*command, "--out", str(picked)]).exit_code == 0
+    # A prompt version other than the current one, as a pick made before a prompt change holds.
+    loaded = Transcript.load(picked)
+    params = {**loaded.engine.params, "pick_prompt_version": "pick-0"}
+    loaded.model_copy(update={"engine": loaded.engine.model_copy(update={"params": params})}).dump(
+        picked
+    )
+    made = _patch(monkeypatch)
+    out = tmp_path / "replayed.json"
+
+    result = runner.invoke(
+        app,
+        [
+            "pick",
+            *map(str, inputs),
+            "--sides-from",
+            str(picked),
+            "--model",
+            "haiku",
+            "--out",
+            str(out),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert made == []
+    assert result.stderr.endswith(", as sonnet picked them with prompt pick-0\n")
+    replayed = Transcript.load(out).engine.params
+    assert (
+        replayed["pick_model"],
+        replayed["pick_prompt_version"],
+        replayed["pick_context_chars"],
+    ) == ("sonnet", "pick-0", len(context))
+
+
+def _guarded_and_restored(tmp_path: Path) -> list[Path]:
+    """Spot 1's reference reading is 5 words shorter, spot 2's 10 words longer."""
+
+    def timed(*spans: tuple[str, float]) -> list[Word]:
+        return [Word(text=text, start=start, end=start + 0.05, speaker=0) for text, start in spans]
+
+    between = [
+        (word, 3.0 + n) for n, word in enumerate(["we", "met", "the", "big", "brown", "fox"])
+    ]
+    six = [
+        (word, 1.0 + n / 10)
+        for n, word in enumerate(["one", "two", "three", "four", "five", "six"])
+    ]
+    eleven = [
+        (word, 10.0 + n / 12)
+        for n, word in enumerate(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"])
+    ]
+    said, heard = tmp_path / "sizes.transcript.json", tmp_path / "sizes.parakeet.json"
+    transcript(timed(("so", 0.0), *six, *between, ("dog", 10.0), ("today", 12.0))).dump(said)
+    words = timed(("so", 0.0), ("seven", 1.0), *between, *eleven, ("today", 12.0))
+    transcript(words, engine="parakeet-mlx").dump(heard)
+    return [said, heard]
+
+
+def test_sides_from_delivers_recorded_sides_the_guard_or_the_restore_would_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch(monkeypatch, reply=answering(choosing({"seven", "dog"})))
+    inputs, picked = _guarded_and_restored(tmp_path), tmp_path / "sizes.picked.json"
+    assert runner.invoke(app, ["pick", *map(str, inputs), "--out", str(picked)]).exit_code == 0
+    loaded = Transcript.load(picked)
+    record = cast("list[list[object]]", json.loads(str(loaded.engine.params["pick_record"])))
+    assert [row[4] for row in record] == ["guarded", "restored"]
+    record[0][4], record[1][4] = "reference", "transcript"
+    params = {**loaded.engine.params, "pick_record": json.dumps(record)}
+    loaded.model_copy(update={"engine": loaded.engine.model_copy(update={"params": params})}).dump(
+        picked
+    )
+    out = tmp_path / "replayed.json"
+
+    result = runner.invoke(
+        app, ["pick", *map(str, inputs), "--sides-from", str(picked), "--out", str(out)]
+    )
+
+    assert result.exit_code == 0, result.output
+    replayed = Transcript.load(out)
+    assert replayed.text == "so seven we met the big brown fox dog today"
+    counts = ("pick_to_reference", "pick_guarded", "pick_restored")
+    assert [replayed.engine.params[key] for key in counts] == [1, 0, 0]
+
+
 def _fewer(record: list[list[object]], _params: dict[str, object]) -> str:
     del record[1]
     return "the record holds 1 spots where these transcripts have 2"
@@ -538,6 +633,16 @@ def _other_reading(record: list[list[object]], _params: dict[str, object]) -> st
 def _moved(record: list[list[object]], _params: dict[str, object]) -> str:
     record[0][0] = 0.5
     return "its spot 1 is [0.5, 1.4"
+
+
+def _ended(record: list[list[object]], _params: dict[str, object]) -> str:
+    record[0][1] = 9.0
+    return "its spot 1 is [1.0, 9.0"
+
+
+def _other_said(record: list[list[object]], _params: dict[str, object]) -> str:
+    record[1][2] = "cat"
+    return 'its spot 2 is [5.0, 5.4, "cat", "bat"], where these transcripts have [5.0, 5.4, "mat", '
 
 
 def _unrecorded(_record: list[list[object]], params: dict[str, object]) -> str:
@@ -577,6 +682,8 @@ def _ears_malformed(_record: list[list[object]], params: dict[str, object]) -> s
         _fewer,
         _other_reading,
         _moved,
+        _ended,
+        _other_said,
         _unrecorded,
         _unnamed,
         _chars_true,
@@ -889,6 +996,7 @@ def test_sides_from_a_heard_pick_replays_the_picks_own_sides(
     # The pick's own record and counts, and no ear_* param: the ears did not run.
     params = dict(replayed.engine.params)
     assert params.pop("pick_chunks") == 0
+    assert params.pop("pick_replayed_from") == str(heard)
     assert params == {
         key: value for key, value in original.engine.params.items() if key != "pick_chunks"
     }
@@ -931,6 +1039,7 @@ def test_sides_from_a_heard_pick_with_audio_hears_the_picks_own_sides_again(
     counts = ("pick_to_reference", "pick_unsure")
     assert [params[key] for key in counts] == [before[key] for key in counts] == [1, 1]
     assert params["pick_record"] == Transcript.load(heard).engine.params["pick_record"]
+    assert params["pick_replayed_from"] == str(heard)
 
 
 @pytest.mark.parametrize(

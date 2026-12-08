@@ -129,6 +129,7 @@
               python
               pkgs.uv
               pkgs.gnumake
+              pkgs.gitleaks
             ];
 
             # uv's bundled python-build-standalone won't link on NixOS;
@@ -153,6 +154,7 @@
               editableVenv
               pkgs.uv
               pkgs.gnumake
+              pkgs.gitleaks
             ];
             env = {
               UV_NO_SYNC = "1";
@@ -219,6 +221,8 @@
                 nativeBuildInputs = [
                   pkgs.git
                   pkgs.bash
+                  # Runs the matrix's end-to-end leak scenarios.
+                  pkgs.gitleaks
                 ];
               }
               ''

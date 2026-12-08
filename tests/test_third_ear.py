@@ -251,22 +251,64 @@ def test_no_flip_goes_against_the_guard_or_the_restore(
     assert (params["ear_to_reference"], params["ear_to_transcript"]) == (0, 0)
 
 
-def test_guarded_and_restored_spots_are_never_heard() -> None:
+@pytest.mark.parametrize("unheard", ["guarded", "restored"])
+def test_guarded_and_restored_spots_are_never_heard(unheard: Side) -> None:
     said, heard = _timed("we saw the cat sat on the mat"), _timed("we saw the hat sat on the bat")
     spots = find_spots(said, heard)
-    picked: list[Side] = ["guarded", "unsure"]
-    text = ("we saw the cat sat on the bat",)
+    picked: list[Side] = [unheard, "unsure"]
+    # A second text, wrong at the spot heard, is read only if the unheard spot takes a text.
+    text = ("we saw the cat sat on the bat", "we saw the hat sat on the mat")
 
     windows = clips(transcript(said), transcript(heard), spots, picked)
     sides, params = vote(transcript(said), transcript(heard), spots, picked, _heard(text, text))
 
     assert windows == [clip(said, heard, spots[1], None)]
-    assert sides == ("guarded", "reference")
+    assert sides == (unheard, "reference")
     assert json.loads(str(params["ear_record"])) == [
-        ["guarded", [None, None], [None, None]],
+        [unheard, [None, None], [None, None]],
         ["unsure", ["bat", "bat"], ["reference", "reference"]],
     ]
     assert (params["ear_to_reference"], params["ear_to_transcript"]) == (1, 0)
+
+
+def test_each_spot_is_judged_on_its_own_clips_text() -> None:
+    said, heard = _timed("we saw the cat sat on the mat"), _timed("we saw the hat sat on the bat")
+    # Each clip holds both spots; only its own spot's reading differs from the transcript.
+    texts = ("we saw the hat sat on the mat", "we saw the cat sat on the bat")
+
+    sides, params = vote(
+        transcript(said),
+        transcript(heard),
+        find_spots(said, heard),
+        ["unsure", "unsure"],
+        _heard(texts, texts),
+    )
+
+    assert sides == ("reference", "reference")
+    assert json.loads(str(params["ear_record"])) == [
+        ["unsure", ["hat", "hat"], ["reference", "reference"]],
+        ["unsure", ["bat", "bat"], ["reference", "reference"]],
+    ]
+
+
+def test_a_slot_is_judged_with_the_words_matched_around_its_spot() -> None:
+    said, heard = _timed("we saw the cat sat down"), _timed("we saw the hat sat down")
+    # Read with the matched "sat down" after it, the second "sat" is a repeat, so "cat sat" is the
+    # transcript's "cat".
+    text = ("we saw the cat sat sat down",)
+
+    sides, params = vote(
+        transcript(said),
+        transcript(heard),
+        find_spots(said, heard),
+        ["reference"],
+        _heard(text, text),
+    )
+
+    assert sides == ("transcript",)
+    assert json.loads(str(params["ear_record"])) == [
+        ["reference", ["cat sat", "cat sat"], ["transcript", "transcript"]]
+    ]
 
 
 @pytest.mark.parametrize(
