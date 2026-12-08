@@ -389,6 +389,31 @@ def test_a_prompt_log_on_a_file_system_without_hard_links_still_moves_aside(
     assert _kept_prompts(tmp_path) == ["older"] * 10 + ["first"]
 
 
+def test_a_prompt_logged_after_the_log_is_deleted_during_a_move_aside_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 150)
+    log = tmp_path / "prompts.jsonl"
+    log.write_text('{"prompt": "older"}\n' * 10)
+    real = os.replace
+    racers: list[Callable[[], None]] = []
+
+    def replacing(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        # During the first hook's move aside, the user deletes the log and another hook runs.
+        if _first_hook() and not racers:
+            log.unlink()
+            racers.append(_race(tmp_path, monkeypatch, "b"))
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replacing)
+    _event(tmp_path, "s1", "UserPromptSubmit", prompt="a")
+    for finish in racers:
+        finish()
+
+    assert racers
+    assert sorted(_kept_prompts(tmp_path)) == ["a", "b"]
+
+
 def test_a_hook_that_sized_the_log_before_another_moved_it_aside_does_not_move_it_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
