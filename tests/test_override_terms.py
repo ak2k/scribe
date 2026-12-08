@@ -249,6 +249,22 @@ def test_a_bad_person_file_at_start_is_logged_and_serve_starts_without_it(
     }
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_an_unreadable_person_file_at_start_is_logged_and_serve_starts_without_it(
+    served: Served,
+) -> None:
+    served.person.write_text(GOOD, encoding="utf-8")
+    served.person.chmod(0o000)
+
+    result = served.start()
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count(f"cannot read terms file {served.person}") == 1
+    served.dictate()
+    assert served.keyterms() == ["herdr", "Alpha"]
+    assert _override(served)["state"] == "failed"
+
+
 def test_a_missing_person_file_at_start_means_no_person_terms(served: Served) -> None:
     result = served.start()
 
