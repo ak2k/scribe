@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 from scribe.parakeet import child_env
@@ -49,3 +50,56 @@ def test_a_child_environment_carries_a_canary() -> None:
     grepped = canary is not None and canary in script.read_text()
     assert carried, "no canary value reaches child_env()"
     assert grepped, "scripts/check-canary.sh does not grep for the passing canary"
+
+
+def _run_check(tmp_path: Path, uv_body: str, grep_exit: int | None = None) -> tuple[int, str]:
+    """Run check-canary.sh with a stub `uv` (and optionally a failing `grep`) first on PATH.
+
+    The canaries are removed from the child's environment, as they are before pytest's
+    fixtures run, so only what the script itself sets can reach the stub.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    uv = bin_dir / "uv"
+    _ = uv.write_text(f"#!/bin/sh\n{uv_body}\n")
+    uv.chmod(0o755)
+    if grep_exit is not None:
+        grep = bin_dir / "grep"
+        _ = grep.write_text(f"#!/bin/sh\nexit {grep_exit}\n")
+        grep.chmod(0o755)
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in (CANARY_NAME, getattr(conftest, "PASSING_CANARY_NAME", ""))
+    }
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    result = subprocess.run(  # noqa: S603  # a constant repo script, no shell
+        [str(ROOT / "scripts" / "check-canary.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # Only the exit status and which message the check gave leave this helper: the
+    # output holds the canary, and a failing assertion must not print it.
+    if "check-canary: could not read" in result.stderr:
+        said = "unreadable"
+    elif "check-canary: canary " in result.stderr:
+        said = "found"
+    else:
+        said = "nothing"
+    return result.returncode, said
+
+
+def test_output_before_the_fixtures_run_carries_the_canaries(tmp_path: Path) -> None:
+    rc, err = _run_check(tmp_path, 'echo "id[$SCRIBE_TEST_CANARY_API_KEY]"')
+    assert rc == 1, "a collection-time print of the secret-named canary passed the check"
+    assert err == "found", "the check did not name the canary it found"
+    rc, _ = _run_check(tmp_path / "lc", 'echo "id[$LC_SCRIBE_TEST_CANARY]"')
+    assert rc == 1, "a collection-time print of the passing canary passed the check"
+
+
+def test_an_unreadable_log_fails_the_check(tmp_path: Path) -> None:
+    rc, err = _run_check(tmp_path, "echo clean", grep_exit=2)
+    assert rc == 1, "a grep read error passed the check"
+    assert err == "unreadable", "the check did not say it could not read"
