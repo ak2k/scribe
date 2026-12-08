@@ -111,6 +111,18 @@ def test_a_glossary_substitution_is_not_counted_made_or_not() -> None:
     assert missed.content_edit_words == 0
 
 
+def test_a_glossary_pair_written_backward_is_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we toured the walter hoving home")],
+        glossary={"Walter Hobing Home": "Walter Hoving Home"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We toured the Walter Hobing Home.\n")
+
+    assert result.content_edit_words == 1
+    assert result.content_spans == [ContentSpan(turn=1, before="hoving", after="hobing")]
+
+
 def test_the_same_substitution_without_a_glossary_entry_is_counted() -> None:
     result = check_fidelity(
         _request([("Speaker 1", "we asked cloud about it")]), "Speaker 1: We asked Claude about it."
