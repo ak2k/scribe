@@ -53,7 +53,15 @@ cat >"$WORK/bin/uv" <<'EOF'
 #!/bin/sh
 exit 0
 EOF
-chmod +x "$WORK/bin/make" "$WORK/bin/nix" "$WORK/bin/uv"
+cat >"$WORK/bin/gitleaks" <<'EOF'
+#!/bin/sh
+echo "SHIM-GITLEAKS $*"
+exit "${SHIM_GITLEAKS_EXIT:-0}"
+EOF
+chmod +x "$WORK/bin/make" "$WORK/bin/nix" "$WORK/bin/uv" "$WORK/bin/gitleaks"
+# The real scanner, when installed, backs the end-to-end leak scenarios; the
+# shim shadows it everywhere else.
+REAL_GITLEAKS=$(command -v gitleaks || true)
 export PATH="$WORK/bin:$PATH"
 
 new_repo() { # new_repo <dir> — fresh repo carrying the gate files
@@ -113,6 +121,119 @@ if printf '%s' "$out" | grep -q "SHIM-NIX"; then
   bad "hook: no flake.nix skips nix gate"
 else
   check "hook: no flake.nix skips nix gate" 0 "SHIM-MAKE check" "$rc" "$out"
+fi
+
+# ---------- leak-scan scenarios ----------
+new_repo "$WORK/leak"
+cd "$WORK/leak"
+LBASE=$(git rev-parse HEAD)
+# A remote-tracking ref marks what the remote already has.
+git update-ref refs/remotes/origin/main "$LBASE"
+push_ref() { # push_ref <local-sha> <remote-sha> — one stdin record for the hook
+  printf 'refs/heads/main %s refs/heads/main %s\n' "$1" "$2"
+}
+TERMS="$WORK/private-terms"
+printf '# fleet names\n\n  \nsecrethost-7\nAcme Widgets\n' >"$TERMS"
+
+echo clean >clean.txt && git add clean.txt && git commit -qm clean
+LCLEAN=$(git rev-parse HEAD)
+out=$(push_ref "$LCLEAN" "$LBASE" | ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: gitleaks scans the pushed range" 0 "SHIM-GITLEAKS git --log-opts=$LBASE..$LCLEAN" "$rc" "$out"
+check "leak: missing term list warns once" 0 "private-term list not found" "$rc" "$out"
+if [ "$(printf '%s' "$out" | grep -c "private-term list not found")" = 1 ]; then
+  ok "leak: missing term list warns exactly once"
+else
+  bad "leak: missing term list warns exactly once"
+fi
+out=$(push_ref "$LCLEAN" "$LBASE" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: clean range with term list passes" 0 "SHIM-MAKE check" "$rc" "$out"
+if printf '%s' "$out" | grep -q "private-term list not found"; then
+  bad "leak: present term list does not warn"
+else
+  ok "leak: present term list does not warn"
+fi
+
+out=$(push_ref "$LCLEAN" "$LBASE" | SHIM_GITLEAKS_EXIT=1 ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: gitleaks finding refuses" 1 "gitleaks found" "$rc" "$out"
+if printf '%s' "$out" | grep -q "SHIM-MAKE"; then
+  bad "leak: gitleaks finding stops before make"
+else
+  ok "leak: gitleaks finding stops before make"
+fi
+
+out=$(push_ref "$LCLEAN" "$Z40" | ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: new ref scans commits on no remote" 0 "SHIM-GITLEAKS git --log-opts=$LCLEAN --not --remotes" "$rc" "$out"
+out=$(push_ref "$LCLEAN" "1234567890123456789012345678901234567890" | ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: unknown remote sha scans commits on no remote" 0 "SHIM-GITLEAKS git --log-opts=$LCLEAN --not --remotes" "$rc" "$out"
+out=$(./.githooks/pre-push </dev/null 2>&1) && rc=0 || rc=$?
+check "leak: manual run scans HEAD's unpushed commits" 0 "SHIM-GITLEAKS git --log-opts=HEAD --not --remotes" "$rc" "$out"
+
+echo "deploy to SECRETHOST-7 tonight" >term.txt && git add term.txt && git commit -qm term
+LTERM=$(git rev-parse HEAD)
+out=$(push_ref "$LTERM" "$LBASE" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: listed term in an added line refuses (any case)" 1 "private term" "$rc" "$out"
+if printf '%s' "$out" | grep -q "SHIM-MAKE"; then
+  bad "leak: term hit stops before make"
+else
+  ok "leak: term hit stops before make"
+fi
+mkdir -p "$HOME/.config/scribe"
+cp "$TERMS" "$HOME/.config/scribe/private-terms"
+out=$(push_ref "$LTERM" "$LBASE" | ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: default term list path is read" 1 "private term" "$rc" "$out"
+rm "$HOME/.config/scribe/private-terms"
+out=$(push_ref "$LTERM" "$LTERM" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term already on the remote is not rescanned" 0 "SHIM-MAKE check" "$rc" "$out"
+
+git rm -q term.txt && git commit -qm "drop the note"
+LDROP=$(git rev-parse HEAD)
+out=$(push_ref "$LDROP" "$LTERM" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term on a removed line passes" 0 "SHIM-MAKE check" "$rc" "$out"
+
+git commit -q --allow-empty -m "notes from Acme Widgets call"
+LMSG=$(git rev-parse HEAD)
+out=$(push_ref "$LMSG" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: listed term in a commit message refuses" 1 "private term" "$rc" "$out"
+
+git checkout -q -b pathcase "$LDROP"
+mkdir -p secrethost-7 && echo x >secrethost-7/readme && git add -A && git commit -qm "add dir"
+LPATH=$(git rev-parse HEAD)
+out=$(push_ref "$LPATH" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: listed term in a file path refuses" 1 "private term" "$rc" "$out"
+git checkout -q main
+
+# gitleaks absent: PATH without any directory that holds a gitleaks binary,
+# keeping the shims and whatever the hook needs from those directories.
+mkdir -p "$WORK/bin-nogl"
+ln -sf "$WORK/bin/make" "$WORK/bin/nix" "$WORK/bin/uv" "$WORK/bin-nogl/"
+nogl_path="$WORK/bin-nogl"
+IFS=: read -r -a path_dirs <<<"$PATH"
+for d in "${path_dirs[@]}"; do
+  [ -n "$d" ] && [ "$d" != "$WORK/bin" ] && [ ! -x "$d/gitleaks" ] && nogl_path="$nogl_path:$d"
+done
+for t in git bash sh cat grep sed mktemp rm head tr env; do
+  if ! PATH="$nogl_path" command -v "$t" >/dev/null 2>&1; then
+    ln -sf "$(command -v "$t")" "$WORK/bin-nogl/$t"
+  fi
+done
+out=$(push_ref "$LCLEAN" "$LBASE" | PATH="$nogl_path" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: missing gitleaks refuses" 1 "gitleaks not on PATH" "$rc" "$out"
+
+# End to end with the real scanner: a fake token is refused, a clean range is not.
+if [ -n "$REAL_GITLEAKS" ]; then
+  mkdir -p "$WORK/bin-realgl"
+  ln -sf "$REAL_GITLEAKS" "$WORK/bin-realgl/gitleaks"
+  git checkout -q -b tokcase "$LCLEAN"
+  # Assembled at run time so this file itself holds no token-shaped string.
+  printf 'token = "%s%s"\n' "ghp_" "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gI3kM5" >tok.txt
+  git add tok.txt && git commit -qm tok
+  LTOK=$(git rev-parse HEAD)
+  out=$(push_ref "$LTOK" "$LCLEAN" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: real gitleaks refuses a fake token" 1 "gitleaks found" "$rc" "$out"
+  out=$(push_ref "$LCLEAN" "$LBASE" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: real gitleaks passes a clean range" 0 "SHIM-MAKE check" "$rc" "$out"
+else
+  echo "note: gitleaks not installed — real-scanner scenarios not run" >&2
 fi
 
 # ---------- installer scenarios ----------
