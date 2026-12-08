@@ -213,6 +213,19 @@ out=$(push_ref "$LCTX1" "$LCTX0" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre
 check "leak: term on an unchanged context line passes" 0 "SHIM-MAKE check" "$rc" "$out"
 out=$(push_ref "$LCLEAN" "$LBASE" | SCRIBE_PRIVATE_TERMS="$WORK/no-such-file" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
 check "leak: term list override path absent warns" 0 "private-term list not found at $WORK/no-such-file" "$rc" "$out"
+# A grep that fails (exit 2: a read or write error) must refuse the push, not
+# leave the scan with a partial extract.
+mkdir -p "$WORK/failgrep"
+cat >"$WORK/failgrep/grep" <<EOF
+#!/bin/sh
+case "\$*" in "\$FAIL_GREP_ON"*) exit 2 ;; esac
+exec $(command -v grep) "\$@"
+EOF
+chmod +x "$WORK/failgrep/grep"
+out=$(push_ref "$LCLEAN" "$LBASE" | PATH="$WORK/failgrep:$PATH" FAIL_GREP_ON="-a -e ^+" SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: a failed added-line extract refuses" 1 "could not read the pushed commits" "$rc" "$out"
+out=$(push_ref "$LCLEAN" "$LBASE" | PATH="$WORK/failgrep:$PATH" FAIL_GREP_ON="-v -e" SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: a failed term-list read refuses" 1 "cannot read the private-term list" "$rc" "$out"
 # A term the merge itself adds (an evil merge) is scanned; one only a parent
 # carries is that parent's to answer for.
 git checkout -q -b mergecase "$LDROP"
