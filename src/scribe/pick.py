@@ -95,8 +95,11 @@ _CONTRACTIONS = {
 }
 # Written with an apostrophe these are contractions; without one they are words ("root
 # cause", "ask Em", "section K"). `norm_tokens` strips the apostrophe, so `_unclipped` expands
-# them first, for the comparison and the restore count alike.
+# them first for the comparison.
 _CLIPPED = {"cause": "because", "cos": "because", "em": "them", "til": "until"}
+# The restore counts words as said, so a bare form still counts as its expansion: "ya know" is a
+# filler pair and "cause because" a repeat.
+_COUNTED = {**_CLIPPED, "ya": "you", "k": "okay", "till": "until"}
 # The case fold is ASCII only: a Unicode one matches a dotless i or a long s, which no key holds.
 _CLIPPED_AT = re.compile(r"(?<![\w'])['\u2019](?ai:(cause|cos|em|til))(?!\w)")
 # `digitize` leaves ordinals as written, so "1st" and "first" would differ.
@@ -252,7 +255,7 @@ def _as_said(before: str, reading: str, after: str) -> int:
     twice running and a repeated pair count none, across the reading's edges as well.
     """
     pieces = [
-        _unclipped(piece.lower().translate(_HYPHENS)).replace("%", " percent")
+        piece.lower().translate(_HYPHENS).replace("%", " percent")
         for piece in (before, reading, after)
     ]
     spelled = _zeros(" ".join(pieces))
@@ -262,7 +265,9 @@ def _as_said(before: str, reading: str, after: str) -> int:
     said = [(token, own) for text, own in cut for token in norm_tokens(text)]
     # Fillers and repeats go before contractions expand as well as after: "dunno
     # dunno" is three words twice, and "you um know" a filler pair once "um" goes.
-    expanded = [(part, own) for token, own in _settled(said) for part in _parts(token)]
+    expanded = [
+        (part, own) for token, own in _settled(said) for part in _parts(_COUNTED.get(token, token))
+    ]
     return sum(own for _, own in _settled(expanded))
 
 

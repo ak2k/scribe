@@ -498,6 +498,8 @@ def test_the_restore_counts_a_dropped_passage_as_said(passage: str, put_in: bool
         "we paid you um know exactly five hundred dollars for the old car",
         "we paid you you know exactly five hundred dollars for this old car",
         "dunno you um know dunno we paid five hundred dollars in total",
+        "we paid ya know exactly five hundred dollars for the old car",
+        "we found the root cause because the old car broke down",
     ],
     ids=[
         "a-contraction-said-twice-running",
@@ -505,6 +507,8 @@ def test_the_restore_counts_a_dropped_passage_as_said(passage: str, put_in: bool
         "a-filler-inside-a-filler-pair",
         "a-word-repeated-inside-a-filler-pair",
         "a-filler-pair-split-between-a-repeated-contraction",
+        "a-filler-pair-written-ya-know",
+        "a-clip-written-bare-beside-its-expansion",
     ],
 )
 def test_the_restore_counts_no_repeat_or_filler_in_a_passage(passage: str) -> None:
