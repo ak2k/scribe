@@ -158,6 +158,13 @@ def test_one_word_written_apart_among_the_same_words_is_still_no_spot() -> None:
     assert find_spots(joined, apart) == []
 
 
+def test_a_word_split_off_as_an_article_is_a_spot() -> None:
+    joined = _said("my", "therapist", "called")
+    apart = _timed(("my", 0.0, 0.4), ("the", 1.0, 1.2), ("rapist", 1.2, 1.4), ("called", 2.0, 2.4))
+
+    assert find_spots(joined, apart) == [Spot(range(1, 2), range(1, 3))]
+
+
 def test_a_spot_holds_exactly_the_words_that_differ() -> None:
     transcript = _said("the", "cat", "sat", "on", "the", "mat")
     reference = _said("the", "hat", "sat", "on", "the", "mat")
