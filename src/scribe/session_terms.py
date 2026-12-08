@@ -609,11 +609,7 @@ def _append_prompt(path: Path, line: str) -> OSError | None:
         descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX)
-            held = os.fstat(descriptor)
-            try:
-                named = path.stat()
-            except FileNotFoundError:
-                continue
+            held, named = os.fstat(descriptor), path.stat()
             # Every move and append holds the lock of the file the log names, so a hook that
             # waited for the lock never sizes, moves or writes a file already moved aside.
             if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
