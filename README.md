@@ -389,12 +389,12 @@ when `--terms` is generated elsewhere: append `heard => written` and the next
 dictation uses it. Its aliases are tried before the terms file's and its terms
 are sent first; a term in both is sent once, spelled as yours spells it. It
 never stops serve: a missing file gives no terms, and one that is malformed,
-over 100 terms, over 1 MiB (1,048,576 bytes) or not a regular file logs an
-error and keeps its last good read. The next dictation re-reads it after any
-change the file system records, even one that keeps its size and modification
-time (`cp -p`, `rsync -t`) or a `chmod` that makes it readable. serve never
-writes it. `GET /health` shows its path, state (`ok`, `missing` or `failed`) and
-counts; `result.json` records its term count.
+over 100 terms, over 1 MiB (1,048,576 bytes), unreadable or not a regular file
+logs an error and keeps its last good read. The next dictation re-reads it
+after any change the file system records, even one that keeps its size and
+modification time (`cp -p`, `rsync -t`) or a `chmod` that makes it readable.
+serve never writes it. `GET /health` shows its path, state (`ok`, `missing` or
+`failed`) and counts; `result.json` records its term count.
 
 The words in VoiceInk's Dictionary come next, snapped the same way. VoiceInk
 sends them only to its built-in providers, never to a custom model, so serve

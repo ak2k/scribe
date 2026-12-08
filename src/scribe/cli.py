@@ -2903,6 +2903,9 @@ def serve_command(
         None,
         "--override-terms",
         metavar="FILE",
+        # Click checks readability before TermsFile sees the path; an unreadable file must
+        # not stop serve (it is logged as a failed read and retried when it changes).
+        readable=False,
         help="Your own terms file, ahead of --terms; never fatal, re-read when it changes.",
     ),
     keep: Path | None = typer.Option(
