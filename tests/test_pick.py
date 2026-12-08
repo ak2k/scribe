@@ -111,6 +111,18 @@ def test_a_word_a_contraction_is_also_written_as_is_a_spot(
 
 
 @pytest.mark.parametrize(
+    ("word", "clipped"),
+    [("Em", "\u2019em"), ("cause", "'cause"), ("cos", "'cos")],
+    ids=["em", "cause", "cos"],
+)
+def test_a_word_against_its_clipped_spelling_is_a_spot(word: str, clipped: str) -> None:
+    spot = [Spot(range(1, 2), range(1, 2))]
+
+    assert find_spots(_said("ask", word, "now"), _said("ask", clipped, "now")) == spot
+    assert find_spots(_said("ask", clipped, "now"), _said("ask", word, "now")) == spot
+
+
+@pytest.mark.parametrize(
     ("said", "heard"),
     [
         ("'cause", "because"),

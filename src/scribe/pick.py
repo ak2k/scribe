@@ -203,6 +203,10 @@ def _unclipped(text: str) -> str:
     return _CLIPPED_AT.sub(lambda found: " " + _CLIPPED[found[1].lower()] + " ", text)
 
 
+def _unclipped_words(words: Sequence[Word]) -> list[Word]:
+    return [word.model_copy(update={"text": _unclipped(word.text)}) for word in words]
+
+
 def _read(text: str) -> list[str]:
     """Split text into the tokens the comparison sees, before fillers go: "%" reads as "percent"."""
     return norm_tokens(digitize(_unclipped(text).replace("%", " percent")))
@@ -332,11 +336,14 @@ class _Alignment:
 
     @classmethod
     def of(cls, transcript: Sequence[Word], reference: Sequence[Word]) -> _Alignment:
+        # Aligned as compared: the name "Em" and "'em" do not match, and "'cause" and
+        # "because" do.
+        said_as, heard_as = _unclipped_words(transcript), _unclipped_words(reference)
         # Paired only within TOLERANCE_S, words a reference heard a second late
         # would go unmatched, and picking its reading would retime words both heard.
-        steps = align_words(transcript, reference, far_matches=True)
+        steps = align_words(said_as, heard_as, far_matches=True)
         # align_words consumes each transcript token once, in order.
-        tokens = iter([token for word in transcript for token in norm_tokens(word.text)])
+        tokens = iter([token for word in said_as for token in norm_tokens(word.text)])
         matched: list[str | None] = []
         for kind, word, _ in steps:
             token = None if word is None else next(tokens)
