@@ -996,6 +996,7 @@ def test_sides_from_a_heard_pick_replays_the_picks_own_sides(
     # The pick's own record and counts, and no ear_* param: the ears did not run.
     params = dict(replayed.engine.params)
     assert params.pop("pick_chunks") == 0
+    assert params.pop("pick_replayed_from") == str(heard)
     assert params == {
         key: value for key, value in original.engine.params.items() if key != "pick_chunks"
     }

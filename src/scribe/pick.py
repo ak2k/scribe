@@ -979,6 +979,7 @@ def replay_readings(
     model: str,
     version: str,
     context_chars: int,
+    replayed_from: str,
 ) -> Picking:
     """Take each spot's side from `record`, a pick_record of the same two transcripts; ask nothing.
 
@@ -990,6 +991,7 @@ def replay_readings(
         model: The model that picked `record`'s sides.
         version: The prompt version it was asked with.
         context_chars: How long the background it was given was.
+        replayed_from: The file `record` was read from, recorded as pick_replayed_from.
 
     Returns:
         The picking `pick_readings` returns for those sides, with no chunk:
@@ -1017,6 +1019,7 @@ def replay_readings(
     params = _params(
         reference, sides, (), model=model, version=version, context_chars=context_chars
     )
+    params["pick_replayed_from"] = replayed_from
     delivered = assemble(transcript, reference, spots, sides, params)
     return Picking(delivered, tuple(spots), tuple(sides), (), params)
 

@@ -2272,7 +2272,13 @@ def pick_command(
             )
             try:
                 picking = replay_readings(
-                    transcript, reference, record, model=model, version=version, context_chars=chars
+                    transcript,
+                    reference,
+                    record,
+                    model=model,
+                    version=version,
+                    context_chars=chars,
+                    replayed_from=str(sides_from),
                 )
             except InputValidationError as exc:
                 raise InputValidationError(f"--sides-from {sides_from}: {exc}") from exc
