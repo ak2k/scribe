@@ -16,7 +16,7 @@ import re
 import socket
 import tempfile
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -50,6 +50,8 @@ RETENTION = timedelta(days=7)
 # The most a remote host reads of `current.txt`, so the hook writes no more.
 MAX_FETCH_BYTES = 2**20
 LOG_LIMIT = 1024 * 1024
+# A prompts.jsonl past this many bytes moves aside to prompts.jsonl.1 before the next prompt.
+PROMPTS_LIMIT = 64 * 1024 * 1024
 
 # The events that are the operator's own activity, which rank a session.
 _ACTIVE_EVENTS = frozenset({"UserPromptSubmit", "SessionStart"})
@@ -566,16 +568,60 @@ def _replace_atomically(path: Path, text: str) -> None:
         raise
 
 
-def _append_line(path: Path, line: str) -> None:
+def _write_line(descriptor: int, line: str) -> None:
     data = memoryview(f"{line}\n".encode(errors="backslashreplace"))
+    while data:
+        data = data[os.write(descriptor, data) :]
+
+
+def _append_line(path: Path, line: str) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         # The lock keeps two sessions' lines whole even if a write comes back short.
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        while data:
-            data = data[os.write(descriptor, data) :]
+        _write_line(descriptor, line)
     finally:
         os.close(descriptor)
+
+
+def _rotate_prompts(path: Path, line: str) -> None:
+    """Start a new prompt log holding `line`, moving the old one aside over the last."""
+    # The successor is written before anything moves, so with no inode or block left for it
+    # the old log stays and takes the line in its last block. Its name is fixed and visible,
+    # so a move cut short leaves no hidden copy of a prompt, and the next move reuses it.
+    successor = path.with_name(path.name + ".new")
+    try:
+        descriptor = os.open(successor, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            _write_line(descriptor, line)
+        finally:
+            os.close(descriptor)
+        path.replace(path.with_name(path.name + ".1"))
+        successor.replace(path)
+    except BaseException:
+        successor.unlink(missing_ok=True)
+        raise
+
+
+def _append_prompt(path: Path, line: str) -> OSError | None:
+    """Append `line` to the prompt log, first moving a log past `PROMPTS_LIMIT` aside.
+
+    Returns why a due move failed; the line is logged either way.
+    """
+    with ExitStack() as stack:
+        try:
+            # Every hook sizes, moves and appends under this lock on a file that never moves,
+            # so none can make or write a log while another moves it.
+            stack.enter_context(_locked(path.with_name(f".{path.name}.lock")))
+            with suppress(FileNotFoundError):
+                if path.stat().st_size > PROMPTS_LIMIT:
+                    _rotate_prompts(path, line)
+                    return None
+        except OSError as exc:
+            _append_line(path, line)
+            return exc
+        _append_line(path, line)
+        return None
 
 
 def log_failure(terms_dir: Path, now: datetime, message: str) -> None:
@@ -708,9 +754,13 @@ def run_hook(
             "prompt": hook.prompt,
         }
         try:
-            _append_line(state / "prompts.jsonl", json.dumps(entry))
+            unmoved = _append_prompt(state / "prompts.jsonl", json.dumps(entry))
         except Exception as exc:  # noqa: BLE001 - a lost prompt line must not cost the terms
             log_failure(terms_dir, now, f"prompt log: {type(exc).__name__}: {exc}")
+        else:
+            if unmoved is not None:
+                detail = f"{type(unmoved).__name__}: {unmoved}"
+                log_failure(terms_dir, now, f"prompt log rotation: {detail}")
     try:
         (terms_dir / "sessions").mkdir(parents=True, exist_ok=True)
         record_path = terms_dir / "sessions" / f"{hook.session_id}.json"

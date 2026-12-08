@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import gzip
 import json
 import os
+import signal
 import string
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -13,7 +18,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
-from typing import IO
+from typing import IO, TYPE_CHECKING
 
 import pytest
 from hypothesis import given
@@ -43,6 +48,9 @@ from scribe.session_terms import (
 )
 from scribe.vocab import parse_terms
 from scribe.xai_stt import check_keyterms
+
+if TYPE_CHECKING:
+    from collections.abc import Buffer, Callable
 
 runner = CliRunner()
 NOW = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
@@ -211,6 +219,310 @@ def test_hook_logs_the_prompt_as_one_private_line(tmp_path: Path) -> None:
         "prompt": "now check DictationBox please",
     }
     assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_prompt_log_past_its_limit_moves_aside_as_the_one_kept_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100, raising=False)
+    state = tmp_path / "state"
+    state.mkdir()
+    log = state / "prompts.jsonl"
+    full = '{"prompt": "older"}\n' * 10
+    log.write_text(full)
+    (state / "prompts.jsonl.1").write_text('{"prompt": "oldest"}\n')
+    payload = _payload(_transcript(tmp_path), tmp_path)
+
+    run_hook(payload.encode(), state=state, now=NOW, clock=lambda: NOW, host="box")
+
+    assert (state / "prompts.jsonl.1").read_text() == full
+    lines = log.read_text().splitlines()
+    assert [json.loads(line)["prompt"] for line in lines] == ["now check DictationBox please"]
+    assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_prompt_log_of_exactly_64_mib_is_appended_to_and_moves_aside_past_it(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    log, moved = state / "prompts.jsonl", state / "prompts.jsonl.1"
+    with log.open("wb") as handle:
+        handle.truncate(64 * 1024 * 1024)
+    payload = _payload(_transcript(tmp_path), tmp_path).encode()
+
+    run_hook(payload, state=state, now=NOW, clock=lambda: NOW, host="box")
+    appended = log.stat().st_size
+
+    assert not moved.exists()
+    assert appended > 64 * 1024 * 1024
+
+    run_hook(payload, state=state, now=NOW, clock=lambda: NOW, host="box")
+
+    assert moved.exists()
+    assert moved.stat().st_size == appended
+    assert len(log.read_text().splitlines()) == 1
+
+
+def test_a_prompt_log_that_cannot_move_aside_still_takes_the_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    state = tmp_path / "state"
+    (state / "prompts.jsonl.1").mkdir(parents=True)
+    log = state / "prompts.jsonl"
+    log.write_text('{"prompt": "older"}\n' * 10)
+    payload = _payload(_transcript(tmp_path), tmp_path)
+
+    run_hook(payload.encode(), state=state, now=NOW, clock=lambda: NOW, host="box")
+
+    prompts = [json.loads(line)["prompt"] for line in log.read_text().splitlines()]
+    assert prompts == ["older"] * 10 + ["now check DictationBox please"]
+    assert "IsADirectoryError" in (state / "terms" / "hook.log").read_text()
+
+
+def test_hook_command_prints_nothing_and_exits_zero_when_the_prompt_log_cannot_move_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    state = tmp_path / "scribe"
+    (state / "prompts.jsonl.1").mkdir(parents=True)
+    (state / "prompts.jsonl").write_text('{"prompt": "older"}\n' * 10)
+
+    result = runner.invoke(app, ["terms", "hook"], input=_payload(_transcript(tmp_path), tmp_path))
+
+    assert (result.exit_code, result.output) == (0, "")
+    log = (state / "terms" / "hook.log").read_text().splitlines()
+    assert len(log) == 1
+    assert "IsADirectoryError" in log[0]
+
+
+def _kept_prompts(state: Path) -> list[str]:
+    logs = [state / "prompts.jsonl.1", state / "prompts.jsonl"]
+    return [
+        json.loads(line)["prompt"]
+        for log in logs
+        if log.exists()
+        for line in log.read_text().splitlines()
+    ]
+
+
+def _race(state: Path, monkeypatch: pytest.MonkeyPatch, prompt: str) -> Callable[[], None]:
+    """Start a hook for `prompt` and return once it ends or would wait for a lock.
+
+    A hook that would wait is held until the returned call, which lets it finish.
+    """
+    real = fcntl.flock
+    settled, go = threading.Event(), threading.Event()
+
+    def flock(descriptor: int, operation: int) -> None:
+        if threading.current_thread() is not racer or operation & fcntl.LOCK_NB:
+            real(descriptor, operation)
+            return
+        try:
+            real(descriptor, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            settled.set()
+            go.wait()
+            real(descriptor, operation)
+
+    def run() -> None:
+        try:
+            _event(state, "s2", "UserPromptSubmit", prompt=prompt)
+        finally:
+            settled.set()
+
+    racer = threading.Thread(target=run)
+    monkeypatch.setattr(fcntl, "flock", flock)
+    racer.start()
+    assert settled.wait(timeout=30)
+
+    def finish() -> None:
+        go.set()
+        racer.join()
+
+    return finish
+
+
+def _first_hook() -> bool:
+    return threading.current_thread() is threading.main_thread()
+
+
+def test_a_prompt_in_flight_while_the_log_moves_aside_twice_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 10)
+    real = os.open
+    racers: list[Callable[[], None]] = []
+
+    def opening(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        descriptor = real(path, flags, mode)
+        # The first hook holds the log open while three more hooks append, and two move it aside.
+        if Path(path).name == "prompts.jsonl" and _first_hook() and not racers:
+            racers.extend(_race(tmp_path, monkeypatch, p) for p in ("second", "third", "fourth"))
+        return descriptor
+
+    monkeypatch.setattr(os, "open", opening)
+    _event(tmp_path, "s1", "UserPromptSubmit", prompt="first")
+    kept = _kept_prompts(tmp_path)
+    for finish in racers:
+        finish()
+
+    assert racers
+    assert "first" in kept
+
+
+def test_a_prompt_log_on_a_file_system_without_hard_links_still_moves_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    full = '{"prompt": "older"}\n' * 10
+    (tmp_path / "prompts.jsonl").write_text(full)
+
+    def no_hard_links(*_: object, **__: object) -> None:
+        raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(os, "link", no_hard_links)
+    _event(tmp_path, "s1", "UserPromptSubmit", prompt="first")
+
+    moved = tmp_path / "prompts.jsonl.1"
+    assert moved.exists()
+    assert moved.read_text() == full
+    assert _kept_prompts(tmp_path) == ["older"] * 10 + ["first"]
+
+
+def test_a_prompt_logged_after_the_log_is_deleted_during_a_move_aside_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 150)
+    log = tmp_path / "prompts.jsonl"
+    log.write_text('{"prompt": "older"}\n' * 10)
+    real = os.replace
+    racers: list[Callable[[], None]] = []
+
+    def replacing(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        # During the first hook's move aside, the user deletes the log and another hook runs.
+        if _first_hook() and not racers:
+            log.unlink()
+            racers.append(_race(tmp_path, monkeypatch, "b"))
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replacing)
+    _event(tmp_path, "s1", "UserPromptSubmit", prompt="a")
+    for finish in racers:
+        finish()
+
+    assert racers
+    assert sorted(_kept_prompts(tmp_path)) == ["a", "b"]
+
+
+def test_a_hook_that_sized_the_log_before_another_moved_it_aside_does_not_move_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 300)
+    full = '{"prompt": "older"}\n' * 20
+    (tmp_path / "prompts.jsonl").write_text(full)
+    real = os.stat
+    racers: list[Callable[[], None]] = []
+
+    def sizing(path: str | os.PathLike[str], **options: bool) -> os.stat_result:
+        result = real(path, **options)
+        # The first hook has the log's size; a second hook runs until it ends or waits on a lock.
+        if Path(path).name == "prompts.jsonl" and _first_hook() and not racers:
+            racers.append(_race(tmp_path, monkeypatch, "b"))
+        return result
+
+    monkeypatch.setattr(os, "stat", sizing)
+    _event(tmp_path, "s1", "UserPromptSubmit", prompt="a")
+    for finish in racers:
+        finish()
+
+    assert racers
+    assert (tmp_path / "prompts.jsonl.1").read_text() == full
+    assert sorted(_kept_prompts(tmp_path)) == sorted(["older"] * 20 + ["a", "b"])
+
+
+def test_a_prompt_log_due_to_move_aside_when_no_new_file_can_be_made_keeps_every_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    (tmp_path / "prompts.jsonl").write_text('{"prompt": "older"}\n' * 10)
+    real = os.open
+
+    def at_inode_quota(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        # An existing file still opens; a new one cannot be made.
+        if flags & os.O_CREAT and not Path(path).exists():
+            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT), str(path))
+        return real(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", at_inode_quota)
+    for prompt in ("first", "second"):
+        _event(tmp_path, "s1", "UserPromptSubmit", prompt=prompt)
+
+    assert _kept_prompts(tmp_path) == ["older"] * 10 + ["first", "second"]
+
+
+def test_a_prompt_log_due_to_move_aside_on_a_full_disk_keeps_every_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    (tmp_path / "prompts.jsonl").write_text('{"prompt": "older"}\n' * 10)
+    real = os.write
+
+    def on_a_full_disk(descriptor: int, data: Buffer) -> int:
+        # The log's last block has room for a few lines; a new file gets no block.
+        if os.fstat(descriptor).st_size == 0:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real(descriptor, data)
+
+    monkeypatch.setattr(os, "write", on_a_full_disk)
+    for prompt in ("first", "second"):
+        _event(tmp_path, "s1", "UserPromptSubmit", prompt=prompt)
+
+    assert _kept_prompts(tmp_path) == ["older"] * 10 + ["first", "second"]
+
+
+_KILLED_AT_A_RENAME = """
+import os, signal, sys
+from datetime import UTC, datetime
+from pathlib import Path
+from scribe import session_terms
+
+session_terms.PROMPTS_LIMIT = 100
+real, renames = os.replace, []
+
+def replace(*args, **kwargs):
+    renames.append(args)
+    if len(renames) == int(sys.argv[2]):
+        os.kill(os.getpid(), signal.SIGKILL)
+    real(*args, **kwargs)
+
+os.replace = replace
+now = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
+state = Path(sys.argv[1])
+session_terms.run_hook(sys.stdin.buffer.read(), state=state, now=now, clock=lambda: now, host="box")
+"""
+
+
+@pytest.mark.parametrize("rename", [1, 2])
+def test_a_move_aside_cut_short_leaves_no_hidden_copy_of_a_prompt(
+    tmp_path: Path, rename: int
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "prompts.jsonl").write_text('{"prompt": "older"}\n' * 10)
+
+    child = subprocess.run(  # noqa: S603 - runs this interpreter on a fixed script
+        [sys.executable, "-c", _KILLED_AT_A_RENAME, str(state), str(rename)],
+        input=_payload(_transcript(tmp_path), tmp_path).encode(),
+        capture_output=True,
+        check=False,
+    )
+
+    assert child.returncode == -signal.SIGKILL
+    hidden = [p.name for p in state.iterdir() if p.name.startswith(".") and p.stat().st_size]
+    assert hidden == []
 
 
 def test_other_events_log_no_prompt_but_still_update_terms(tmp_path: Path) -> None:
