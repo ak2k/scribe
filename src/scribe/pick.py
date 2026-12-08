@@ -100,8 +100,10 @@ _CLIPPED = {"cause": "because", "cos": "because", "em": "them", "til": "until"}
 # The restore counts words as said, so a bare form still counts as its expansion: "ya know" is a
 # filler pair and "cause because" a repeat.
 _COUNTED = {**_CLIPPED, "ya": "you", "k": "okay", "till": "until"}
-# The case fold is ASCII only: a Unicode one matches a dotless i or a long s, which no key holds.
-_CLIPPED_AT = re.compile(r"(?<![\w'])['\u2019](?ai:(cause|cos|em|til))(?!\w)")
+# Any run of single quotes is the apostrophe: an opening quote can stand before it, and
+# autocorrect writes it as a left quote. The case fold is ASCII only: a Unicode one matches a
+# dotless i or a long s, which no key holds.
+_CLIPPED_AT = re.compile(r"(?<![\w'\u2018\u2019])['\u2018\u2019]+(?ai:(cause|cos|em|til))(?!\w)")
 # `digitize` leaves ordinals as written, so "1st" and "first" would differ.
 _ORDINALS = {
     "1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth",

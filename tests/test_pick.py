@@ -118,8 +118,11 @@ def test_a_word_a_contraction_is_also_written_as_is_a_spot(
         ("'cos", "because"),
         ("'Em", "them"),
         ("'til", "until"),
+        ("''cause", "'because"),
+        ("'\u2019em", "'them"),
+        ("\u2018cause", "because"),
     ],
-    ids=["cause", "curly", "cos", "em", "til"],
+    ids=["cause", "curly", "cos", "em", "til", "after-a-quote", "curly-after-a-quote", "left-quote"],
 )
 def test_a_contraction_written_with_its_apostrophe_is_no_spot(said: str, heard: str) -> None:
     assert find_spots(_said("so", said, "now"), _said("so", heard, "now")) == []
