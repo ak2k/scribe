@@ -121,11 +121,11 @@ else
       # lines, new paths) counts, so with -U0 no unchanged context line or
       # removed line can trip the check. --cc shows what a merge itself adds.
       # shellcheck disable=SC2086
-      git log --no-color --format='commit %H%n%an <%ae>%n%cn <%ce>%n%n%B' $range >>"$scan_dir/log" &&
-        git log -p -U0 --cc --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch" || {
+      if ! git log --no-color --format='commit %H%n%an <%ae>%n%cn <%ce>%n%n%B' $range >>"$scan_dir/log" ||
+        ! git log -p -U0 --cc --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch"; then
         echo "pre-push: could not read the pushed commits ($range) for the private-term check — $BYPASS" >&2
         exit 1
-      }
+      fi
       grep -e '^commit ' -e '^+' -e '^rename to ' -e '^copy to ' -e '^Binary files ' \
         "$scan_dir/patch" >>"$scan_dir/log" || true
     done
