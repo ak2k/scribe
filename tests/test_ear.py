@@ -844,23 +844,23 @@ def test_a_text_that_is_not_a_string_is_an_ear_error(text: object) -> None:
         parse_output(COHERE, raw, 1)
 
 
-def test_a_long_report_keeps_its_start_and_its_end() -> None:
+def test_a_long_report_keeps_its_start_and_its_end(tmp_path: Path) -> None:
     kept = ear_module._EXCERPT_CHARS  # pyright: ignore[reportPrivateUsage]  # where a report is cut
     head, middle, tail = "h" * (kept + 1), "m" * kept, "t" * (kept + 1)
     fake = FakeWorker(answer, returncode=1, stderr=f"{head}{middle}{tail}")
 
     with pytest.raises(EarError) as caught:
-        _ears(fake).hear(Path(__file__), [(0.0, 3.0)])
+        _ears(fake).hear(_audio(tmp_path), [(0.0, 3.0)])
 
     assert str(caught.value) == f"cohere-transcribe exited 1: {head[:kept]} ... {tail[-kept:]}"
 
 
-def test_a_report_of_twice_the_kept_length_is_whole() -> None:
+def test_a_report_of_twice_the_kept_length_is_whole(tmp_path: Path) -> None:
     kept = ear_module._EXCERPT_CHARS  # pyright: ignore[reportPrivateUsage]  # where a report is cut
     report = "h" * kept + "t" * kept
     fake = FakeWorker(answer, returncode=1, stderr=report)
 
     with pytest.raises(EarError) as caught:
-        _ears(fake).hear(Path(__file__), [(0.0, 3.0)])
+        _ears(fake).hear(_audio(tmp_path), [(0.0, 3.0)])
 
     assert str(caught.value) == f"cohere-transcribe exited 1: {report}"
