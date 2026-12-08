@@ -33,7 +33,7 @@ from scribe.ear import (
     parse_output,
 )
 from scribe.errors import EarError
-from tests.child_env_cases import ALL_BUT_THE_WORKER, TOKENS
+from tests.child_env_cases import ALL_BUT_THE_WORKER, DROPPED, KEPT, TOKENS
 from tests.diarizer_fakes import FFMPEG, TOKEN, UVX, FakeWorker, found, full_disk
 
 if TYPE_CHECKING:
@@ -319,6 +319,7 @@ def test_a_failed_run_is_one_ear_error_naming_its_cause(
 
     assert expected in str(caught.value)
     assert "\n" not in str(caught.value)
+    assert not Path(fake.calls[0][-1]).parent.exists()
 
 
 def _nothing(_name: str) -> str | None:
@@ -761,3 +762,105 @@ def test_only_the_recognizers_asked_for_run(tmp_path: Path) -> None:
 
     assert [json.loads(raw)["name"] for raw in fake.requests] == ["qwen3-asr"]
     assert [ear.recognizer for ear in heard] == [QWEN]
+
+
+def _second_fails(bad: FakeWorker) -> tuple[FakeWorker, LocalEars]:
+    """Ears whose first worker answers and whose second, Qwen's, runs as `bad` says."""
+    good = FakeWorker(answer)
+
+    def run(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        chosen = bad if argv[-2].endswith(f"{QWEN.name}.json") else good
+        return chosen.run(argv, env=env, timeout=timeout)
+
+    return good, LocalEars(run=run, which=found, host=lambda: ("Darwin", "arm64"))
+
+
+@pytest.mark.parametrize(
+    ("bad", "expected"),
+    [
+        (
+            FakeWorker(answer, returncode=1, stderr=f"{FAILED}OSError: not cached\n"),
+            "qwen3-asr exited 1: OSError: not cached",
+        ),
+        (FakeWorker(lambda _: None), "qwen3-asr exited 0 without writing an answer"),
+        (FakeWorker(lambda i: answer(i, texts=[])), "qwen3-asr heard 0 of 1 clips"),
+        (
+            FakeWorker(answer, error=subprocess.TimeoutExpired(["uvx"], 1.0)),
+            f"qwen3-asr did not finish within {DEFAULT_TIMEOUT_S:g} s",
+        ),
+    ],
+    ids=["exit", "no-answer", "count", "timeout"],
+)
+def test_the_second_workers_failure_names_it_and_leaves_no_working_directory(
+    tmp_path: Path, bad: FakeWorker, expected: str
+) -> None:
+    good, ears = _second_fails(bad)
+
+    with pytest.raises(EarError) as caught:
+        ears.hear(_audio(tmp_path), [(0.0, 3.0)])
+
+    assert expected in str(caught.value)
+    assert COHERE.name not in str(caught.value)
+    assert [json.loads(raw)["name"] for raw in good.requests] == [COHERE.name]
+    assert not Path(good.calls[0][-1]).parent.exists()
+
+
+@pytest.mark.parametrize("name", DROPPED)
+def test_no_child_is_given(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(name, "secret")
+    fake = FakeWorker(answer)
+
+    _ears(fake).hear(_audio(tmp_path), [(1.0, 4.0)])
+
+    assert [name in env for env in fake.envs] == [False, False, False]
+
+
+@pytest.mark.parametrize("name", KEPT)
+def test_every_child_is_given(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(name, str(tmp_path))
+    fake = FakeWorker(answer)
+
+    _ears(fake).hear(_audio(tmp_path), [(1.0, 4.0)])
+
+    assert [name in env for env in fake.envs] == [True, True, True]
+
+
+@pytest.mark.parametrize("runtime", ["NaN", "Infinity", "-Infinity"])
+def test_a_runtime_that_is_not_finite_is_an_ear_error(runtime: str) -> None:
+    raw = json.dumps(answer([[0.0, 1.0]], runtime_s=0.0)).replace("0.0", runtime, 1)
+    assert f'"runtime_s": {runtime}' in raw
+
+    with pytest.raises(EarError, match=r"\(at runtime_s\)"):
+        parse_output(COHERE, raw.encode(), 1)
+
+
+@pytest.mark.parametrize("text", [1, None, ["heard"], {"text": "heard"}])
+def test_a_text_that_is_not_a_string_is_an_ear_error(text: object) -> None:
+    raw = json.dumps(answer([[0.0, 1.0]], texts=[text])).encode()
+
+    with pytest.raises(EarError, match=r"\(at texts\.0\)"):
+        parse_output(COHERE, raw, 1)
+
+
+def test_a_long_report_keeps_its_start_and_its_end() -> None:
+    kept = ear_module._EXCERPT_CHARS  # pyright: ignore[reportPrivateUsage]  # where a report is cut
+    head, middle, tail = "h" * (kept + 1), "m" * kept, "t" * (kept + 1)
+    fake = FakeWorker(answer, returncode=1, stderr=f"{head}{middle}{tail}")
+
+    with pytest.raises(EarError) as caught:
+        _ears(fake).hear(Path(__file__), [(0.0, 3.0)])
+
+    assert str(caught.value) == f"cohere-transcribe exited 1: {head[:kept]} ... {tail[-kept:]}"
+
+
+def test_a_report_of_twice_the_kept_length_is_whole() -> None:
+    kept = ear_module._EXCERPT_CHARS  # pyright: ignore[reportPrivateUsage]  # where a report is cut
+    report = "h" * kept + "t" * kept
+    fake = FakeWorker(answer, returncode=1, stderr=report)
+
+    with pytest.raises(EarError) as caught:
+        _ears(fake).hear(Path(__file__), [(0.0, 3.0)])
+
+    assert str(caught.value) == f"cohere-transcribe exited 1: {report}"
