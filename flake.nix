@@ -221,7 +221,8 @@
                 nativeBuildInputs = [
                   pkgs.git
                   pkgs.bash
-                  # Runs the matrix's end-to-end leak scenarios.
+                  # Runs the matrix's end-to-end leak scenarios and
+                  # check-gitleaks-scope.sh.
                   pkgs.gitleaks
                 ];
               }
@@ -232,6 +233,7 @@
                 # unsandboxed uv-path run execs them.
                 patchShebangs repo/.githooks repo/scripts
                 cd repo && bash ./scripts/check-gate.sh
+                bash ./scripts/check-gitleaks-scope.sh
                 touch $out
               '';
           # The test suite run against `src/` inside the closure. `PYTHONPATH=src`
