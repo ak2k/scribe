@@ -460,6 +460,7 @@ def test_a_restored_reading_carries_no_speaker_and_no_other_word_changes(
         model="opus",
         version=PICK_PROMPT_VERSION,
         context_chars=0,
+        replayed_from="picked.json",
     )
     assert replayed.transcript.words == words
 
