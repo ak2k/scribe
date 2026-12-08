@@ -165,6 +165,20 @@ def test_a_word_split_off_as_an_article_is_a_spot() -> None:
     assert find_spots(joined, apart) == [Spot(range(1, 2), range(1, 3))]
 
 
+@pytest.mark.parametrize(
+    ("before", "word", "article", "rest", "after"),
+    [("kept", "apart", "a", "part", "today"), ("met", "another", "an", "other", "friend")],
+    ids=["a-part", "an-other"],
+)
+def test_a_word_split_off_as_a_or_an_is_a_spot(
+    before: str, word: str, article: str, rest: str, after: str
+) -> None:
+    joined = _said(before, word, after)
+    apart = _timed((before, 0.0, 0.4), (article, 1.0, 1.2), (rest, 1.2, 1.4), (after, 2.0, 2.4))
+
+    assert find_spots(joined, apart) == [Spot(range(1, 2), range(1, 3))]
+
+
 def test_a_spot_holds_exactly_the_words_that_differ() -> None:
     transcript = _said("the", "cat", "sat", "on", "the", "mat")
     reference = _said("the", "hat", "sat", "on", "the", "mat")
