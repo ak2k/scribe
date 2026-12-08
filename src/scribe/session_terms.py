@@ -587,17 +587,19 @@ def _append_line(path: Path, line: str) -> None:
 def _rotate_prompts(path: Path, line: str) -> None:
     """Start a new prompt log holding `line`, moving the old one aside over the last."""
     # The successor is written before anything moves, so with no inode or block left for it
-    # the old log stays and takes the line in its last block.
-    descriptor, fresh = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    # the old log stays and takes the line in its last block. Its name is fixed and visible,
+    # so a move cut short leaves no hidden copy of a prompt, and the next move reuses it.
+    successor = path.with_name(path.name + ".new")
     try:
+        descriptor = os.open(successor, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             _write_line(descriptor, line)
         finally:
             os.close(descriptor)
         path.replace(path.with_name(path.name + ".1"))
-        Path(fresh).replace(path)
+        successor.replace(path)
     except BaseException:
-        Path(fresh).unlink(missing_ok=True)
+        successor.unlink(missing_ok=True)
         raise
 
 

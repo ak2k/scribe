@@ -7,7 +7,10 @@ import fcntl
 import gzip
 import json
 import os
+import signal
 import string
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -482,6 +485,48 @@ def test_a_prompt_log_due_to_move_aside_on_a_full_disk_keeps_every_prompt(
         _event(tmp_path, "s1", "UserPromptSubmit", prompt=prompt)
 
     assert _kept_prompts(tmp_path) == ["older"] * 10 + ["first", "second"]
+
+
+_KILLED_AT_A_RENAME = """
+import os, signal, sys
+from datetime import UTC, datetime
+from pathlib import Path
+from scribe import session_terms
+
+session_terms.PROMPTS_LIMIT = 100
+real, renames = os.replace, []
+
+def replace(*args, **kwargs):
+    renames.append(args)
+    if len(renames) == int(sys.argv[2]):
+        os.kill(os.getpid(), signal.SIGKILL)
+    real(*args, **kwargs)
+
+os.replace = replace
+now = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
+state = Path(sys.argv[1])
+session_terms.run_hook(sys.stdin.buffer.read(), state=state, now=now, clock=lambda: now, host="box")
+"""
+
+
+@pytest.mark.parametrize("rename", [1, 2])
+def test_a_move_aside_cut_short_leaves_no_hidden_copy_of_a_prompt(
+    tmp_path: Path, rename: int
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "prompts.jsonl").write_text('{"prompt": "older"}\n' * 10)
+
+    child = subprocess.run(  # noqa: S603 - runs this interpreter on a fixed script
+        [sys.executable, "-c", _KILLED_AT_A_RENAME, str(state), str(rename)],
+        input=_payload(_transcript(tmp_path), tmp_path).encode(),
+        capture_output=True,
+        check=False,
+    )
+
+    assert child.returncode == -signal.SIGKILL
+    hidden = [p.name for p in state.iterdir() if p.name.startswith(".") and p.stat().st_size]
+    assert hidden == []
 
 
 def test_other_events_log_no_prompt_but_still_update_terms(tmp_path: Path) -> None:
