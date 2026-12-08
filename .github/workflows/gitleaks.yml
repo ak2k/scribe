@@ -38,5 +38,12 @@ jobs:
           echo "${sha256}  /tmp/gitleaks.tgz" | sha256sum -c -
           tar -xz -C /usr/local/bin -f /tmp/gitleaks.tgz gitleaks
 
+      # Pins what each event scans (scripts/gitleaks-ci.sh) with the real
+      # scanner, before the scan relies on it.
+      - name: Scope probes
+        run: ./scripts/check-gitleaks-scope.sh
+
       - name: Scan
-        run: gitleaks detect --source . --redact --no-banner -v
+        env:
+          EVENT: ${{ github.event_name }}
+        run: ./scripts/gitleaks-ci.sh "$EVENT"
