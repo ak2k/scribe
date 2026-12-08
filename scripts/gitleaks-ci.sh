@@ -9,10 +9,12 @@ event=${1:?usage: gitleaks-ci.sh <event-name>}
 # gitleaks splits these on single spaces.
 base="--root --diff-merges=separate --text --no-textconv --no-ext-diff --full-history"
 case "$event" in
-# A pull_request checkout is the PR's merge commit, whose history is main's
-# plus the PR's own commits. Scanning only that keeps a finding on some other
-# branch from turning every open PR red; pushes to main still scan all refs.
-pull_request) revs=HEAD ;;
+# A pull_request checkout is GitHub's merge of the PR head (HEAD^2) into main
+# (HEAD^1). Scanning only their history keeps a finding on some other branch
+# from turning every open PR red; pushes to main still scan all refs. The
+# merge commit itself is left out: its diff against the PR head repeats main's
+# findings under a sha that changes every run, so no ignore entry matches them.
+pull_request) revs="HEAD^1 HEAD^2" ;;
 *) revs=--all ;;
 esac
 exec gitleaks git --log-opts="$base $revs" --redact --no-banner -v .
