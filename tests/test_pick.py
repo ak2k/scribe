@@ -867,3 +867,22 @@ def test_a_contraction_beside_a_repeated_word_is_no_spot() -> None:
     assert find_spots(reference, transcript) == []
     # Once the repeat folds, "pl" is still a whole written word and a false start of "please".
     assert alike(["don't", "don't", "pl", "please"], ["don't", "please"], ["so"], ["go"])
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("so", "don't", "note", "go", "go"), _said("so", "do", "not", "note", "go")),
+        (_said("so", "isn't", "note", "fine", "fine"), _said("so", "is", "not", "note", "fine")),
+        (_said("so", "kinda", "often", "then", "then"), _said("so", "kind", "of", "often", "then")),
+        (_said("so", "gonna", "tomorrow", "a", "a"), _said("so", "going", "to", "tomorrow", "a")),
+    ],
+    ids=["not", "is-not", "of", "to"],
+)
+def test_a_contraction_before_a_word_it_begins_then_a_repeat_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    # Both spots hold the repeat's first copy, so "not" folding into "note" on one side only
+    # would make the same words differ.
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []

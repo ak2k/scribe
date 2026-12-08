@@ -118,6 +118,11 @@ _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "o
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
 # A one-letter token ("a" before "about") is a word too often to be a false start.
 _FALSE_START_LETTERS = 2
+# The last word of a contraction's expansion ("not" of "don't"), which is no false start written
+# out either: a contraction and its words must fold alike.
+_CONTRACTION_ENDS = frozenset(
+    parts[-1] for parts in map(str.split, _CONTRACTIONS.values()) if len(parts) > 1
+)
 # A run of up to this many tokens said twice running is a stutter wherever it is.
 _STUTTER_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
@@ -157,8 +162,8 @@ def _stutter(
 
     Returns (start, length). A run longer than a pair is one of `runs`. A false start folds only
     where both tokens are `foldable`, and only once no repeat is left: "can" in "we can we can
-    cancel" is the pair's. Given `whole`, a false start is also a whole written word: "not" of
-    "don't" begins no "note", which is a word of its own.
+    cancel" is the pair's. Given `whole`, a false start is also a whole written word that ends no
+    contraction: "not" is no false start of "note", written out or as a part of "don't".
     """
     longer = (len(run) for run in runs if len(run) > _STUTTER_TOKENS)
     for length in sorted({*range(1, _STUTTER_TOKENS + 1), *longer}):
@@ -179,7 +184,7 @@ def _stutter(
             for index in range(len(kept) - 1)
             if foldable[index]
             and foldable[index + 1]
-            and (whole is None or whole[index])
+            and (whole is None or (whole[index] and kept[index] not in _CONTRACTION_ENDS))
             and len(kept[index]) >= _FALSE_START_LETTERS
             and kept[index + 1].startswith(kept[index])
         ),
