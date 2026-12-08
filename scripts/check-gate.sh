@@ -142,7 +142,7 @@ printf '# fleet names\n\n  \nsecrethost-7\nAcme Widgets\n' >"$TERMS"
 echo clean >clean.txt && git add clean.txt && git commit -qm clean
 LCLEAN=$(git rev-parse HEAD)
 out=$(push_ref "$LCLEAN" "$LBASE" | ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
-check "leak: gitleaks scans the pushed range" 0 "SHIM-GITLEAKS git --log-opts=--diff-merges=separate --text --no-textconv --no-ext-diff $LBASE..$LCLEAN" "$rc" "$out"
+check "leak: gitleaks scans the pushed range" 0 "SHIM-GITLEAKS git --log-opts=--root --diff-merges=separate --text --no-textconv --no-ext-diff $LBASE..$LCLEAN" "$rc" "$out"
 check "leak: missing term list warns once" 0 "private-term list not found" "$rc" "$out"
 if [ "$(printf '%s' "$out" | grep -c "private-term list not found")" = 1 ]; then
   ok "leak: missing term list warns exactly once"
@@ -166,11 +166,11 @@ else
 fi
 
 out=$(push_ref "$LCLEAN" "$Z40" | ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
-check "leak: new ref scans commits on no remote" 0 "SHIM-GITLEAKS git --log-opts=--diff-merges=separate --text --no-textconv --no-ext-diff $LCLEAN --not --remotes=origin" "$rc" "$out"
+check "leak: new ref scans commits on no remote" 0 "SHIM-GITLEAKS git --log-opts=--root --diff-merges=separate --text --no-textconv --no-ext-diff $LCLEAN --not --remotes=origin" "$rc" "$out"
 out=$(push_ref "$LCLEAN" "1234567890123456789012345678901234567890" | ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
-check "leak: unknown remote sha scans commits on no remote" 0 "SHIM-GITLEAKS git --log-opts=--diff-merges=separate --text --no-textconv --no-ext-diff $LCLEAN --not --remotes=origin" "$rc" "$out"
+check "leak: unknown remote sha scans commits on no remote" 0 "SHIM-GITLEAKS git --log-opts=--root --diff-merges=separate --text --no-textconv --no-ext-diff $LCLEAN --not --remotes=origin" "$rc" "$out"
 out=$(./.githooks/pre-push </dev/null 2>&1) && rc=0 || rc=$?
-check "leak: manual run scans HEAD's unpushed commits" 0 "SHIM-GITLEAKS git --log-opts=--diff-merges=separate --text --no-textconv --no-ext-diff HEAD --not --remotes=origin" "$rc" "$out"
+check "leak: manual run scans HEAD's unpushed commits" 0 "SHIM-GITLEAKS git --log-opts=--root --diff-merges=separate --text --no-textconv --no-ext-diff HEAD --not --remotes=origin" "$rc" "$out"
 
 echo "deploy to SECRETHOST-7 tonight" >term.txt && git add term.txt && git commit -qm term
 LTERM=$(git rev-parse HEAD)

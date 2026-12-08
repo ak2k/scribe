@@ -33,15 +33,26 @@ pushed_shas=()
 ref_names=()
 # The scanners read the objects the push sends, not local replacements.
 export GIT_NO_REPLACE_OBJECTS=1
-# Only the destination's tracking refs say what it already holds, and only
-# when the push goes to the URL they were fetched from: a commit fetched from
-# another remote, or a push redirected by pushurl or pushInsteadOf, gets no
-# exclusion, and its whole reachable history is scanned.
+# Commits the destination already holds are not scanned again. Only the
+# destination itself says which those are: tracking refs can describe another
+# URL (a pushurl, pushInsteadOf, origin after set-url) or be stale. If it
+# cannot be read, the whole reachable history is scanned. With no URL (a
+# manual run), origin's tracking refs stand in.
 already_sent=""
-dest=${1:-origin}
-if git remote | grep -qxF -- "$dest" &&
-  { [ -z "${2:-}" ] || [ "$2" = "$(git remote get-url "$dest" 2>/dev/null)" ]; }; then
-  already_sent="--not --remotes=$dest"
+if [ -n "${2:-}" ]; then
+  if advertised=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$2" 2>/dev/null); then
+    held=()
+    while read -r sha _; do
+      if [ -n "$sha" ] && git cat-file -e "$sha^{commit}" 2>/dev/null; then
+        held+=("$sha")
+      fi
+    done <<<"$advertised"
+    if [ "${#held[@]}" -gt 0 ]; then
+      already_sent="--not ${held[*]}"
+    fi
+  fi
+elif git remote | grep -qxF -- "${1:-origin}"; then
+  already_sent="--not --remotes=${1:-origin}"
 fi
 head=$(git rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null) || true
 while read -r local_ref local_sha remote_ref remote_sha; do
@@ -55,7 +66,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   ref_names+=("$local_ref" "$remote_ref")
   # The commits this push sends: past the remote's old tip when we have it,
   # else (a new ref, or a remote tip we never fetched) every commit the
-  # destination's tracking refs do not hold.
+  # destination does not hold.
   case "${remote_sha:-0}" in
   *[!0]*)
     if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
@@ -113,9 +124,9 @@ if ! command -v gitleaks >/dev/null 2>&1; then
 fi
 scan_dir=$(mktemp -d)
 trap 'rm -rf "$scan_dir"' EXIT
-# A user's log.showRoot=false would hide a root commit's patch from every
-# git log below, gitleaks' own included; quoted paths would hide non-ASCII
-# names from the term match. --text below overrides a local -diff attribute.
+# A user's log.showRoot=false would hide a root commit's patch from the git
+# logs below; quoted paths would hide non-ASCII names from the term match.
+# --text below overrides a local -diff attribute.
 scan_git() { git -c log.showRoot=true -c core.quotePath=false "$@"; }
 scan_failed() {
   echo "pre-push: could not read the pushed commits for the leak scan — $BYPASS" >&2
@@ -133,7 +144,7 @@ for range in "${ranges[@]}"; do
   # shellcheck disable=SC2086
   {
     scan_git log --no-color --format='commit %H%n%an <%ae>%n%cn <%ce>%n%n%B' $range >>"$scan_dir/text" &&
-      scan_git log --no-color --cc --name-only --diff-filter=AMRCT --format='commit %H' $range >>"$scan_dir/added" &&
+      scan_git log -z --no-color --cc --name-only --diff-filter=AMRCT --format='commit %H' $range | tr '\0' '\n' >>"$scan_dir/added" &&
       scan_git log -p -U0 --cc --text --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch"
   } || scan_failed
   # "+++ b/<path>" headers stay in: they name a path the push adds anyway.
@@ -157,11 +168,11 @@ done
 
 for range in "${ranges[@]}"; do
   echo "pre-push › gitleaks ($range)"
-  # A merge's own changes are diffed against each parent whatever
-  # log.diffMerges says; no local attribute, textconv or diff driver may
-  # hide or rewrite a file.
-  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=log.showRoot GIT_CONFIG_VALUE_0=true \
-    gitleaks git --log-opts="--diff-merges=separate --text --no-textconv --no-ext-diff $range" --redact --no-banner -v . || {
+  # A root commit's files and a merge's own changes are diffed whatever
+  # log.showRoot and log.diffMerges say (a push's git -c reaches this git log
+  # too); no local attribute, textconv or diff driver may hide or rewrite a
+  # file.
+  gitleaks git --log-opts="--root --diff-merges=separate --text --no-textconv --no-ext-diff $range" --redact --no-banner -v . || {
     echo "pre-push: gitleaks found a possible secret in the pushed commits — remove it from history, or $BYPASS" >&2
     exit 1
   }
@@ -192,8 +203,20 @@ else
   if [ ! -s "$scan_dir/terms" ]; then
     echo "pre-push: WARNING — private-term list $terms_file holds no terms; skipping the private-term check" >&2
   else
+    # Case folding beyond ASCII needs a UTF-8 locale, whatever the push runs under.
+    match_locale=""
+    for loc in C.UTF-8 en_US.UTF-8; do
+      if printf 'JOS\303\211\n' | LC_ALL=$loc grep -qiF "$(printf 'jos\303\251')" 2>/dev/null; then
+        match_locale=$loc
+        break
+      fi
+    done
+    if [ -z "$match_locale" ]; then
+      echo "pre-push: NOTE — no UTF-8 locale found; a non-ASCII term matches only in the case it is listed" >&2
+    fi
+    # grep reads both files itself, so an unreadable one is an error, not a miss.
     hit_status=0
-    cat "$scan_dir/text" "$scan_dir/added" | grep -a -i -F -f "$scan_dir/terms" >"$scan_dir/hits" || hit_status=$?
+    LC_ALL=${match_locale:-${LC_ALL:-}} grep -h -a -i -F -f "$scan_dir/terms" "$scan_dir/text" "$scan_dir/added" >"$scan_dir/hits" || hit_status=$?
     if [ "$hit_status" -eq 0 ]; then
       echo "pre-push: private term in the pushed commits (list: $terms_file):" >&2
       head -20 "$scan_dir/hits" >&2
