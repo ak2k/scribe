@@ -760,3 +760,30 @@ def test_a_restart_judged_after_moves_leaves_a_moved_run_a_move() -> None:
 
         assert result.moved_words == 3, specs
         assert result.content_edit_words == 0, specs
+
+
+def test_a_pair_written_backward_beside_the_same_pair_made_elsewhere_is_counted() -> None:
+    # A pair folds an output word only where the input words it replaced can hold the
+    # pair's left side, not wherever any input piece can: each case writes "code" as "coat".
+    glossary = {"cloud": "Claude", "Claude coat": "Claude Code"}
+    cases = [
+        (
+            [("Speaker 1", "we used cloud coat today"), ("Speaker 2", "we installed Claude Code")],
+            "Speaker 1: We used cloud coat today.\n\nSpeaker 2: We installed Claude coat.\n",
+        ),
+        (
+            [("Speaker 1", "we mentioned cloud coat then installed Claude Code")],
+            "Speaker 1: We mentioned Claude Code then installed Claude coat.\n",
+        ),
+        (
+            [("Speaker 1", "we used cloud coat today"), ("Speaker 2", "claude code is ready")],
+            "Speaker 1: We used cloud coat today.\n\nSpeaker 2: Claude coat is ready.\n",
+        ),
+    ]
+
+    edits = [
+        check_fidelity(_request(turns, glossary=glossary), text).content_edit_words
+        for turns, text in cases
+    ]
+
+    assert edits == [1, 1, 1]
