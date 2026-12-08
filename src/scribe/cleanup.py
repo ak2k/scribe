@@ -109,10 +109,12 @@ _LEASE_WAIT_SECONDS = 60.0
 # other turn's words with it. A self-closing tag is an empty turn; the body form
 # is tried first, so "<t id=N/>text</t>" is still read as that text. A self-closing
 # tag holds only its id, bare or in one pair of quotes, and name=value attributes:
-# "<t id=2a/>", "<t id=2/3/>" or "<t id=2 the words/>" is not an empty turn 2.
+# "<t id=2a/>", "<t id=2/3/>" or "<t id=2 the words/>" is not an empty turn 2. The
+# body form takes the same id rule (digits, bare or in one matching pair of quotes,
+# then whitespace or the tag's end), so "<t id=2a>text</t>" is no turn 2 either.
 _TAG = re.compile(
     r"<t\s+id\s*=\s*(?P<quote>['\"]?)(?P<id>\d+)"
-    r"(?:['\"]?[^<>]*>(?P<text>(?:(?!<t[\s>]|</t>).)*)</t>"
+    r"(?:(?P=quote)(?=[\s>]|/>)[^<>]*>(?P<text>(?:(?!<t[\s>]|</t>).)*)</t>"
     r"|(?P=quote)(?:\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"<>]*\"|'[^'<>]*'|[^\s\"'<>/=]+))*"
     r"\s*/\s*>)",
     re.S,
