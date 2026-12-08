@@ -528,8 +528,8 @@ def check_fidelity(
     # A pair folds the output only where the input held its left side: an output that
     # writes the left side over an input that read the right side is a pair written
     # backward, an edit to count. The input fold applies the pairs in order, so a
-    # left side can appear only once an earlier pair is replaced.
-    heard = [_spoken_words(turn.text) for turn in request.turns]
+    # left side can appear only once an earlier pair is replaced, and only within a piece.
+    heard = [_spoken_words(turn.text) for _, turn in sent]
     applied: list[tuple[list[str], list[str]]] = []
     for wrong, right in glossary:
         if any(_contains(words, wrong) for words in heard):

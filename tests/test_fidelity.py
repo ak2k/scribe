@@ -123,6 +123,19 @@ def test_a_chained_glossary_substitution_is_not_counted_made_or_not() -> None:
         assert (output, result.content_edit_words) == (output, 0)
 
 
+def test_a_split_turn_echoed_unchanged_counts_no_glossary_edit() -> None:
+    request = _request(
+        [("Speaker 1", "we toured Walter Hobing Home yesterday")],
+        glossary={"Walter Hobing": "Walter Hoving", "Hobing Home": "Hoving Home"},
+    )
+
+    result = check_fidelity(
+        request, "Speaker 1: We toured Walter\n\nSpeaker 1: Hobing Home yesterday.\n", max_words=3
+    )
+
+    assert result.content_edit_words == 0
+
+
 def test_a_glossary_pair_written_backward_is_counted() -> None:
     request = _request(
         [("Speaker 1", "we toured the walter hoving home")],
