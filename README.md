@@ -184,15 +184,17 @@ scribe cleanup talk.transcript.turns.json \
 
 Writes `talk.transcript.clean.md` (provenance header plus cleaned text) and
 `talk.transcript.cleanup.json` beside it. Needs the `claude` CLI on PATH, on
-its own subscription auth. Exit 0 is clean. Exit 3 means a number went missing
-or changed, a word ended up under another speaker, or a chunk's reply was
+its own subscription auth. Exit 0 is clean. Exit 3 means a number went missing,
+changed or was added, a word ended up under another speaker, or a chunk's reply was
 malformed (the chunk then keeps its input text uncleaned, and the sidecar's
 `malformed_chunks` names the cause), and both files are written anyway;
 `--allow-number-drift` and `--allow-speaker-moves` downgrade the number and
 speaker cases to 0. A number that survives but appears fewer times, as when
 cleanup merges a restated phrase, is listed under `numbers_reduced` with a
 warning; alone it does not change the exit code, but beside a number cleanup
-added it reads as a changed number and exits 3.
+added it reads as a changed number and exits 3. A number cleanup added with
+none missing or reduced (as "about half" cleaned to "about 50%") also exits 3,
+with a `new after cleanup` warning.
 Exit 2 is a bad input or a backend failure. `--max-budget-usd` is the ceiling for ONE
 call, and there is one call per chunk, with a floor near $0.10 a call.
 
