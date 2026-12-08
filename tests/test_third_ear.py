@@ -256,7 +256,8 @@ def test_guarded_and_restored_spots_are_never_heard(unheard: Side) -> None:
     said, heard = _timed("we saw the cat sat on the mat"), _timed("we saw the hat sat on the bat")
     spots = find_spots(said, heard)
     picked: list[Side] = [unheard, "unsure"]
-    text = ("we saw the cat sat on the bat",)
+    # A second text, wrong at the spot heard, is read only if the unheard spot takes a text.
+    text = ("we saw the cat sat on the bat", "we saw the hat sat on the mat")
 
     windows = clips(transcript(said), transcript(heard), spots, picked)
     sides, params = vote(transcript(said), transcript(heard), spots, picked, _heard(text, text))
@@ -292,7 +293,8 @@ def test_each_spot_is_judged_on_its_own_clips_text() -> None:
 
 def test_a_slot_is_judged_with_the_words_matched_around_its_spot() -> None:
     said, heard = _timed("we saw the cat sat down"), _timed("we saw the hat sat down")
-    # "sat" heard twice: only beside the "sat down" after the spot is "cat sat" the transcript's.
+    # Read with the matched "sat down" after it, the second "sat" is a repeat, so "cat sat" is the
+    # transcript's "cat".
     text = ("we saw the cat sat sat down",)
 
     sides, params = vote(
