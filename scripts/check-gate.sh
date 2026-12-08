@@ -345,19 +345,66 @@ git tag -d vblob >/dev/null
 out=$(printf 'refs/heads/secrethost-7 %s refs/heads/secrethost-7 %s\n' "$LCLEAN" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
 check "leak: listed term in a pushed ref name refuses" 1 "private term" "$rc" "$out"
 
-# Tracking refs describe the fetch URL; a push that goes anywhere else (a
-# pushurl, pushInsteadOf, a URL) gets no exclusion from them.
+# Only the destination itself says what it holds: tracking refs can describe
+# another URL (a pushurl, pushInsteadOf, a URL, origin after set-url).
 git checkout -q -b urlcase "$LBASE"
 echo "on secrethost-7" >url.txt && git add url.txt && git commit -qm url
-git update-ref refs/remotes/origin/topic "$(git rev-parse HEAD)"
+LURLTERM=$(git rev-parse HEAD)
+git update-ref refs/remotes/origin/topic "$LURLTERM"
 git commit -q --allow-empty -m "clean on top"
 LURL=$(git rev-parse HEAD)
-out=$(push_ref "$LURL" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push origin "$ORIGIN_URL" 2>&1) && rc=0 || rc=$?
-check "leak: a push to the fetch URL skips what its tracking refs hold" 0 "SHIM-MAKE check" "$rc" "$out"
+git init -q --bare "$WORK/holds.git"
+git push -q --no-verify "$WORK/holds.git" "$LURLTERM:refs/heads/topic"
+git init -q --bare "$WORK/empty.git"
+out=$(push_ref "$LURL" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push origin "$WORK/holds.git" 2>&1) && rc=0 || rc=$?
+check "leak: a push skips what the destination already holds" 0 "SHIM-MAKE check" "$rc" "$out"
 out=$(push_ref "$LURL" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push origin https://example.invalid/public.git 2>&1) && rc=0 || rc=$?
-check "leak: a push to another URL scans what tracking refs hold" 1 "private term" "$rc" "$out"
+check "leak: a destination that cannot be read gets the whole history scanned" 1 "private term" "$rc" "$out"
+git remote set-url origin "$WORK/empty.git"
+out=$(push_ref "$LURL" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push origin "$WORK/empty.git" 2>&1) && rc=0 || rc=$?
+check "leak: after set-url, tracking refs do not hide what the destination lacks" 1 "private term" "$rc" "$out"
+git remote set-url origin "$ORIGIN_URL"
 git update-ref -d refs/remotes/origin/topic
 git checkout -q main
+
+# A path is matched as git stores it, not as git quotes it for display.
+QTERMS="$WORK/private-terms-quoted"
+printf '%s\n' 'Jane "Jay" Doe' >"$QTERMS"
+git checkout -q -b quotecase "$LBASE"
+: >'Jane "Jay" Doe.txt' && git add -A && git commit -qm quote
+out=$(push_ref "$(git rev-parse HEAD)" "$LBASE" | SCRIBE_PRIVATE_TERMS="$QTERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term in a path git would quote refuses" 1 "private term" "$rc" "$out"
+git checkout -q main
+
+# A scratch file the term check cannot read must refuse, not count as clean.
+mkdir -p "$WORK/failcat"
+cat >"$WORK/failcat/cat" <<EOF
+#!/bin/sh
+case "\$*" in */added*) exit 1 ;; esac
+exec $(command -v cat) "\$@"
+EOF
+chmod +x "$WORK/failcat/cat"
+out=$(push_ref "$LTERM" "$LBASE" | PATH="$WORK/failcat:$PATH" SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: an unreadable added-line extract does not pass the term check" 1 "private term" "$rc" "$out"
+
+# Case folds beyond ASCII whatever locale the push runs in.
+ACUTE_LOWER=$(printf 'jos\303\251')
+ACUTE_UPPER=$(printf 'JOS\303\211')
+utf8_found=""
+for loc in C.UTF-8 en_US.UTF-8; do
+  if printf '%s\n' "$ACUTE_UPPER" | LC_ALL=$loc grep -qiF "$ACUTE_LOWER" 2>/dev/null; then utf8_found=1; fi
+done
+if [ -n "$utf8_found" ]; then
+  ATERMS="$WORK/private-terms-accent"
+  printf '%s\n' "$ACUTE_LOWER" >"$ATERMS"
+  git checkout -q -b accentcase "$LBASE"
+  printf 'met %s\n' "$ACUTE_UPPER" >acute.txt && git add acute.txt && git commit -qm acute
+  out=$(push_ref "$(git rev-parse HEAD)" "$LBASE" | LC_ALL=C SCRIBE_PRIVATE_TERMS="$ATERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: an accented term in another case refuses under LC_ALL=C" 1 "private term" "$rc" "$out"
+  git checkout -q main
+else
+  ok "leak: accented case fold (no UTF-8 locale on this machine; not run)"
+fi
 out=$(push_ref "$LCLEAN" "$Z40" | ./.githooks/pre-push "$WORK/a mirror/r.git" "$WORK/a mirror/r.git" 2>&1) && rc=0 || rc=$?
 check "leak: a push to a path with spaces is scanned" 0 "SHIM-MAKE check" "$rc" "$out"
 
@@ -440,6 +487,11 @@ if [ -n "$REAL_GITLEAKS" ]; then
   check "leak: real gitleaks refuses a merge token with log.diffMerges off" 1 "gitleaks found" "$rc" "$out"
   git config --unset log.diffMerges
   git checkout -q main
+  # git -c on the push reaches gitleaks' own git log through the environment.
+  root_blob=$(printf 'token = "%s"\n' "$FAKE_TOKEN" | git hash-object -w --stdin)
+  LROOT=$(git commit-tree "$(printf '100644 blob %s\troot.txt\n' "$root_blob" | git mktree)" -m root)
+  out=$(printf 'refs/heads/rootcase %s refs/heads/rootcase %s\n' "$LROOT" "$Z40" | GIT_CONFIG_PARAMETERS="'log.showroot=false'" PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: real gitleaks refuses a root-commit token with log.showRoot off" 1 "gitleaks found" "$rc" "$out"
   git checkout -q main
 else
   echo "note: gitleaks not installed — real-scanner scenarios not run" >&2
