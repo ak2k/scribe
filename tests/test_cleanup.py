@@ -720,6 +720,17 @@ THREE_CLEANED = (
             id="self-closing-tag-whose-quotes-hold-more-than-the-id",
         ),
         pytest.param(
+            '<t id=1>We ship on Monday.</t><t id="2a"></t><t id=3>Then we rest.</t>',
+            "outside_text",
+            id="body-tag-whose-id-runs-on",
+        ),
+        pytest.param(
+            "<t id=1>We ship on Monday.</t><t id=2a>The deploy is on Thursday.</t>"
+            "<t id=3>Then we rest.</t>",
+            "outside_text",
+            id="body-tag-whose-bare-id-runs-on",
+        ),
+        pytest.param(
             "<t id=1>We ship on Monday.</t><t id=2/3/><t id=3>Then we rest.</t>",
             "outside_text",
             id="self-closing-tag-whose-id-holds-a-slash",
