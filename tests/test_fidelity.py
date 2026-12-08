@@ -760,3 +760,37 @@ def test_a_restart_judged_after_moves_leaves_a_moved_run_a_move() -> None:
 
         assert result.moved_words == 3, specs
         assert result.content_edit_words == 0, specs
+
+
+def test_a_glossary_pair_written_backward_as_a_respaced_compound_is_counted() -> None:
+    # Both sides join to "superbowl", so only the pair tells a reversal from a respacing.
+    request = _request(
+        [("Speaker 1", "we watched the Super Bowl yesterday")],
+        glossary={"superb owl": "Super Bowl"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We watched the superb owl yesterday.\n")
+
+    assert result.content_edit_words > 0
+
+
+def test_a_respaced_compound_no_glossary_pair_reverses_is_not_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we watched the Super Bowl yesterday")],
+        glossary={"kubernetes": "Kubernetes"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We watched the Superbowl yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+def test_a_glossary_pair_with_an_empty_side_does_not_count_a_respaced_compound() -> None:
+    request = _request(
+        [("Speaker 1", "we watched the Super Bowl yesterday")],
+        glossary={"superb owl": "", "": "Super Bowl"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We watched the superb owl yesterday.\n")
+
+    assert result.content_edit_words == 0
