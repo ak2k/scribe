@@ -118,10 +118,9 @@ _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "o
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
 # A one-letter token ("a" before "about") is a word too often to be a false start.
 _FALSE_START_LETTERS = 2
-# The last word of a contraction's expansion ("not" of "don't"), which is no false start written
-# out either: a contraction and its words must fold alike.
-_CONTRACTION_ENDS = frozenset(
-    parts[-1] for parts in map(str.split, _CONTRACTIONS.values()) if len(parts) > 1
+# The words a contraction reads as ("do not"), which a reading can also write out.
+_EXPANSIONS = frozenset(
+    tuple(parts) for parts in map(str.split, _CONTRACTIONS.values()) if len(parts) > 1
 )
 # A run of up to this many tokens said twice running is a stutter wherever it is.
 _STUTTER_TOKENS = 2
@@ -162,8 +161,8 @@ def _stutter(
 
     Returns (start, length). A run longer than a pair is one of `runs`. A false start folds only
     where both tokens are `foldable`, and only once no repeat is left: "can" in "we can we can
-    cancel" is the pair's. Given `whole`, a false start is also a whole written word that ends no
-    contraction: "not" is no false start of "note", written out or as a part of "don't".
+    cancel" is the pair's. Given `whole`, a false start is also a token it marks whole: "not" of
+    "don't" is no false start of "note".
     """
     longer = (len(run) for run in runs if len(run) > _STUTTER_TOKENS)
     for length in sorted({*range(1, _STUTTER_TOKENS + 1), *longer}):
@@ -184,7 +183,7 @@ def _stutter(
             for index in range(len(kept) - 1)
             if foldable[index]
             and foldable[index + 1]
-            and (whole is None or (whole[index] and kept[index] not in _CONTRACTION_ENDS))
+            and (whole is None or whole[index])
             and len(kept[index]) >= _FALSE_START_LETTERS
             and kept[index + 1].startswith(kept[index])
         ),
@@ -332,8 +331,24 @@ def normalized(text: str) -> list[str]:
     return [_folded(token) for token in _without_stutters(_spoken(text))]
 
 
-def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]) -> list[str]:
-    """Normalize a reading with the matched tokens around it, so a number can span its edge."""
+def _as_contracted(tokens: Sequence[str], whole: Sequence[bool]) -> list[bool]:
+    """Return `whole` with every run of the words a contraction reads as marked as its parts."""
+    flags = list(whole)
+    for start in range(len(tokens)):
+        for parts in _EXPANSIONS:
+            if tuple(tokens[start : start + len(parts)]) == parts:
+                flags[start : start + len(parts)] = [False] * len(parts)
+    return flags
+
+
+def _in_context(
+    said: Sequence[str], before: Sequence[str], after: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """Normalize a reading with the matched tokens around it, so a number can span its edge.
+
+    Returns it as written, then with written-out words a contraction reads as ("do not") held as
+    the contraction's parts, which are no false start.
+    """
     tokens, whole = _spoken_whole(" ".join([*before, *said, *after]))
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
     # apart: off only where a number or a filler pair sits at an edge.
@@ -347,7 +362,11 @@ def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]
         for size in (1, 2)
         for index in range(len(pieces))
     }
-    return _without_stutters([_folded(token) for token in tokens], own, runs, whole)
+    folded = [_folded(token) for token in tokens]
+    return (
+        _without_stutters(folded, own, runs, whole),
+        _without_stutters(folded, own, runs, _as_contracted(folded, whole)),
+    )
 
 
 def _fillers_only(said: Sequence[str]) -> bool:
@@ -368,7 +387,10 @@ def alike(
     first: Sequence[str], second: Sequence[str], before: Sequence[str], after: Sequence[str]
 ) -> bool:
     """Whether two readings between the same matched tokens say the same, as spots compare them."""
-    return _same(_in_context(first, before, after), _in_context(second, before, after))
+    # Either form alone makes the same words differ: as written, "do not note" folds "not" where
+    # "don't note" cannot; held as contractions, "have to-today" keeps "to" where "have tod-today"
+    # drops "tod".
+    return any(map(_same, _in_context(first, before, after), _in_context(second, before, after)))
 
 
 _ARTICLES = frozenset({"a", "an", "the"})

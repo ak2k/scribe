@@ -906,3 +906,25 @@ def test_the_spelled_out_side_saying_the_next_word_twice_is_no_spot(
     # would make the same words differ.
     assert find_spots(transcript, reference) == []
     assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("so", "to-today", "go"), _said("so", "tod-today", "go")),
+        (_said("so", "me-meeting", "go"), _said("so", "mee-meeting", "go")),
+        (_said("I", "have", "to-today", "go"), _said("I", "have", "tod-today", "go")),
+        (
+            _said("so", "don't", "note", "to-today", "go", "go"),
+            _said("so", "do", "not", "note", "tod-today", "go"),
+        ),
+    ],
+    ids=["to", "me", "have-to", "beside-dont"],
+)
+def test_a_false_start_of_a_word_a_contraction_ends_with_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    # "to" ends "gonna" and "hafta" read out, yet before "today" it is a false start as "tod" is,
+    # and beside it "do not" and "don't" still fold alike.
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
