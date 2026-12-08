@@ -9,8 +9,8 @@ set -euo pipefail
 CANARIES=(scribe-canary-6c1e0f9b2d7a scribe-canary-3a8d5e2f1c94)
 # Also set before pytest starts, so collection-time output (test IDs, skip
 # reasons) would carry them too; the fixture sets the same values per test.
-export SCRIBE_TEST_CANARY_API_KEY=scribe-canary-6c1e0f9b2d7a
-export LC_SCRIBE_TEST_CANARY=scribe-canary-3a8d5e2f1c94
+export SCRIBE_TEST_CANARY_API_KEY="${CANARIES[0]}"
+export LC_SCRIBE_TEST_CANARY="${CANARIES[1]}"
 
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
