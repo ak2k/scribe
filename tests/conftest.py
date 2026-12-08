@@ -19,11 +19,23 @@ from hypothesis import settings
 settings.register_profile("scribe", settings.default, deadline=None)
 settings.load_profile("scribe")
 
+# A fake secret every test runs with. `make test` runs the suite at -vv, where
+# pytest prints whole mappings, and fails if this value shows up anywhere in its
+# output: an assertion or log line that would print a developer's real keys.
+CANARY_NAME = "SCRIBE_TEST_CANARY_API_KEY"
+CANARY = "scribe-canary-6c1e0f9b2d7a"
+
 
 @pytest.fixture
 def anyio_backend() -> str:
     """Default anyio backend for async tests. Override per-test if needed."""
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def canary_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set the canary secret, so a test that prints the environment prints it too."""
+    monkeypatch.setenv(CANARY_NAME, CANARY)
 
 
 @pytest.fixture(autouse=True)
