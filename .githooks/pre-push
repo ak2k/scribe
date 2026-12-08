@@ -28,14 +28,28 @@ cd "$(git rev-parse --show-toplevel)"
 refs=$(cat)
 pushing=""
 head_mismatch=""
+ranges=()
 head=$(git rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null) || true
-while read -r _ local_sha remote_ref _; do
+while read -r _ local_sha remote_ref remote_sha; do
   [ -n "$local_sha" ] || continue
   case "$local_sha" in
   *[!0]*) ;;     # contains a non-zero digit → something is being pushed
   *) continue ;; # all-zero OID → ref deletion
   esac
   pushing=1
+  # The commits this push sends: past the remote's old tip when we have it,
+  # else (a new ref, or a remote tip we never fetched) every commit that no
+  # remote-tracking ref already holds.
+  case "${remote_sha:-0}" in
+  *[!0]*)
+    if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+      ranges+=("$remote_sha..$local_sha")
+    else
+      ranges+=("$local_sha --not --remotes")
+    fi
+    ;;
+  *) ranges+=("$local_sha --not --remotes") ;;
+  esac
   # The gate can only vouch for HEAD's tree — note when pushing anything else.
   if pushed=$(git rev-parse --quiet --verify "$local_sha^{commit}" 2>/dev/null) &&
     [ -n "$head" ] && [ "$pushed" != "$head" ]; then
@@ -48,6 +62,7 @@ if [ -n "$refs" ] && [ -z "$pushing" ]; then
 fi
 if [ -z "$refs" ]; then
   echo "pre-push: no ref list on stdin (manual invocation) — running the full gate"
+  ranges=("HEAD --not --remotes")
 fi
 
 # Divergence NOTEs: dirty tracked files are seen by BOTH local gates but not
@@ -71,6 +86,61 @@ if untracked=$(git ls-files --others --exclude-standard); then
   fi
 else
   echo "pre-push: NOTE — could not inspect untracked files (git ls-files failed)" >&2
+fi
+
+# Leak scan over the commits being pushed: the repo is public, so a secret or
+# a private name must be refused here, before it leaves the machine. gitleaks
+# in CI only reports what already landed.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-push: gitleaks not on PATH — enter the dev shell (nix develop) first, or $BYPASS" >&2
+  exit 1
+fi
+for range in "${ranges[@]}"; do
+  echo "pre-push › gitleaks ($range)"
+  gitleaks git --log-opts="$range" --redact --no-banner -v . || {
+    echo "pre-push: gitleaks found a possible secret in the pushed commits — remove it from history, or $BYPASS" >&2
+    exit 1
+  }
+done
+
+# Private names (home paths, host names, client names) are listed outside this
+# public repo, one fixed string per line, matched case-insensitively against
+# the commit messages, identities, paths and added lines of the pushed commits.
+terms_file=${SCRIBE_PRIVATE_TERMS:-$HOME/.config/scribe/private-terms}
+if [ ! -r "$terms_file" ]; then
+  echo "pre-push: WARNING — private-term list not found at $terms_file; skipping the private-term check (gitleaks still ran)" >&2
+else
+  scan_dir=$(mktemp -d)
+  trap 'rm -rf "$scan_dir"' EXIT
+  # Comments and blank lines dropped: an empty pattern would match every line.
+  grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$terms_file" >"$scan_dir/terms" || true
+  if [ -s "$scan_dir/terms" ]; then
+    for range in "${ranges[@]}"; do
+      # $range is deliberately split: it holds rev-list arguments. Messages
+      # are scanned whole; of the patches only what the push adds (added
+      # lines, new paths) counts, so with -U0 no unchanged context line or
+      # removed line can trip the check. --cc shows what a merge itself adds.
+      # shellcheck disable=SC2086
+      git log --no-color --format='commit %H%n%an <%ae>%n%cn <%ce>%n%n%B' $range >>"$scan_dir/log" &&
+        git log -p -U0 --cc --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch" || {
+        echo "pre-push: could not read the pushed commits ($range) for the private-term check — $BYPASS" >&2
+        exit 1
+      }
+      grep -e '^commit ' -e '^+' -e '^rename to ' -e '^copy to ' -e '^Binary files ' \
+        "$scan_dir/patch" >>"$scan_dir/log" || true
+    done
+    hit_status=0
+    grep -i -F -f "$scan_dir/terms" "$scan_dir/log" >"$scan_dir/hits" || hit_status=$?
+    if [ "$hit_status" -eq 0 ]; then
+      echo "pre-push: private term in the pushed commits (list: $terms_file):" >&2
+      head -20 "$scan_dir/hits" >&2
+      echo "pre-push: remove it from history, or $BYPASS" >&2
+      exit 1
+    elif [ "$hit_status" -gt 1 ]; then
+      echo "pre-push: the private-term check failed (grep exit $hit_status) — $BYPASS" >&2
+      exit 1
+    fi
+  fi
 fi
 
 # The gates need the dev toolchain; report a missing environment as such, not

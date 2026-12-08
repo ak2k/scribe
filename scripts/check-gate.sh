@@ -14,6 +14,8 @@ trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home" # isolate global git config
 mkdir -p "$HOME"
 export GIT_CONFIG_NOSYSTEM=1
+# A developer's own term list must not leak into (or decide) the scenarios.
+unset SCRIBE_PRIVATE_TERMS
 git config --global user.email t@t && git config --global user.name t
 git config --global init.defaultBranch main
 
@@ -194,6 +196,34 @@ git commit -q --allow-empty -m "notes from Acme Widgets call"
 LMSG=$(git rev-parse HEAD)
 out=$(push_ref "$LMSG" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
 check "leak: listed term in a commit message refuses" 1 "private term" "$rc" "$out"
+git commit -q --allow-empty -m "summary" -m "- follow up with acme widgets"
+LBUL=$(git rev-parse HEAD)
+out=$(push_ref "$LBUL" "$LMSG" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: listed term on a message line starting with - refuses" 1 "private term" "$rc" "$out"
+
+# A term already pushed sits beside the new edit: context lines do not count.
+git checkout -q -b ctxcase "$LDROP"
+printf 'a\nsecrethost-7 runs it\nb\n' >ctx.txt && git add ctx.txt && git commit -qm ctx
+LCTX0=$(git rev-parse HEAD)
+printf 'a\nsecrethost-7 runs it\nc\n' >ctx.txt && git commit -qam "edit beside"
+LCTX1=$(git rev-parse HEAD)
+out=$(push_ref "$LCTX1" "$LCTX0" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term on an unchanged context line passes" 0 "SHIM-MAKE check" "$rc" "$out"
+out=$(push_ref "$LCLEAN" "$LBASE" | SCRIBE_PRIVATE_TERMS="$WORK/no-such-file" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term list override path absent warns" 0 "private-term list not found at $WORK/no-such-file" "$rc" "$out"
+# A term the merge itself adds (an evil merge) is scanned; one only a parent
+# carries is that parent's to answer for.
+git checkout -q -b mergecase "$LDROP"
+echo side >side.txt && git add side.txt && git commit -qm side
+LSIDE=$(git rev-parse HEAD)
+git checkout -q -b mergebase "$LDROP"
+echo other >other.txt && git add other.txt && git commit -qm other
+git merge -q --no-commit "$LSIDE" >/dev/null
+echo "secrethost-7" >>side.txt && git add side.txt && git commit -qm "merge side"
+LMERGE=$(git rev-parse HEAD)
+out=$(push_ref "$LMERGE" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: listed term added by a merge refuses" 1 "private term" "$rc" "$out"
+git checkout -q main
 
 git checkout -q -b pathcase "$LDROP"
 mkdir -p secrethost-7 && echo x >secrethost-7/readme && git add -A && git commit -qm "add dir"
