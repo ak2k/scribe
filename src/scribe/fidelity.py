@@ -7,13 +7,15 @@ except a restart: a few words deleted right beside the same word said again,
 where the speaker went back and resumed. A move cleanup also reordered past
 kept speech is found only as a run of `_MOVE_WORDS` or more within
 `_MOVE_REACH` turns: shorter runs of common words recur by chance, and pairing
-them would report moves nobody made.
+them would report moves nobody made. The reach does not bind a run that is every
+word of one input turn: with keyed replies, a whole turn's words land under
+another speaker only through a wrong id, at any distance.
 """
 
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from itertools import groupby
@@ -118,7 +120,8 @@ _FRAGMENT = re.compile(r"(?<!\S)([^\W_]+)-(?=\s+\1)", re.IGNORECASE)
 # A reordered move is found as this many words in a row, no further than this
 # many turns from where they were said. Reach counts diarized turns, not the
 # pieces a long turn is sent as: a turn cut in five is still one turn away
-# from the speaker after it.
+# from the speaker after it. A run that is every word of one input turn is a
+# move at any distance: no chance pairing returns a whole turn under another speaker.
 _MOVE_WORDS = 3
 _MOVE_REACH = 2
 # Enough of a span to find it again in the input, and no more of the meeting.
@@ -366,10 +369,13 @@ def _longest_move(
     removed: Sequence[_Run],
     added: Sequence[_Run],
     origin: Mapping[int, int],
+    turn_words: Mapping[int, int],
 ) -> tuple[int, int, Match] | None:
-    """The longest removed run found again, within reach, under other speakers only.
+    """The longest removed run found again under other speakers only.
 
-    `origin` maps each id to the diarized turn it was cut from.
+    The run is within reach of where it was said, unless it is every word of one
+    input turn. `origin` maps each id to the diarized turn it was cut from, and
+    `turn_words` each diarized turn to its number of words.
     """
     best: tuple[int, int, Match] | None = None
     for low, (_, old, _) in enumerate(removed):
@@ -377,9 +383,7 @@ def _longest_move(
             continue
         for out_low, (owner, new, _) in enumerate(added):
             where = origin[leftovers[owner].turn]
-            if len(new) < _MOVE_WORDS or not (
-                origin[old[0][2]] - _MOVE_REACH <= where <= origin[old[-1][2]] + _MOVE_REACH
-            ):
+            if len(new) < _MOVE_WORDS:
                 continue
             match = SequenceMatcher(
                 None, [word for _, word, _ in old], [word for _, word, _ in new], autojunk=False
@@ -388,7 +392,9 @@ def _longest_move(
                 continue
             said = old[match.a : match.a + match.size]
             shown = new[match.b : match.b + match.size]
-            if abs(origin[said[0][2]] - where) <= _MOVE_REACH and all(
+            home = origin[said[0][2]]
+            whole = match.size == turn_words[home] and all(origin[w[2]] == home for w in said)
+            if (whole or abs(home - where) <= _MOVE_REACH) and all(
                 target is not None and target != origin
                 for (origin, _, _), (target, _, _) in zip(said, shown, strict=True)
             ):
@@ -434,7 +440,8 @@ def _settle(
         (index, item.removed, item.first) for index, item in enumerate(leftovers)
     ]
     added: list[_Run] = [(index, item.added, 0) for index, item in enumerate(leftovers)]
-    while (found := _longest_move(leftovers, removed, added, origin)) is not None:
+    turn_words = Counter(origin[turn_id] for _, _, turn_id in before)
+    while (found := _longest_move(leftovers, removed, added, origin, turn_words)) is not None:
         low, out_low, match = found
         (owner, old, first), (out_owner, new, _) = removed[low], added[out_low]
         end, out_end = match.a + match.size, match.b + match.size
