@@ -232,6 +232,64 @@ out=$(push_ref "$LPATH" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre
 check "leak: listed term in a file path refuses" 1 "private term" "$rc" "$out"
 git checkout -q main
 
+git checkout -q -b emptycase "$LDROP"
+mkdir -p secrethost-7 && : >secrethost-7/empty && git add -A && git commit -qm "add empty"
+LEMPTY=$(git rev-parse HEAD)
+out=$(push_ref "$LEMPTY" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: listed term in an empty file's path refuses" 1 "private term" "$rc" "$out"
+git rm -q -r secrethost-7 && git commit -qm "drop empty"
+LRMEMPTY=$(git rev-parse HEAD)
+out=$(push_ref "$LRMEMPTY" "$LEMPTY" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: deleting a term-named file passes" 0 "SHIM-MAKE check" "$rc" "$out"
+git checkout -q main
+
+# Every pushed commit is scanned, not just the tip, on each push shape.
+git checkout -q -b deepcase "$LBASE"
+echo "on secrethost-7" >deep.txt && git add deep.txt && git commit -qm deep
+echo fine >deep.txt && git commit -qam "tip is clean"
+LDEEP=$(git rev-parse HEAD)
+out=$(push_ref "$LDEEP" "$LBASE" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term in a non-tip commit refuses" 1 "private term" "$rc" "$out"
+out=$(push_ref "$LDEEP" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term in a new branch's commits refuses" 1 "private term" "$rc" "$out"
+out=$(push_ref "$LDEEP" "$LCLEAN" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term in a force push's new commits refuses" 1 "private term" "$rc" "$out"
+# Once a remote-tracking ref holds the term commit, a new branch on top of
+# it sends only its own clean commit.
+git update-ref refs/remotes/origin/deep "$LDEEP"
+git commit -q --allow-empty -m "clean follow-up"
+LDEEP2=$(git rev-parse HEAD)
+out=$(push_ref "$LDEEP2" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: new branch skips commits a remote already holds" 0 "SHIM-MAKE check" "$rc" "$out"
+git update-ref -d refs/remotes/origin/deep
+git checkout -q main
+
+git tag -a v9 -m "release for secrethost-7" "$LCLEAN"
+LTAG=$(git rev-parse v9)
+out=$(printf 'refs/tags/v9 %s refs/tags/v9 %s\n' "$LTAG" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term in an annotated tag message refuses" 1 "private term" "$rc" "$out"
+git tag -d v9 >/dev/null
+
+# A term list that cannot be read as a list refuses; one with no terms warns.
+mkdir -p "$WORK/terms-dir"
+out=$(push_ref "$LCLEAN" "$LBASE" | SCRIBE_PRIVATE_TERMS="$WORK/terms-dir" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: unreadable term list refuses" 1 "private-term list" "$rc" "$out"
+printf '# nothing yet\n\n' >"$WORK/terms-empty"
+out=$(push_ref "$LCLEAN" "$LBASE" | SCRIBE_PRIVATE_TERMS="$WORK/terms-empty" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term list with no terms warns" 0 "holds no terms" "$rc" "$out"
+printf 'secrethost-7\r\n' >"$WORK/terms-crlf"
+out=$(push_ref "$LTERM" "$LBASE" | SCRIBE_PRIVATE_TERMS="$WORK/terms-crlf" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: CRLF term list still matches" 1 "private term" "$rc" "$out"
+
+# A root commit's patch is scanned whatever log.showRoot says.
+new_repo "$WORK/leakroot"
+cd "$WORK/leakroot"
+echo "secrethost-7" >root.txt && git add root.txt && git commit -q --amend -m init
+git config log.showRoot false
+out=$(push_ref "$(git rev-parse HEAD)" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term in a root commit refuses with log.showRoot off" 1 "private term" "$rc" "$out"
+cd "$WORK/leak"
+
 # gitleaks absent: PATH without any directory that holds a gitleaks binary,
 # keeping the shims and whatever the hook needs from those directories.
 mkdir -p "$WORK/bin-nogl"
@@ -255,13 +313,32 @@ if [ -n "$REAL_GITLEAKS" ]; then
   ln -sf "$REAL_GITLEAKS" "$WORK/bin-realgl/gitleaks"
   git checkout -q -b tokcase "$LCLEAN"
   # Assembled at run time so this file itself holds no token-shaped string.
-  printf 'token = "%s%s"\n' "ghp_" "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gI3kM5" >tok.txt
+  FAKE_TOKEN=$(printf '%s%s' "ghp_" "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cE1gI3kM5")
+  printf 'token = "%s"\n' "$FAKE_TOKEN" >tok.txt
   git add tok.txt && git commit -qm tok
   LTOK=$(git rev-parse HEAD)
   out=$(push_ref "$LTOK" "$LCLEAN" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
   check "leak: real gitleaks refuses a fake token" 1 "gitleaks found" "$rc" "$out"
   out=$(push_ref "$LCLEAN" "$LBASE" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
   check "leak: real gitleaks passes a clean range" 0 "SHIM-MAKE check" "$rc" "$out"
+  git checkout -q -b tokmsg "$LCLEAN"
+  git commit -q --allow-empty -m "use token ${FAKE_TOKEN}"
+  out=$(push_ref "$(git rev-parse HEAD)" "$LCLEAN" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: real gitleaks refuses a token in a commit message" 1 "gitleaks found" "$rc" "$out"
+  git tag -a v10 -m "token ${FAKE_TOKEN}" "$LCLEAN"
+  out=$(printf 'refs/tags/v10 %s refs/tags/v10 %s\n' "$(git rev-parse v10)" "$Z40" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: real gitleaks refuses a token in a tag message" 1 "gitleaks found" "$rc" "$out"
+  git tag -d v10 >/dev/null
+  git checkout -q -b tokside "$LCLEAN"
+  echo s >s.txt && git add s.txt && git commit -qm s
+  LTSIDE=$(git rev-parse HEAD)
+  git checkout -q -b tokmerge "$LCLEAN"
+  echo o >o.txt && git add o.txt && git commit -qm o
+  git merge -q --no-commit "$LTSIDE" >/dev/null
+  printf 'k = "%s"\n' "$FAKE_TOKEN" >>s.txt && git add s.txt && git commit -qm "merge s"
+  out=$(push_ref "$(git rev-parse HEAD)" "$LCLEAN" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: real gitleaks refuses a token a merge adds" 1 "gitleaks found" "$rc" "$out"
+  git checkout -q main
 else
   echo "note: gitleaks not installed — real-scanner scenarios not run" >&2
 fi
