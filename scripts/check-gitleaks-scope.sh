@@ -65,18 +65,34 @@ fixture() {
     commit_file "$r" config.txt "token = $(token)"
   fi
   git -C "$r" switch -q pr
-  if [ "$leak" = pr ]; then
-    commit_file "$r" feature.txt "token = $(token)"
-  else
+  case "$leak" in
+  pr) commit_file "$r" feature.txt "token = $(token)" ;;
+  pr-attr)
+    # A PR can mark its own files -diff, which hides them from a plain git log -p.
+    commit_file "$r" .gitattributes "*.md -diff"
+    commit_file "$r" notes.md "token = $(token)"
+    ;;
+  pr-merge)
+    # The token exists only in a merge resolution inside the PR, which a plain
+    # git log -p never diffs.
     commit_file "$r" feature.txt feature
-  fi
+    git -C "$r" switch -q -c side main
+    commit_file "$r" side.txt side
+    git -C "$r" switch -q pr
+    git -C "$r" merge -q --no-commit side >/dev/null 2>&1
+    printf 'token = %s\n' "$(token)" >>"$r/side.txt"
+    git -C "$r" add side.txt
+    git -C "$r" commit -qm "merge side"
+    ;;
+  *) commit_file "$r" feature.txt feature ;;
+  esac
   git -C "$r" switch -q main
   commit_file "$r" main.txt "main moved on"
   git -C "$r" switch -q --detach main
   git -C "$r" merge -q --no-ff -m "Merge pr into main" pr
 }
 
-for leak in none other pr main; do
+for leak in none other pr pr-attr pr-merge main; do
   fixture "$WORK/$leak" "$leak"
 done
 
@@ -87,6 +103,10 @@ check "push: a finding on another branch reds the all-refs scan" leak "$(scan "$
 check "workflow_dispatch: a finding on another branch reds the all-refs scan" leak "$(scan "$WORK/other" workflow_dispatch)"
 check "pull_request: a finding in the PR's own commit reds the PR" leak "$(scan "$WORK/pr" pull_request)"
 check "pull_request: a finding in main's history reds the PR" leak "$(scan "$WORK/main" pull_request)"
+for event in pull_request push; do
+  check "$event: a finding in a file the PR marks -diff reds the scan" leak "$(scan "$WORK/pr-attr" "$event")"
+  check "$event: a finding only in a PR merge resolution reds the scan" leak "$(scan "$WORK/pr-merge" "$event")"
+done
 
 printf '%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]
