@@ -811,3 +811,51 @@ def test_a_left_side_across_two_sent_pieces_echoed_on_one_line_counts_no_edit(
         result = check_fidelity(request, text, max_words=max_words)
 
         assert (output, result.content_edit_words) == (output, 0)
+
+
+def test_a_pair_written_backward_beside_the_same_word_of_the_turn_before_is_counted() -> None:
+    # The output "cloud" of Speaker 2 is read against Speaker 2's "Claude", not against the
+    # "cloud" Speaker 1 said one word earlier.
+    request = _request(
+        [("Speaker 1", "I said cloud"), ("Speaker 2", "Claude handles that")],
+        glossary={"cloud": "Claude"},
+    )
+
+    result = check_fidelity(
+        request, "Speaker 1: I said Claude.\n\nSpeaker 2: Cloud handles that.\n"
+    )
+
+    assert result.content_edit_words == 1
+    assert result.content_spans == [ContentSpan(turn=2, before="claude", after="cloud")]
+
+
+def test_a_pair_made_once_in_a_changed_run_holds_no_second_copy_of_its_right_side() -> None:
+    request = _request(
+        [("Speaker 1", "we compared post gress verses PostgreSQL today")],
+        glossary={"post gress": "Postgres", "Postgres": "PostgreSQL", "verses": "versus"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We compared Postgres versus Postgres today.\n")
+
+    assert result.content_edit_words == 1
+    assert result.content_spans == [ContentSpan(turn=1, before="postgresql", after="postgres")]
+
+
+def test_a_chain_made_only_at_its_first_pair_is_not_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we visited Acme Incorporated yesterday")],
+        glossary={"Acme Incorporated": "Acme Corp", "Corp": "Corporation"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We visited Acme Corp yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+def test_a_pair_with_no_right_side_is_not_counted_made_or_not() -> None:
+    request = _request([("Speaker 1", "we did it you see")], glossary={"you see": ""})
+
+    for output in ("We did it, you see.", "We did it."):
+        result = check_fidelity(request, f"Speaker 1: {output}\n")
+
+        assert (output, result.content_edit_words) == (output, 0)

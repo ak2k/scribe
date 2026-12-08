@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from itertools import groupby, pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -217,23 +217,15 @@ def _fold_where_held(
 ) -> list[list[str]]:
     """Each output line with a pair made only where the input words it replaced can hold it.
 
-    The output words are aligned to the input words, and an occurrence of a left side
-    folds when `_reachable` over the input words its own words were aligned to, each
-    sent piece read alone as the input side is folded, holds that pair, so the same pair
-    written backward beside one made elsewhere stays. Words aligned to no input word
-    (added in the output) fold no pair.
+    The output words are aligned to the input words, each side with every pair made, and
+    an occurrence of a left side folds when `_reachable` over the input words its own
+    words were aligned to, each sent piece read alone as the input side is folded, holds
+    that pair, so the same pair written backward beside one made elsewhere stays. Words
+    aligned to no input word (added in the output) fold no pair.
     """
     said = [word for piece in pieces for word in piece]
     owner = [number for number, piece in enumerate(pieces) for _ in piece]
-    shown = [word for line in lines for word in line]
-    anchors: list[tuple[int, int] | None] = [None] * len(shown)
-    matcher = SequenceMatcher(None, said, shown, autojunk=False)
-    for tag, low, high, out_low, out_high in matcher.get_opcodes():
-        for index in range(out_low, out_high):
-            if tag == "equal":
-                anchors[index] = (low + index - out_low, low + index - out_low + 1)
-            elif tag == "replace":
-                anchors[index] = (low, high)
+    anchors = _anchors(lines, pieces, glossary)
     held: dict[tuple[int, int], list[tuple[list[str], list[str]]]] = {}
     out: list[list[str]] = []
     start = 0
@@ -268,6 +260,71 @@ def _fold_where_held(
                 places[index:end] = [span] * len(right)
                 index += len(right)
         out.append(words)
+    return out
+
+
+def _anchors(
+    lines: Sequence[list[str]],
+    pieces: Sequence[list[str]],
+    glossary: Sequence[tuple[list[str], list[str]]],
+) -> list[tuple[int, int] | None]:
+    """The range of input words each output word was aligned to, or None for an added word.
+
+    Both sides are aligned with every pair made, so an output word meets the input words
+    it was made from or stands for, not an equal word said nearby or a pair made elsewhere.
+    """
+    source, target = _traced(pieces, glossary), _traced(lines, glossary)
+    anchors: list[tuple[int, int] | None] = [None] * sum(map(len, lines))
+    matcher = SequenceMatcher(
+        None, [word for word, _ in source], [word for word, _ in target], autojunk=False
+    )
+    for tag, low, high, out_low, out_high in matcher.get_opcodes():
+        match tag:
+            case "equal":
+                spans = [span for _, span in source[low:high]]
+            case "replace":
+                spans = [(source[low][1][0], source[high - 1][1][1])] * (out_high - out_low)
+            case "insert" | "delete":
+                continue
+            case _:
+                assert_never(tag)
+        for (first, end), (_, (out_first, out_end)) in zip(
+            spans, target[out_low:out_high], strict=True
+        ):
+            for at in range(out_first, out_end):
+                prior = anchors[at] or (first, end)
+                anchors[at] = (min(prior[0], first), max(prior[1], end))
+    return anchors
+
+
+def _traced(
+    pieces: Sequence[list[str]], glossary: Sequence[tuple[list[str], list[str]]]
+) -> list[tuple[str, tuple[int, int]]]:
+    """Each piece's words with the pairs made, each word with the range of words it came from.
+
+    The range counts words across all pieces. A pair with no right side is left unmade:
+    made, the words it removes would have no place in an alignment.
+    """
+    out: list[tuple[str, tuple[int, int]]] = []
+    first = 0
+    for piece in pieces:
+        words = [(word, (first + at, first + at + 1)) for at, word in enumerate(piece)]
+        first += len(piece)
+        for wrong, right in glossary:
+            if not wrong or not right:
+                continue
+            made: list[tuple[str, tuple[int, int]]] = []
+            index = 0
+            while index < len(words):
+                end = index + len(wrong)
+                if [word for word, _ in words[index:end]] == wrong:
+                    made += [(word, (words[index][1][0], words[end - 1][1][1])) for word in right]
+                    index = end
+                else:
+                    made.append(words[index])
+                    index += 1
+            words = made
+        out += words
     return out
 
 
