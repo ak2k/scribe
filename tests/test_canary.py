@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -76,8 +77,12 @@ def _run_check(
         if k not in (CANARY_NAME, getattr(conftest, "PASSING_CANARY_NAME", ""))
     }
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    # Through bash found on PATH: the Nix build sandbox has no /usr/bin/env for
+    # the script's shebang.
+    bash = shutil.which("bash")
+    assert bash is not None, "no bash on PATH"
     result = subprocess.run(  # noqa: S603  # a constant repo script, no shell
-        [str(ROOT / "scripts" / "check-canary.sh")],
+        [bash, str(ROOT / "scripts" / "check-canary.sh")],
         env=env,
         capture_output=True,
         text=True,
