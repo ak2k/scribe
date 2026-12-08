@@ -53,6 +53,11 @@ make check   # full check (CI runs this)
 Both must be green. `filterwarnings = ["error"]` and `xfail_strict = true`
 are load-bearing — deprecation warnings and unexpected passes are real
 failures, not noise. Nix users: `nix develop` first; everything else is identical.
+`make test` runs pytest at `-vv` through `scripts/check-canary.sh`, which fails
+if the fake `SCRIBE_TEST_CANARY_API_KEY` value every test runs with appears in
+the output: never assert on or print an environment mapping. The output is
+shown only after the scan passes; a run that holds the canary shows only the
+names of the failing tests.
 
 Entering a nix dev shell arms the tracked pre-push hook
 (`.githooks/pre-push`) via the guarded installer (`.githooks/install`) when
