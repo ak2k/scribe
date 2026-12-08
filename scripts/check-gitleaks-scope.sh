@@ -26,11 +26,8 @@ token() {
 
 pass=0
 fail=0
-# gitleaks exits 1 on a finding; any other nonzero status is an error.
-check() { # check <name> <want: clean|leak> <exit>
-  local got="error $3"
-  [ "$3" = 0 ] && got=clean
-  [ "$3" = 1 ] && got=leak
+check() { # check <name> <want: clean|leak> <result of scan>
+  local got=$3
   if [ "$2" = "$got" ]; then
     pass=$((pass + 1))
     printf 'ok   %s\n' "$1"
@@ -39,8 +36,17 @@ check() { # check <name> <want: clean|leak> <exit>
     printf 'FAIL %s (want %s, got %s)\n' "$1" "$2" "$got" >&2
   fi
 }
-scan() { # scan <repo> <event> — exit status of the CI scan
-  (cd "$1" && "$SCAN" "$2" >/dev/null 2>&1) && echo 0 || echo $?
+scan() { # scan <repo> <event> — clean, leak, or error and its status
+  local out rc=0
+  out=$(cd "$1" && "$SCAN" "$2" 2>&1) || rc=$?
+  # gitleaks exits 1 on a git error too, so a leak is also named in its output.
+  if [ "$rc" = 0 ]; then
+    echo clean
+  elif [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'leaks found'; then
+    echo leak
+  else
+    echo "error $rc"
+  fi
 }
 commit_file() { # commit_file <repo> <file> <content>
   printf '%s\n' "$3" >"$1/$2"
@@ -48,16 +54,14 @@ commit_file() { # commit_file <repo> <file> <content>
   git -C "$1" commit -qm "add $2"
 }
 
-# fixture <dir> <where the token goes: none|other|pr|main>. Leaves the repo
+# fixture <dir> <where the token goes: none|other|pr|pr-attr|pr-merge|main|
+# main-ignored>. Leaves the repo
 # detached at a merge of branch pr into main, as a pull_request checkout is.
 fixture() {
   local r=$1 leak=$2
   mkdir -p "$r"
   git -C "$r" init -q
   commit_file "$r" readme.txt hello
-  if [ "$leak" = main ]; then
-    commit_file "$r" config.txt "token = $(token)"
-  fi
   git -C "$r" branch other
   git -C "$r" branch pr
   if [ "$leak" = other ]; then
@@ -87,12 +91,22 @@ fixture() {
   *) commit_file "$r" feature.txt feature ;;
   esac
   git -C "$r" switch -q main
-  commit_file "$r" main.txt "main moved on"
+  case "$leak" in
+  main) commit_file "$r" config.txt "token = $(token)" ;;
+  main-ignored)
+    # Main gained a finding after the PR forked, and ignored it by fingerprint.
+    commit_file "$r" config.txt "token = $(token)"
+    printf '%s:config.txt:github-pat:1\n' "$(git -C "$r" rev-parse HEAD)" >"$r/.gitleaksignore"
+    git -C "$r" add .gitleaksignore
+    git -C "$r" commit -qm "ignore the config.txt finding"
+    ;;
+  *) commit_file "$r" main.txt "main moved on" ;;
+  esac
   git -C "$r" switch -q --detach main
   git -C "$r" merge -q --no-ff -m "Merge pr into main" pr
 }
 
-for leak in none other pr pr-attr pr-merge main; do
+for leak in none other pr pr-attr pr-merge main main-ignored; do
   fixture "$WORK/$leak" "$leak"
 done
 
@@ -102,7 +116,8 @@ check "pull_request: a finding on another branch does not red the PR" clean "$(s
 check "push: a finding on another branch reds the all-refs scan" leak "$(scan "$WORK/other" push)"
 check "workflow_dispatch: a finding on another branch reds the all-refs scan" leak "$(scan "$WORK/other" workflow_dispatch)"
 check "pull_request: a finding in the PR's own commit reds the PR" leak "$(scan "$WORK/pr" pull_request)"
-check "pull_request: a finding in main's history reds the PR" leak "$(scan "$WORK/main" pull_request)"
+check "pull_request: a finding main gained after the PR forked reds the PR" leak "$(scan "$WORK/main" pull_request)"
+check "pull_request: a finding main ignores does not red the PR" clean "$(scan "$WORK/main-ignored" pull_request)"
 for event in pull_request push; do
   check "$event: a finding in a file the PR marks -diff reds the scan" leak "$(scan "$WORK/pr-attr" "$event")"
   check "$event: a finding only in a PR merge resolution reds the scan" leak "$(scan "$WORK/pr-merge" "$event")"
