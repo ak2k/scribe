@@ -1039,6 +1039,7 @@ def test_sides_from_a_heard_pick_with_audio_hears_the_picks_own_sides_again(
     counts = ("pick_to_reference", "pick_unsure")
     assert [params[key] for key in counts] == [before[key] for key in counts] == [1, 1]
     assert params["pick_record"] == Transcript.load(heard).engine.params["pick_record"]
+    assert params["pick_replayed_from"] == str(heard)
 
 
 @pytest.mark.parametrize(
