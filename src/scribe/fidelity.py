@@ -360,14 +360,37 @@ def _unmatched_by_speaker(
     return [opcode[1:] for opcode in matcher.get_opcodes() if opcode[0] != "equal"]
 
 
+def _has_run(words: Sequence[str], run: Sequence[str]) -> bool:
+    return bool(run) and any(
+        list(words[start : start + len(run)]) == list(run)
+        for start in range(len(words) - len(run) + 1)
+    )
+
+
+def _written_backward(
+    old: Sequence[_Word], new: Sequence[_Word], glossary: Sequence[tuple[list[str], list[str]]]
+) -> bool:
+    """Whether some pair's right side is a run of `old` and its left side a run of `new`."""
+    removed = [word for _, word, _ in old]
+    added = [word for _, word, _ in new]
+    return any(_has_run(removed, right) and _has_run(added, wrong) for wrong, right in glossary)
+
+
 def _compare_words(
-    removed: list[_Word], added: list[_Word], turn: int, findings: _Findings, offset: int
+    removed: list[_Word],
+    added: list[_Word],
+    turn: int,
+    findings: _Findings,
+    offset: int,
+    glossary: Sequence[tuple[list[str], list[str]]],
 ) -> list[_Leftover]:
     """Match what speaker-aware alignment left over on the words alone.
 
     `turn` is the turn of the input word before `removed`, where an insertion
     with no input word of its own before it is reported; `offset` is the index
-    in the input words of `removed[0]`.
+    in the input words of `removed[0]`. A region that only respaces a compound is
+    not counted, unless a glossary pair reads backward across it: the pair's right
+    side a run of the removed words and its left side a run of the added words.
 
     Returns:
         What still matched nothing.
@@ -382,7 +405,9 @@ def _compare_words(
         if tag == "equal":
             _record_moves(zip(old, new, strict=True), findings)
         # A compound joined or split ("follow up", "follow-up") is punctuation.
-        elif "".join(word for _, word, _ in old) != "".join(word for _, word, _ in new):
+        elif "".join(word for _, word, _ in old) != "".join(
+            word for _, word, _ in new
+        ) or _written_backward(old, new, glossary):
             where = old[0][2] if old else removed[low - 1][2] if low else turn
             leftovers.append(_Leftover(where, old, new, offset + low))
     return leftovers
@@ -578,7 +603,7 @@ def check_fidelity(
         for start, end, out_start, out_end in regions:
             turn = before[max(start - 1, 0)][2] if before else 1
             leftovers += _compare_words(
-                before[start:end], after[out_start:out_end], turn, findings, start
+                before[start:end], after[out_start:out_end], turn, findings, start, glossary
             )
     _settle(leftovers, findings, origin, before)
     return Fidelity(
