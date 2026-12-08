@@ -7,7 +7,7 @@ as a maximal run of unmatched steps holding tokens of both sides, such runs
 MERGE_GAP matched steps apart or fewer joined: words only one side heard are
 the fill's to handle, so a run of them is never joined into a spot. It then
 widens until it holds whole words on both sides. A spot whose readings match
-once numbers, contractions, fillers, stutters, order, spacing and accents are
+once numbers, contractions, fillers, stutters, spacing and accents are
 set aside, or where one side holds only fillers, is not a disagreement worth
 asking about.
 
@@ -118,6 +118,8 @@ _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "o
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
 # A one-letter token ("a" before "about") is a word too often to be a false start.
 _FALSE_START_LETTERS = 2
+# A run of up to this many tokens said twice running is a stutter wherever it is.
+_STUTTER_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
@@ -149,40 +151,46 @@ def _without_fillers(tokens: Sequence[str]) -> list[str]:
     return [tokens[index] for index in _filler_free(tokens)]
 
 
-def _stutter(kept: Sequence[str], foldable: Sequence[bool]) -> tuple[int, int] | None:
-    """Find a word said twice running or a false start, else a repeated pair: (start, length).
+def _stutter(
+    kept: Sequence[str], foldable: Sequence[bool], runs: Collection[tuple[str, ...]] = ()
+) -> tuple[int, int] | None:
+    """Find the shortest run said twice running, else a false start the next word begins.
 
-    A false start the next word begins folds only where both tokens are `foldable`.
+    Returns (start, length). A run longer than a pair is one of `runs`. A false start folds only
+    where both tokens are `foldable`, and only once no repeat is left: "can" in "we can we can
+    cancel" is the pair's.
     """
-    repeat = next(
+    longer = (len(run) for run in runs if len(run) > _STUTTER_TOKENS)
+    for length in sorted({*range(1, _STUTTER_TOKENS + 1), *longer}):
+        run = next(
+            (
+                index
+                for index in range(len(kept) - 2 * length + 1)
+                if kept[index : index + length] == kept[index + length : index + 2 * length]
+                and (length <= _STUTTER_TOKENS or tuple(kept[index : index + length]) in runs)
+            ),
+            None,
+        )
+        if run is not None:
+            return run, length
+    start = next(
         (
             index
             for index in range(len(kept) - 1)
-            if kept[index] == kept[index + 1]
-            or (
-                foldable[index]
-                and foldable[index + 1]
-                and len(kept[index]) >= _FALSE_START_LETTERS
-                and kept[index + 1].startswith(kept[index])
-            )
+            if foldable[index]
+            and foldable[index + 1]
+            and len(kept[index]) >= _FALSE_START_LETTERS
+            and kept[index + 1].startswith(kept[index])
         ),
         None,
     )
-    if repeat is not None:
-        return repeat, 1
-    pair = next(
-        (
-            index
-            for index in range(len(kept) - 3)
-            if kept[index : index + 2] == kept[index + 2 : index + 4]
-        ),
-        None,
-    )
-    return None if pair is None else (pair, 2)
+    return None if start is None else (start, 1)
 
 
-def _without_stutters(tokens: Sequence[str], own: range | None = None) -> list[str]:
-    """Drop a word said twice running, a false start the next word begins, and a repeated pair.
+def _without_stutters(
+    tokens: Sequence[str], own: range | None = None, runs: Collection[tuple[str, ...]] = ()
+) -> list[str]:
+    """Drop a word said twice running, a false start the next word begins, and a repeated run.
 
     Given `own`, a false start and the word it begins must both be among those
     tokens: "not" and "no" before a matched "note" would otherwise both drop,
@@ -190,8 +198,11 @@ def _without_stutters(tokens: Sequence[str], own: range | None = None) -> list[s
     """
     kept = list(tokens)
     mine = [own is None or index in own for index in range(len(kept))]
-    while (found := _stutter(kept, mine)) is not None:
+    while (found := _stutter(kept, mine, runs)) is not None:
         start, length = found
+        # Of a repeat the second copy goes: a false start before it began the first.
+        if kept[start : start + length] == kept[start + length : start + 2 * length]:
+            start += length
         del kept[start : start + length], mine[start : start + length]
     return kept
 
@@ -303,7 +314,16 @@ def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
     # apart: off only where a number or a filler pair sits at an edge.
     own = range(len(_spoken(" ".join(before))), len(tokens) - len(_spoken(" ".join(after))))
-    return [_folded(token) for token in _without_stutters(tokens, own)]
+    # A repeat is found only once contractions expand and accents fold ("dunno"
+    # against "don't know", "José" against "Jose"). It is longer than a pair only
+    # where one or two words read as it ("dunno", "go 5%"): no clause is a stutter.
+    pieces = [*before, *said, *after]
+    runs = {
+        tuple(_folded(token) for token in _spoken(" ".join(pieces[index : index + size])))
+        for size in (1, 2)
+        for index in range(len(pieces))
+    }
+    return _without_stutters([_folded(token) for token in tokens], own, runs)
 
 
 def _fillers_only(said: Sequence[str]) -> bool:
@@ -314,7 +334,10 @@ def _fillers_only(said: Sequence[str]) -> bool:
 
 
 def _same(first: Sequence[str], second: Sequence[str]) -> bool:
-    return list(first) == list(second) or set(first) == set(second) or _respaced(first, second)
+    # Equal lists are the same words said only because every repeat folded before any
+    # false start, and a folded repeat kept its first copy: a false start before a
+    # repeat began that copy ("we can cancel now now", "we can we can cancel now").
+    return list(first) == list(second) or _respaced(first, second)
 
 
 def alike(
@@ -457,10 +480,9 @@ def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Sp
     Returns:
         The spots, disjoint and in order on both sides, each holding words of
         both. Readings the same once normalized, with up to CONTEXT_TOKENS
-        matched tokens on each side, are left out: equal, the same set of
-        tokens, or one word written apart on the other side (never split off as
-        "a", "an" or "the"). So is a spot where either side holds only fillers
-        other than "like".
+        matched tokens on each side, are left out: equal, or one word written
+        apart on the other side (never split off as "a", "an" or "the"). So is a
+        spot where either side holds only fillers other than "like".
 
     """
     return list(spot_contexts(transcript, reference))
