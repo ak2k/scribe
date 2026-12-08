@@ -50,6 +50,8 @@ RETENTION = timedelta(days=7)
 # The most a remote host reads of `current.txt`, so the hook writes no more.
 MAX_FETCH_BYTES = 2**20
 LOG_LIMIT = 1024 * 1024
+# A prompts.jsonl past this many bytes moves aside to prompts.jsonl.1 before the next prompt.
+PROMPTS_LIMIT = 64 * 1024 * 1024
 
 # The events that are the operator's own activity, which rank a session.
 _ACTIVE_EVENTS = frozenset({"UserPromptSubmit", "SessionStart"})
@@ -578,6 +580,16 @@ def _append_line(path: Path, line: str) -> None:
         os.close(descriptor)
 
 
+def _rotate_prompts(path: Path) -> None:
+    """Keep one older generation: move a log past `PROMPTS_LIMIT` aside, replacing the last."""
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return
+    if size > PROMPTS_LIMIT:
+        path.replace(path.with_name(path.name + ".1"))
+
+
 def log_failure(terms_dir: Path, now: datetime, message: str) -> None:
     """Append one line naming a failure to the hook log; never raise."""
     log = terms_dir / "hook.log"
@@ -708,6 +720,7 @@ def run_hook(
             "prompt": hook.prompt,
         }
         try:
+            _rotate_prompts(state / "prompts.jsonl")
             _append_line(state / "prompts.jsonl", json.dumps(entry))
         except Exception as exc:  # noqa: BLE001 - a lost prompt line must not cost the terms
             log_failure(terms_dir, now, f"prompt log: {type(exc).__name__}: {exc}")
