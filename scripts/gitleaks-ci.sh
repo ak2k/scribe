@@ -14,7 +14,14 @@ case "$event" in
 # from turning every open PR red; pushes to main still scan all refs. The
 # merge commit itself is left out: its diff against the PR head repeats main's
 # findings under a sha that changes every run, so no ignore entry matches them.
-pull_request) revs="HEAD^1 HEAD^2" ;;
+pull_request)
+  revs="HEAD^1 HEAD^2"
+  # gitleaks reports a revision git cannot read as a clean scan of nothing.
+  if ! git rev-parse --verify --quiet "HEAD^2^{commit}" >/dev/null; then
+    echo "gitleaks-ci: HEAD is not a merge commit; a pull_request scan needs the PR's merge ref" >&2
+    exit 2
+  fi
+  ;;
 *) revs=--all ;;
 esac
 exec gitleaks git --log-opts="$base $revs" --redact --no-banner -v .
