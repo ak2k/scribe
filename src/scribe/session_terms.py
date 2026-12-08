@@ -584,12 +584,16 @@ def _append_line(path: Path, line: str) -> None:
         os.close(descriptor)
 
 
-def _rotate_prompts(path: Path) -> None:
-    """Keep one older generation: move the prompt log aside, replacing the last."""
-    # The empty successor is made first, so with no inode left for it nothing moves.
+def _rotate_prompts(path: Path, line: str) -> None:
+    """Start a new prompt log holding `line`, moving the old one aside over the last."""
+    # The successor is written before anything moves, so with no inode or block left for it
+    # the old log stays and takes the line in its last block.
     descriptor, fresh = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    os.close(descriptor)
     try:
+        try:
+            _write_line(descriptor, line)
+        finally:
+            os.close(descriptor)
         path.replace(path.with_name(path.name + ".1"))
         Path(fresh).replace(path)
     except BaseException:
@@ -600,7 +604,7 @@ def _rotate_prompts(path: Path) -> None:
 def _append_prompt(path: Path, line: str) -> OSError | None:
     """Append `line` to the prompt log, first moving a log past `PROMPTS_LIMIT` aside.
 
-    Returns why a due move failed; the line is appended either way.
+    Returns why a due move failed; the line is logged either way.
     """
     with ExitStack() as stack:
         try:
@@ -609,7 +613,8 @@ def _append_prompt(path: Path, line: str) -> OSError | None:
             stack.enter_context(_locked(path.with_name(f".{path.name}.lock")))
             with suppress(FileNotFoundError):
                 if path.stat().st_size > PROMPTS_LIMIT:
-                    _rotate_prompts(path)
+                    _rotate_prompts(path, line)
+                    return None
         except OSError as exc:
             _append_line(path, line)
             return exc

@@ -47,7 +47,7 @@ from scribe.vocab import parse_terms
 from scribe.xai_stt import check_keyterms
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Buffer, Callable
 
 runner = CliRunner()
 NOW = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
@@ -458,6 +458,26 @@ def test_a_prompt_log_due_to_move_aside_when_no_new_file_can_be_made_keeps_every
         return real(path, flags, mode)
 
     monkeypatch.setattr(os, "open", at_inode_quota)
+    for prompt in ("first", "second"):
+        _event(tmp_path, "s1", "UserPromptSubmit", prompt=prompt)
+
+    assert _kept_prompts(tmp_path) == ["older"] * 10 + ["first", "second"]
+
+
+def test_a_prompt_log_due_to_move_aside_on_a_full_disk_keeps_every_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    (tmp_path / "prompts.jsonl").write_text('{"prompt": "older"}\n' * 10)
+    real = os.write
+
+    def on_a_full_disk(descriptor: int, data: Buffer) -> int:
+        # The log's last block has room for a few lines; a new file gets no block.
+        if os.fstat(descriptor).st_size == 0:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real(descriptor, data)
+
+    monkeypatch.setattr(os, "write", on_a_full_disk)
     for prompt in ("first", "second"):
         _event(tmp_path, "s1", "UserPromptSubmit", prompt=prompt)
 
