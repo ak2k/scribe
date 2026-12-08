@@ -290,6 +290,69 @@ def test_hook_command_prints_nothing_and_exits_zero_when_the_prompt_log_cannot_m
     assert "IsADirectoryError" in log[0]
 
 
+def _kept_prompts(state: Path) -> list[str]:
+    logs = [state / "prompts.jsonl.1", state / "prompts.jsonl"]
+    return [
+        json.loads(line)["prompt"]
+        for log in logs
+        if log.exists()
+        for line in log.read_text().splitlines()
+    ]
+
+
+def test_a_prompt_in_flight_while_the_log_moves_aside_twice_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 10)
+    real = os.open
+    opened: list[str] = []
+
+    def opening(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        descriptor = real(path, flags, mode)
+        # The first hook holds the log open while three more hooks append, and two move it aside.
+        if Path(path).name == "prompts.jsonl" and not opened:
+            opened.append(str(path))
+            for prompt in ("second", "third", "fourth"):
+                _event(tmp_path, "s2", "UserPromptSubmit", prompt=prompt)
+        return descriptor
+
+    monkeypatch.setattr(os, "open", opening)
+    _event(tmp_path, "s1", "UserPromptSubmit", prompt="first")
+
+    assert opened
+    assert "first" in _kept_prompts(tmp_path)
+
+
+def test_a_hook_that_sized_the_log_before_another_moved_it_aside_does_not_move_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 300)
+    full = '{"prompt": "older"}\n' * 20
+    (tmp_path / "prompts.jsonl").write_text(full)
+    real = os.stat
+    racer: list[threading.Thread] = []
+
+    def sizing(path: str | os.PathLike[str], **options: bool) -> os.stat_result:
+        result = real(path, **options)
+        # The first hook has the log's size; a second hook gets every chance to finish first.
+        if Path(path).name == "prompts.jsonl" and not racer:
+            racer.append(
+                threading.Thread(
+                    target=_event, args=(tmp_path, "s2", "UserPromptSubmit"), kwargs={"prompt": "b"}
+                )
+            )
+            racer[0].start()
+            racer[0].join(timeout=0.5)
+        return result
+
+    monkeypatch.setattr(os, "stat", sizing)
+    _event(tmp_path, "s1", "UserPromptSubmit", prompt="a")
+    racer[0].join()
+
+    assert (tmp_path / "prompts.jsonl.1").read_text() == full
+    assert sorted(_kept_prompts(tmp_path)) == sorted(["older"] * 20 + ["a", "b"])
+
+
 def test_other_events_log_no_prompt_but_still_update_terms(tmp_path: Path) -> None:
     state = tmp_path / "state"
     payload = _fields(_transcript(tmp_path), tmp_path)

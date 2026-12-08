@@ -568,26 +568,57 @@ def _replace_atomically(path: Path, text: str) -> None:
         raise
 
 
-def _append_line(path: Path, line: str) -> None:
+def _write_line(descriptor: int, line: str) -> None:
     data = memoryview(f"{line}\n".encode(errors="backslashreplace"))
+    while data:
+        data = data[os.write(descriptor, data) :]
+
+
+def _append_line(path: Path, line: str) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         # The lock keeps two sessions' lines whole even if a write comes back short.
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        while data:
-            data = data[os.write(descriptor, data) :]
+        _write_line(descriptor, line)
     finally:
         os.close(descriptor)
 
 
 def _rotate_prompts(path: Path) -> None:
-    """Keep one older generation: move a log past `PROMPTS_LIMIT` aside, replacing the last."""
-    try:
-        size = path.stat().st_size
-    except FileNotFoundError:
-        return
-    if size > PROMPTS_LIMIT:
-        path.replace(path.with_name(path.name + ".1"))
+    """Keep one older generation: move the prompt log aside, replacing the last."""
+    path.replace(path.with_name(path.name + ".1"))
+
+
+def _append_prompt(path: Path, line: str) -> OSError | None:
+    """Append `line` to the prompt log, first moving a log past `PROMPTS_LIMIT` aside.
+
+    Returns why a due move failed; the line is appended either way.
+    """
+    while True:
+        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            held = os.fstat(descriptor)
+            try:
+                named = path.stat()
+            except FileNotFoundError:
+                continue
+            # Every move and append holds the lock of the file the log names, so a hook that
+            # waited for the lock never sizes, moves or writes a file already moved aside.
+            if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
+                continue
+            unmoved: OSError | None = None
+            if held.st_size > PROMPTS_LIMIT:
+                try:
+                    _rotate_prompts(path)
+                except OSError as exc:
+                    unmoved = exc
+                else:
+                    continue
+            _write_line(descriptor, line)
+            return unmoved
+        finally:
+            os.close(descriptor)
 
 
 def log_failure(terms_dir: Path, now: datetime, message: str) -> None:
@@ -720,14 +751,13 @@ def run_hook(
             "prompt": hook.prompt,
         }
         try:
-            # A log that cannot move aside still takes the prompt.
-            try:
-                _rotate_prompts(state / "prompts.jsonl")
-            except OSError as exc:
-                log_failure(terms_dir, now, f"prompt log rotation: {type(exc).__name__}: {exc}")
-            _append_line(state / "prompts.jsonl", json.dumps(entry))
+            unmoved = _append_prompt(state / "prompts.jsonl", json.dumps(entry))
         except Exception as exc:  # noqa: BLE001 - a lost prompt line must not cost the terms
             log_failure(terms_dir, now, f"prompt log: {type(exc).__name__}: {exc}")
+        else:
+            if unmoved is not None:
+                detail = f"{type(unmoved).__name__}: {unmoved}"
+                log_failure(terms_dir, now, f"prompt log rotation: {detail}")
     try:
         (terms_dir / "sessions").mkdir(parents=True, exist_ok=True)
         record_path = terms_dir / "sessions" / f"{hook.session_id}.json"
