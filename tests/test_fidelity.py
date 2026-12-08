@@ -147,6 +147,38 @@ def test_a_glossary_pair_made_beside_a_missed_one_it_overlaps_is_not_counted() -
     assert result.content_edit_words == 0
 
 
+@pytest.mark.parametrize(
+    ("name", "glossary", "written"),
+    [
+        pytest.param(
+            "Doctor Hobing",
+            {"Doctor Hobing": "Doctor Hoving", "Doctor": "Dr", "Dr Hobing": "Dr Hoving"},
+            "Dr. Hobing",
+            id="one-made",
+        ),
+        pytest.param(
+            "Doctor Walter Hobing",
+            {
+                "Walter Hobing": "Walter Hoving",
+                "Doctor": "Dr",
+                "Walter": "W",
+                "Dr W Hobing": "Dr W Hoving",
+            },
+            "Dr. W. Hobing",
+            id="two-made",
+        ),
+    ],
+)
+def test_a_glossary_pair_missed_where_only_pairs_made_out_of_order_reach_it_is_not_counted(
+    name: str, glossary: dict[str, str], written: str
+) -> None:
+    request = _request([("Speaker 1", f"we asked {name} yesterday")], glossary=glossary)
+
+    result = check_fidelity(request, f"Speaker 1: We asked {written} yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
 def test_a_glossary_pair_written_backward_is_counted() -> None:
     request = _request(
         [("Speaker 1", "we toured the walter hoving home")],

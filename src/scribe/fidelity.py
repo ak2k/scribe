@@ -18,7 +18,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from itertools import groupby
+from itertools import groupby, pairwise
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -178,8 +178,29 @@ def _spoken_words(text: str) -> list[str]:
     return [word for word, _ in folded_words(spoken_values(_FRAGMENT.sub("", text)))]
 
 
-def _contains(words: list[str], part: list[str]) -> bool:
-    return bool(part) and any(words[i : i + len(part)] == part for i in range(len(words)))
+def _grams(words: Sequence[str]) -> set[tuple[str, ...]]:
+    return {(word,) for word in words} | set(pairwise(words))
+
+
+def _reachable(
+    pieces: Iterable[Sequence[str]], glossary: Sequence[tuple[list[str], list[str]]]
+) -> list[tuple[list[str], list[str]]]:
+    """Each pair whose left side a piece can hold once any of the pairs are made, in any order.
+
+    A piece is tracked as the words and adjacent word pairs it can hold: a superset of
+    every left side some order reaches, whose size does not grow with the orders.
+    """
+    grams = set[tuple[str, ...]]().union(*map(_grams, pieces))
+    size = 0
+    while size < len(grams):
+        size = len(grams)
+        for wrong, right in glossary:
+            if wrong and _grams(wrong) <= grams:
+                before = {gram[0] for gram in grams if gram[1:] == (wrong[0],)}
+                after = {gram[-1] for gram in grams if gram[:-1] == (wrong[-1],)}
+                grams |= _grams(right) | {(word, x) for word in before for x in right[:1] or after}
+                grams |= {(x, word) for x in right[-1:] or before for word in after}
+    return [pair for pair in glossary if _grams(pair[0]) <= grams]
 
 
 def _fold(text: str, glossary: Sequence[tuple[list[str], list[str]]]) -> list[str]:
@@ -525,18 +546,11 @@ def check_fidelity(
         for turn_id, (_, turn) in enumerate(sent, start=1)
         for word in _fold(turn.text, glossary)
     ]
-    # A pair folds the output only when some piece of the input held its left side at a
-    # step of the input fold: an output that writes the left side over an input that read
-    # the right side is a pair written backward, an edit to count. A step counts whether a
-    # later pair consumes the left side or an earlier one makes it, since the output may
-    # make those pairs or not.
-    pieces = [_spoken_words(turn.text) for _, turn in sent]
-    heard = list(pieces)
-    for wrong, right in glossary:
-        replaced = [_replace(words, wrong, right) for words in pieces]
-        heard += [new for new, old in zip(replaced, pieces, strict=True) if new != old]
-        pieces = replaced
-    applied = [pair for pair in glossary if any(_contains(words, pair[0]) for words in heard)]
+    # A pair folds the output only when some piece of the input can hold its left side,
+    # as said or once other pairs are made, since the output may make each pair or not:
+    # an output that writes the left side over an input that read the right side is a
+    # pair written backward, an edit to count.
+    applied = _reachable([_spoken_words(turn.text) for _, turn in sent], glossary)
     after: list[_Word] = [
         (label, word, index)
         for index, (label, line) in enumerate(_output_lines(text, final_speakers(request)))
