@@ -871,3 +871,8 @@ def test_a_compound_repeated_beside_its_split_form_is_no_spot() -> None:
     spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
 
     assert spots == [[], [], []]
+
+
+def test_a_word_beside_its_article_split_form_is_not_said_twice() -> None:
+    # "the rapist" is not "therapist" written apart, so saying it beside "therapist" is no repeat.
+    assert not alike(["therapist", "the", "rapist"], ["therapist"], ["saw"], ["now"])
