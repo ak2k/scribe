@@ -720,7 +720,11 @@ def run_hook(
             "prompt": hook.prompt,
         }
         try:
-            _rotate_prompts(state / "prompts.jsonl")
+            # A log that cannot move aside still takes the prompt.
+            try:
+                _rotate_prompts(state / "prompts.jsonl")
+            except OSError as exc:
+                log_failure(terms_dir, now, f"prompt log rotation: {type(exc).__name__}: {exc}")
             _append_line(state / "prompts.jsonl", json.dumps(entry))
         except Exception as exc:  # noqa: BLE001 - a lost prompt line must not cost the terms
             log_failure(terms_dir, now, f"prompt log: {type(exc).__name__}: {exc}")

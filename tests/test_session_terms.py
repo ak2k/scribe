@@ -233,6 +233,23 @@ def test_a_prompt_log_past_its_limit_moves_aside_as_the_one_kept_generation(
     assert log.stat().st_mode & 0o777 == 0o600
 
 
+def test_a_prompt_log_that_cannot_move_aside_still_takes_the_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    state = tmp_path / "state"
+    (state / "prompts.jsonl.1").mkdir(parents=True)
+    log = state / "prompts.jsonl"
+    log.write_text('{"prompt": "older"}\n' * 10)
+    payload = _payload(_transcript(tmp_path), tmp_path)
+
+    run_hook(payload.encode(), state=state, now=NOW, clock=lambda: NOW, host="box")
+
+    prompts = [json.loads(line)["prompt"] for line in log.read_text().splitlines()]
+    assert prompts == ["older"] * 10 + ["now check DictationBox please"]
+    assert "IsADirectoryError" in (state / "terms" / "hook.log").read_text()
+
+
 def test_other_events_log_no_prompt_but_still_update_terms(tmp_path: Path) -> None:
     state = tmp_path / "state"
     payload = _fields(_transcript(tmp_path), tmp_path)
