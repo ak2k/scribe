@@ -61,7 +61,7 @@ commit_file() { # commit_file <repo> <file> <content>
 }
 
 # fixture <dir> <where the token goes: none|other|pr|pr-attr|pr-merge|main|
-# main-ignored>. Leaves the repo
+# main-ignored|main-late|stacked>. Leaves the repo
 # detached at a merge of branch pr into main, as a pull_request checkout is.
 fixture() {
   local r=$1 leak=$2
@@ -69,6 +69,7 @@ fixture() {
   git -C "$r" init -q
   commit_file "$r" readme.txt hello
   git -C "$r" branch pr
+  git -C "$r" branch feature
   if [ "$leak" = other ]; then
     # Reachable only as a fetched remote branch, as in CI's checkout.
     git -C "$r" switch -q --detach main
@@ -99,7 +100,7 @@ fixture() {
   esac
   git -C "$r" switch -q main
   case "$leak" in
-  main) commit_file "$r" config.txt "token = $(token)" ;;
+  main | stacked) commit_file "$r" config.txt "token = $(token)" ;;
   main-ignored)
     # Main gained a finding after the PR forked, and ignored it by fingerprint.
     commit_file "$r" config.txt "token = $(token)"
@@ -109,11 +110,23 @@ fixture() {
     ;;
   *) commit_file "$r" main.txt "main moved on" ;;
   esac
-  git -C "$r" switch -q --detach main
-  git -C "$r" merge -q --no-ff -m "Merge pr into main" pr
+  # A stacked PR targets another branch, which has not merged main's finding.
+  local base=main
+  [ "$leak" = stacked ] && base=feature
+  git -C "$r" switch -q --detach "$base"
+  git -C "$r" merge -q --no-ff -m "Merge pr into $base" pr
+  if [ "$leak" = main-late ]; then
+    # Main moved on after GitHub made the merge ref, before the checkout fetched.
+    local merge
+    merge=$(git -C "$r" rev-parse HEAD)
+    git -C "$r" switch -q main
+    commit_file "$r" late.txt "token = $(token)"
+    git -C "$r" switch -q --detach "$merge"
+  fi
+  git -C "$r" update-ref refs/remotes/origin/main main
 }
 
-for leak in none other pr pr-attr pr-merge main main-ignored; do
+for leak in none other pr pr-attr pr-merge main main-ignored main-late stacked; do
   fixture "$WORK/$leak" "$leak"
 done
 
@@ -125,6 +138,8 @@ check "workflow_dispatch: a finding on another branch reds the all-refs scan" le
 check "pull_request: a finding in the PR's own commit reds the PR" leak "$(scan "$WORK/pr" pull_request)"
 check "pull_request: a finding main gained after the PR forked reds the PR" leak "$(scan "$WORK/main" pull_request)"
 check "pull_request: a finding main ignores does not red the PR" clean "$(scan "$WORK/main-ignored" pull_request)"
+check "pull_request: a finding main gained after the merge ref was made reds the PR" leak "$(scan "$WORK/main-late" pull_request)"
+check "pull_request: a finding on main reds a PR stacked on another branch" leak "$(scan "$WORK/stacked" pull_request)"
 git -C "$WORK/none" switch -q main
 check "pull_request: a checkout that is not a merge is refused" "error 2" "$(scan "$WORK/none" pull_request)"
 for event in pull_request push; do
