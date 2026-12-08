@@ -111,6 +111,18 @@ def test_a_glossary_substitution_is_not_counted_made_or_not() -> None:
     assert missed.content_edit_words == 0
 
 
+def test_a_chained_glossary_substitution_is_not_counted_made_or_not() -> None:
+    request = _request(
+        [("Speaker 1", "we used cloud coat today")],
+        glossary={"cloud": "Claude", "Claude coat": "Claude Code"},
+    )
+
+    for output in ("Claude Code", "Claude coat", "cloud coat"):
+        result = check_fidelity(request, f"Speaker 1: We used {output} today.\n")
+
+        assert (output, result.content_edit_words) == (output, 0)
+
+
 def test_a_glossary_pair_written_backward_is_counted() -> None:
     request = _request(
         [("Speaker 1", "we toured the walter hoving home")],
