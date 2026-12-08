@@ -289,17 +289,24 @@ def alike(
     return _same(_in_context(first, before, after), _in_context(second, before, after))
 
 
+_ARTICLES = frozenset({"a", "an", "the"})
+
+
 def _respaced(first: Sequence[str], second: Sequence[str]) -> bool:
     """Whether two readings differ only in one word written apart ("everyday", "every day").
 
-    The same letters split at another boundary ("an ice", "a nice") can be other words.
+    The same letters split at another boundary ("an ice", "a nice") can be other words,
+    and so can a word split off as an article ("therapist", "the rapist"): a split side
+    holding "a", "an" or "the" is no respacing.
     """
     one, other = list(first), list(second)
     while one and other and one[0] == other[0]:
         del one[0], other[0]
     while one and other and one[-1] == other[-1]:
         del one[-1], other[-1]
-    return "".join(one) == "".join(other) and min(len(one), len(other)) <= 1
+    if "".join(one) != "".join(other) or min(len(one), len(other)) > 1:
+        return False
+    return not _ARTICLES.intersection(max(one, other, key=len))
 
 
 @dataclass(frozen=True)
@@ -416,8 +423,9 @@ def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Sp
         The spots, disjoint and in order on both sides, each holding words of
         both. Readings the same once normalized, with up to CONTEXT_TOKENS
         matched tokens on each side, are left out: equal, the same set of
-        tokens, or one word written apart on the other side. So is a spot
-        where either side holds only fillers other than "like".
+        tokens, or one word written apart on the other side (never split off as
+        "a", "an" or "the"). So is a spot where either side holds only fillers
+        other than "like".
 
     """
     return list(spot_contexts(transcript, reference))
