@@ -637,6 +637,39 @@ async def test_shutdown_kills_the_program_of_a_fetch_in_flight(tmp_path: Path) -
             os.kill(pid, signal.SIGKILL)
 
 
+@pytest.mark.anyio
+async def test_shutdown_spares_what_a_finished_program_left_in_its_group(tmp_path: Path) -> None:
+    # Once a program has exited, the system can give its group id to an unrelated process.
+    pid_file = tmp_path / "left.pid"
+    left = "import time; time.sleep(30)"
+    code = (
+        "import subprocess, sys; "
+        f"child = subprocess.Popen([sys.executable, '-c', {left!r}], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))"
+    )
+    assert run_program(_python(code), 5) == ""
+    pid = int(pid_file.read_text())
+    started, release = threading.Event(), threading.Event()
+
+    def hung(_argv: Sequence[str], _timeout: float) -> str:
+        started.set()
+        release.wait(2)
+        return ""
+
+    sessions = SessionTerms([remote_source("box-a", runner=hung)], clock=lambda: NOW)
+    try:
+        async with anyio.create_task_group() as group:
+            group.start_soon(sessions.poll)
+            assert await anyio.to_thread.run_sync(started.wait, 2)
+            group.cancel_scope.cancel()
+        assert not await anyio.to_thread.run_sync(_gone, pid)
+    finally:
+        release.set()
+        if _alive(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
 def test_the_runner_gives_its_child_no_stdin() -> None:
     # Serve's own stdin is a pipe holding data here; the child must not read it.
     read, write = os.pipe()

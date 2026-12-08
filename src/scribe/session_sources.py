@@ -11,6 +11,7 @@ import contextlib
 import os
 import signal
 import subprocess
+import threading
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -45,6 +46,9 @@ REMOTE_FILE = ".local/state/scribe/terms/current.txt"
 # Holds a space, so no valid host can share its name.
 LOCAL_NAME = "local file"
 _STDERR_CHARS = 200
+# Process group ids of the programs `run_program` has running, for a shutdown to kill.
+_live_groups: set[int] = set()
+_live_lock = threading.Lock()
 
 
 def _logger() -> BoundLogger:
@@ -73,6 +77,8 @@ def run_program(argv: Sequence[str], timeout: float) -> str:
             stderr=subprocess.PIPE,
             start_new_session=True,
         ) as process:
+            with _live_lock:
+                _live_groups.add(process.pid)
             try:
                 stdout, stderr = process.communicate(timeout=timeout)
             except subprocess.TimeoutExpired as exc:
@@ -80,6 +86,9 @@ def run_program(argv: Sequence[str], timeout: float) -> str:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
                 raise ExternalServiceError(f"no answer within {timeout:g} s") from exc
+            finally:
+                with _live_lock:
+                    _live_groups.discard(process.pid)
     except OSError as exc:
         raise ExternalServiceError(f"cannot run {argv[0]}: {exc.strerror}") from exc
     if process.returncode != 0:
@@ -90,6 +99,15 @@ def run_program(argv: Sequence[str], timeout: float) -> str:
         return stdout.decode()
     except UnicodeDecodeError as exc:
         raise ExternalServiceError("the output is not UTF-8") from exc
+
+
+def kill_live_programs() -> None:
+    """SIGKILL the process group of every program `run_program` still has running."""
+    with _live_lock:
+        groups = list(_live_groups)
+    for group in groups:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGKILL)
 
 
 def check_host(host: str) -> None:
@@ -354,15 +372,19 @@ class SessionTerms:
         # Off AnyIO's default limiter, which dictations share, so hung fetches can
         # never stall one; a thread per source so a hung host delays no other source.
         limiter = anyio.CapacityLimiter(len(self.sources))
-        async with anyio.create_task_group() as group:
-            for source in self.sources:
-                group.start_soon(self._poll, source, limiter)
+        try:
+            async with anyio.create_task_group() as group:
+                for source in self.sources:
+                    group.start_soon(self._poll, source, limiter)
+        finally:
+            # The abandoned fetch threads outlive this scope; their programs must not.
+            kill_live_programs()
 
     async def _poll(self, source: Source, limiter: anyio.CapacityLimiter) -> None:
         failure: str | None = None
         while True:
             try:
-                # Abandoned on shutdown: the fetch's own timeout ends it soon after.
+                # Abandoned on shutdown, once poll's finally has killed any program it runs.
                 await anyio.to_thread.run_sync(
                     source.refresh, self._clock, abandon_on_cancel=True, limiter=limiter
                 )
