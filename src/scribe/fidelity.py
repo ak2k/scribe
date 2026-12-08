@@ -18,7 +18,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from itertools import groupby
+from itertools import groupby, pairwise
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -174,8 +174,37 @@ class Fidelity(BaseModel):
     content_spans: list[ContentSpan] = Field(default_factory=list)
 
 
+def _spoken_words(text: str) -> list[str]:
+    return [word for word, _ in folded_words(spoken_values(_FRAGMENT.sub("", text)))]
+
+
+def _grams(words: Sequence[str]) -> set[tuple[str, ...]]:
+    return {(word,) for word in words} | set(pairwise(words))
+
+
+def _reachable(
+    pieces: Iterable[Sequence[str]], glossary: Sequence[tuple[list[str], list[str]]]
+) -> list[tuple[list[str], list[str]]]:
+    """Each pair whose left side a piece can hold once any of the pairs are made, in any order.
+
+    A piece is tracked as the words and adjacent word pairs it can hold: a superset of
+    every left side some order reaches, whose size does not grow with the orders.
+    """
+    grams = set[tuple[str, ...]]().union(*map(_grams, pieces))
+    size = 0
+    while size < len(grams):
+        size = len(grams)
+        for wrong, right in glossary:
+            if wrong and _grams(wrong) <= grams:
+                before = {gram[0] for gram in grams if gram[1:] == (wrong[0],)}
+                after = {gram[-1] for gram in grams if gram[:-1] == (wrong[-1],)}
+                grams |= _grams(right) | {(word, x) for word in before for x in right[:1] or after}
+                grams |= {(x, word) for x in right[-1:] or before for word in after}
+    return [pair for pair in glossary if _grams(pair[0]) <= grams]
+
+
 def _fold(text: str, glossary: Sequence[tuple[list[str], list[str]]]) -> list[str]:
-    words = [word for word, _ in folded_words(spoken_values(_FRAGMENT.sub("", text)))]
+    words = _spoken_words(text)
     for wrong, right in glossary:
         words = _replace(words, wrong, right)
     for filler, allowed in _FILLERS:
@@ -472,7 +501,8 @@ def check_fidelity(
     Allowed edits are taken out of both sides before aligning: the fillers the
     prompt lists, except a hedge or a "like" that carries meaning, stutter
     fragments, a run repeated in a row, case and punctuation, value rewrites
-    the number check accepts, glossary substitutions, and a restart: up to
+    the number check accepts, glossary substitutions (a pair written backward, the
+    right side of the input read as its left side, is not one), and a restart: up to
     `_REPEAT_WORDS` words of one turn deleted right beside the same word said
     again in that turn, judged once moves are settled. Words are matched
     with their speaker first, so a word repeated across a turn boundary pairs
@@ -516,10 +546,15 @@ def check_fidelity(
         for turn_id, (_, turn) in enumerate(sent, start=1)
         for word in _fold(turn.text, glossary)
     ]
+    # A pair folds the output only when some piece of the input can hold its left side,
+    # as said or once other pairs are made, since the output may make each pair or not:
+    # an output that writes the left side over an input that read the right side is a
+    # pair written backward, an edit to count.
+    applied = _reachable([_spoken_words(turn.text) for _, turn in sent], glossary)
     after: list[_Word] = [
         (label, word, index)
         for index, (label, line) in enumerate(_output_lines(text, final_speakers(request)))
-        for word in _fold(line, glossary)
+        for word in _fold(line, applied)
     ]
     findings = _Findings()
     leftovers: list[_Leftover] = []
