@@ -101,10 +101,12 @@ _CLIPPED = {"cause": "because", "cos": "because", "em": "them", "til": "until"}
 # filler pair and "cause because" a repeat.
 _COUNTED = {**_CLIPPED, "ya": "you", "k": "okay", "till": "until"}
 # Any run of single quotes is the apostrophe: an opening quote can stand before it, and
-# autocorrect writes it as a left quote. A quote then a letter after the word is in it ("'em's").
-# The case fold is ASCII only: a Unicode one matches a dotless i or a long s, which no key holds.
+# autocorrect writes it as a left quote. As many after the word close a quotation around it
+# ("'Em'"), and a quote then a letter after it are in the word ("'em's"). The case fold is ASCII
+# only: a Unicode one matches a dotless i or a long s, which no key holds.
 _CLIPPED_AT = re.compile(
-    r"(?<![\w'\u2018\u2019])['\u2018\u2019]+(?ai:(cause|cos|em|til))(?!['\u2018\u2019]*\w)"
+    r"(?<![\w'\u2018\u2019])(['\u2018\u2019]+)(?ai:(cause|cos|em|til))"
+    r"(?=(['\u2018\u2019]*))(?!['\u2018\u2019]*\w)"
 )
 # `digitize` leaves ordinals as written, so "1st" and "first" would differ.
 _ORDINALS = {
@@ -202,16 +204,21 @@ def _folded(token: str) -> str:
 
 
 def _unclipped(text: str) -> str:
-    return _CLIPPED_AT.sub(lambda found: " " + _CLIPPED[found[1].lower()] + " ", text)
+    return _CLIPPED_AT.sub(
+        lambda found: (
+            found[0] if len(found[3]) >= len(found[1]) else f" {_CLIPPED[found[2].lower()]} "
+        ),
+        text,
+    )
 
 
 def _unclipped_words(words: Sequence[Word]) -> list[Word]:
     # Parakeet writes some punctuation as a word: a quote alone can be the apostrophe of the
-    # word after it.
-    quotes = ["", *("" if word.text.strip("'\u2018\u2019") else word.text for word in words)]
+    # word after it, or close a quotation around the word before it.
+    quotes = ["", *("" if word.text.strip("'\u2018\u2019") else word.text for word in words), ""]
     return [
-        word.model_copy(update={"text": _unclipped(quote + word.text)})
-        for quote, word in zip(quotes, words, strict=False)
+        word.model_copy(update={"text": _unclipped(quotes[index] + word.text + quotes[index + 2])})
+        for index, word in enumerate(words)
     ]
 
 

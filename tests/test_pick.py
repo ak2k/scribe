@@ -183,6 +183,22 @@ def test_a_clip_with_a_clitic_after_it_is_one_word(said: str, heard: str) -> Non
 
 
 @pytest.mark.parametrize(
+    ("opening", "apostrophe", "closing"),
+    [("'", "'", "'"), ("\u2018", "\u2019", "\u2019")],
+    ids=["straight", "curly"],
+)
+def test_a_word_in_quotes_is_no_clip(opening: str, apostrophe: str, closing: str) -> None:
+    def spots(heard: str, *said: str) -> list[Spot]:
+        return find_spots(_said("spell", *said, "again"), _said("spell", heard, "again"))
+
+    assert spots("Em", f"{opening}Em{closing}") == []
+    assert spots("them", f"{opening}Em{closing}") == [Spot(range(1, 2), range(1, 2))]
+    assert spots("them", opening, "Em", closing) == [Spot(range(2, 3), range(1, 2))]
+    # One quote more before the word than after it is its apostrophe.
+    assert spots("them", f"{opening}{apostrophe}em{closing}") == []
+
+
+@pytest.mark.parametrize(
     ("transcript", "reference"),
     [
         (_said("so", "um", "we"), _said("so", "and", "we")),
