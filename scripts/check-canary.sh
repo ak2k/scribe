@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Runs the test suite at -vv, where pytest prints mappings whole, and fails if
 # a canary secret tests/conftest.py sets for every test appears anywhere in
-# the output: whatever printed it would print a real key the same way.
+# the output: whatever printed it would print a real key the same way. The
+# output is shown only once the scan finds no canary, since output that holds
+# one would hold a real key in full.
 set -euo pipefail
 
 # Both values tests/conftest.py sets: one under a secret's name, one under a
@@ -16,17 +18,20 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
 status=0
-uv run pytest -vv "$@" 2>&1 | tee "$log" || status=$?
+echo "check-canary: running pytest -vv; its output follows once scanned"
+uv run pytest -vv "$@" >"$log" 2>&1 || status=$?
 
 for canary in "${CANARIES[@]}"; do
   found=0
   grep -qF "$canary" "$log" || found=$?
   if [ "$found" -eq 0 ]; then
-    echo "check-canary: canary $canary (tests/conftest.py) appears in pytest's output ($(grep -cF "$canary" "$log") lines); a test prints an environment or a secret" >&2
+    echo "check-canary: canary $canary (tests/conftest.py) appears in pytest's output ($(grep -cF "$canary" "$log") lines); a test prints an environment or a secret. The output is withheld; the failure report headers:" >&2
+    grep -E '^_{3,} .+ _{3,}$' "$log" | head -20 >&2 || true
     exit 1
   elif [ "$found" -gt 1 ]; then
     echo "check-canary: could not read pytest's output to scan it (grep exit $found)" >&2
     exit 1
   fi
 done
+cat "$log"
 exit "$status"
