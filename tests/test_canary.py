@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from scribe.parakeet import child_env
 from tests import conftest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,8 +43,6 @@ def _passing_canary() -> str | None:
 def test_a_child_environment_carries_a_canary() -> None:
     # The secret-named canary never reaches a child: a second one under a name the
     # allowlist passes stands in for the credentials the children are given.
-    from scribe.parakeet import child_env
-
     canary = _passing_canary()
     carried = canary is not None and canary in child_env().values()
     script = ROOT / "scripts" / "check-canary.sh"

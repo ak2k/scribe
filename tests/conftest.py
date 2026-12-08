@@ -24,6 +24,11 @@ settings.load_profile("scribe")
 # output: an assertion or log line that would print a developer's real keys.
 CANARY_NAME = "SCRIBE_TEST_CANARY_API_KEY"
 CANARY = "scribe-canary-6c1e0f9b2d7a"
+# The allowlist keeps the name above from every child, so a second canary under a
+# name it passes stands in for what the children are given (a proxy or index URL
+# with a password in it).
+PASSING_CANARY_NAME = "LC_SCRIBE_TEST_CANARY"
+PASSING_CANARY = "scribe-canary-3a8d5e2f1c94"
 
 
 @pytest.fixture
@@ -34,8 +39,9 @@ def anyio_backend() -> str:
 
 @pytest.fixture(autouse=True)
 def canary_secret(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Set the canary secret, so a test that prints the environment prints it too."""
+    """Set the canary secrets, so a test that prints an environment prints them too."""
     monkeypatch.setenv(CANARY_NAME, CANARY)
+    monkeypatch.setenv(PASSING_CANARY_NAME, PASSING_CANARY)
 
 
 @pytest.fixture(autouse=True)
