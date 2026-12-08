@@ -299,6 +299,9 @@ def _fillers_only(said: Sequence[str]) -> bool:
 
 
 def _same(first: Sequence[str], second: Sequence[str]) -> bool:
+    # Equal lists are the same words said only because every repeat folded before any
+    # false start, and a folded repeat kept its first copy: a false start before a
+    # repeat began that copy ("we can cancel now now", "we can we can cancel now").
     return list(first) == list(second) or _respaced(first, second)
 
 
