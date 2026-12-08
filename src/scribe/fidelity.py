@@ -218,11 +218,13 @@ def _fold_where_held(
     """Each output line with a pair made only where the input words it replaced can hold it.
 
     The output words are aligned to the input words, and an occurrence of a left side
-    folds when `_reachable` over the input words its own words were aligned to holds
-    that pair, so the same pair written backward beside one made elsewhere stays. Words
-    aligned to no input word (added in the output) fold no pair.
+    folds when `_reachable` over the input words its own words were aligned to, each
+    sent piece read alone as the input side is folded, holds that pair, so the same pair
+    written backward beside one made elsewhere stays. Words aligned to no input word
+    (added in the output) fold no pair.
     """
     said = [word for piece in pieces for word in piece]
+    owner = [number for number, piece in enumerate(pieces) for _ in piece]
     shown = [word for line in lines for word in line]
     anchors: list[tuple[int, int] | None] = [None] * len(shown)
     matcher = SequenceMatcher(None, said, shown, autojunk=False)
@@ -252,7 +254,13 @@ def _fold_where_held(
                     continue
                 span = (min(p[0] for p in spans), max(p[1] for p in spans))
                 if span not in held:
-                    held[span] = _reachable([said[span[0] : span[1]]], glossary)
+                    held[span] = _reachable(
+                        [
+                            [said[at] for at in group]
+                            for _, group in groupby(range(*span), key=lambda at: owner[at])
+                        ],
+                        glossary,
+                    )
                 if (wrong, right) not in held[span]:
                     index += 1
                     continue

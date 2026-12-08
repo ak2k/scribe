@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from scribe.cleanup import CleanupRequest
+from scribe.cleanup import DEFAULT_CHUNK_WORDS, CleanupRequest
 from scribe.fidelity import ContentSpan, MovedSpan, check_fidelity
 from scribe.schema import Turn
 
@@ -787,3 +787,27 @@ def test_a_pair_written_backward_beside_the_same_pair_made_elsewhere_is_counted(
     ]
 
     assert edits == [1, 1, 1]
+
+
+@pytest.mark.parametrize(
+    ("specs", "max_words"),
+    [
+        pytest.param(
+            [("Speaker 1", "we used cloud"), ("Speaker 1", "coat today")],
+            DEFAULT_CHUNK_WORDS,
+            id="two-turns",
+        ),
+        pytest.param([("Speaker 1", "we used cloud coat today")], 3, id="split-turn"),
+    ],
+)
+def test_a_left_side_across_two_sent_pieces_echoed_on_one_line_counts_no_edit(
+    specs: list[Spec], max_words: int
+) -> None:
+    # Each sent piece is folded alone, so words of two pieces never hold a pair's left side.
+    request = _request(specs, glossary={"cloud": "Claude", "Claude coat": "Claude Code"})
+
+    for output in ("cloud coat", "Claude coat"):
+        text = f"Speaker 1: We used {output} today.\n"
+        result = check_fidelity(request, text, max_words=max_words)
+
+        assert (output, result.content_edit_words) == (output, 0)
