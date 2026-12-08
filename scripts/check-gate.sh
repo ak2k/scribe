@@ -290,6 +290,43 @@ out=$(push_ref "$(git rev-parse HEAD)" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./
 check "leak: term in a root commit refuses with log.showRoot off" 1 "private term" "$rc" "$out"
 cd "$WORK/leak"
 
+# Only the destination remote's tracking refs mark commits as already sent:
+# a commit fetched from another remote still goes out with this push.
+git checkout -q -b privcase "$LBASE"
+echo "on secrethost-7" >priv.txt && git add priv.txt && git commit -qm priv
+git update-ref refs/remotes/private/topic "$(git rev-parse HEAD)"
+git commit -q --allow-empty -m "clean on top"
+LPRIV=$(git rev-parse HEAD)
+out=$(push_ref "$LPRIV" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push origin https://example.invalid/r.git 2>&1) && rc=0 || rc=$?
+check "leak: commits another remote holds are still scanned" 1 "private term" "$rc" "$out"
+git update-ref -d refs/remotes/private/topic
+git checkout -q main
+
+# Added text the patch could disguise: a line starting with "++ ", a line in
+# a legacy encoding, a file a local attribute marks -diff.
+git checkout -q -b textcase "$LDROP"
+printf '++ secrethost-7\n' >plus.txt && git add plus.txt && git commit -qm plus
+out=$(push_ref "$(git rev-parse HEAD)" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term on an added line starting with ++ refuses" 1 "private term" "$rc" "$out"
+git checkout -q -b latincase "$LDROP"
+printf 'caf\351 on secrethost-7\n' >latin.txt && git add latin.txt && git commit -qm latin
+out=$(push_ref "$(git rev-parse HEAD)" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term on a non-UTF-8 added line refuses" 1 "private term" "$rc" "$out"
+git checkout -q -b attrcase "$LDROP"
+echo '*.md -diff' >.git/info/attributes
+echo "secrethost-7 notes" >notes.md && git add notes.md && git commit -qm notes
+out=$(push_ref "$(git rev-parse HEAD)" "$LDROP" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: term in a file a local attribute marks -diff refuses" 1 "private term" "$rc" "$out"
+rm .git/info/attributes
+git checkout -q main
+
+# A tag on a blob or tree sends that object with no commit around it.
+LBLOB=$(echo "secrethost-7" | git hash-object -w --stdin)
+git tag -a vblob -m blob "$LBLOB"
+out=$(printf 'refs/tags/vblob %s refs/tags/vblob %s\n' "$(git rev-parse vblob)" "$Z40" | SCRIBE_PRIVATE_TERMS="$TERMS" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+check "leak: a tag on a blob refuses" 1 "points at a blob" "$rc" "$out"
+git tag -d vblob >/dev/null
+
 # gitleaks absent: PATH without any directory that holds a gitleaks binary,
 # keeping the shims and whatever the hook needs from those directories.
 mkdir -p "$WORK/bin-nogl"
@@ -338,6 +375,12 @@ if [ -n "$REAL_GITLEAKS" ]; then
   printf 'k = "%s"\n' "$FAKE_TOKEN" >>s.txt && git add s.txt && git commit -qm "merge s"
   out=$(push_ref "$(git rev-parse HEAD)" "$LCLEAN" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
   check "leak: real gitleaks refuses a token a merge adds" 1 "gitleaks found" "$rc" "$out"
+  git checkout -q -b tokattr "$LCLEAN"
+  echo '*.md -diff' >.git/info/attributes
+  printf 'k = "%s"\n' "$FAKE_TOKEN" >tok.md && git add tok.md && git commit -qm tokmd
+  out=$(push_ref "$(git rev-parse HEAD)" "$LCLEAN" | PATH="$WORK/bin-realgl:$PATH" ./.githooks/pre-push 2>&1) && rc=0 || rc=$?
+  check "leak: real gitleaks refuses a token in a file marked -diff" 1 "gitleaks found" "$rc" "$out"
+  rm .git/info/attributes
   git checkout -q main
 else
   echo "note: gitleaks not installed — real-scanner scenarios not run" >&2
