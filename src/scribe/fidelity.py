@@ -207,6 +207,63 @@ def _fold(text: str, glossary: Sequence[tuple[list[str], list[str]]]) -> list[st
     words = _spoken_words(text)
     for wrong, right in glossary:
         words = _replace(words, wrong, right)
+    return _tidy(words)
+
+
+def _fold_where_held(
+    lines: Sequence[list[str]],
+    pieces: Sequence[list[str]],
+    glossary: Sequence[tuple[list[str], list[str]]],
+) -> list[list[str]]:
+    """Each output line with a pair made only where the input words it replaced can hold it.
+
+    The output words are aligned to the input words, and an occurrence of a left side
+    folds when `_reachable` over the input words its own words were aligned to holds
+    that pair, so the same pair written backward beside one made elsewhere stays. Words
+    aligned to no input word (added in the output) fold no pair.
+    """
+    said = [word for piece in pieces for word in piece]
+    shown = [word for line in lines for word in line]
+    anchors: list[tuple[int, int] | None] = [None] * len(shown)
+    matcher = SequenceMatcher(None, said, shown, autojunk=False)
+    for tag, low, high, out_low, out_high in matcher.get_opcodes():
+        for index in range(out_low, out_high):
+            if tag == "equal":
+                anchors[index] = (low + index - out_low, low + index - out_low + 1)
+            elif tag == "replace":
+                anchors[index] = (low, high)
+    held: dict[tuple[int, int], list[tuple[list[str], list[str]]]] = {}
+    out: list[list[str]] = []
+    start = 0
+    for line in lines:
+        words = list(line)
+        places = anchors[start : start + len(line)]
+        start += len(line)
+        for wrong, right in glossary:
+            index = 0
+            while wrong and index < len(words):
+                end = index + len(wrong)
+                if words[index:end] != wrong:
+                    index += 1
+                    continue
+                spans = [place for place in places[index:end] if place]
+                if not spans:
+                    index += 1
+                    continue
+                span = (min(p[0] for p in spans), max(p[1] for p in spans))
+                if span not in held:
+                    held[span] = _reachable([said[span[0] : span[1]]], glossary)
+                if (wrong, right) not in held[span]:
+                    index += 1
+                    continue
+                words[index:end] = right
+                places[index:end] = [span] * len(right)
+                index += len(right)
+        out.append(words)
+    return out
+
+
+def _tidy(words: list[str]) -> list[str]:
     for filler, allowed in _FILLERS:
         words = _drop_filler(words, list(filler), allowed)
     return _collapse_repeats(words)
@@ -546,15 +603,21 @@ def check_fidelity(
         for turn_id, (_, turn) in enumerate(sent, start=1)
         for word in _fold(turn.text, glossary)
     ]
-    # A pair folds the output only when some piece of the input can hold its left side,
-    # as said or once other pairs are made, since the output may make each pair or not:
-    # an output that writes the left side over an input that read the right side is a
-    # pair written backward, an edit to count.
-    applied = _reachable([_spoken_words(turn.text) for _, turn in sent], glossary)
+    # A pair folds an output word only where the input words it replaced can hold its
+    # left side, as said or once other pairs are made, since the output may make each
+    # pair or not: an output that writes the left side over input words that read the
+    # right side is a pair written backward, an edit to count, even where another place
+    # in the request can hold that left side.
+    lines = list(_output_lines(text, final_speakers(request)))
+    made = _fold_where_held(
+        [_spoken_words(line) for _, line in lines],
+        [_spoken_words(turn.text) for _, turn in sent],
+        glossary,
+    )
     after: list[_Word] = [
         (label, word, index)
-        for index, (label, line) in enumerate(_output_lines(text, final_speakers(request)))
-        for word in _fold(line, applied)
+        for index, ((label, _), words) in enumerate(zip(lines, made, strict=True))
+        for word in _tidy(words)
     ]
     findings = _Findings()
     leftovers: list[_Leftover] = []
