@@ -108,13 +108,14 @@ def test_the_argv_carries_every_mandated_flag() -> None:
         assert argv[argv.index(flag) + 1] == value
 
 
-def test_tools_are_disabled_only_when_asked() -> None:
+def test_tools_are_disabled_unless_a_caller_keeps_them() -> None:
     kept = Recorder(_fixture("claude_p_success.json"))
     disabled = Recorder(_fixture("claude_p_success.json"))
 
-    ClaudeCliBackend(run=kept.run).complete(SYSTEM, USER)
-    ClaudeCliBackend(run=disabled.run, disable_tools=True).complete(SYSTEM, USER)
+    ClaudeCliBackend(run=kept.run, disable_tools=False).complete(SYSTEM, USER)
+    ClaudeCliBackend(run=disabled.run).complete(SYSTEM, USER)
 
+    assert "--tools" in disabled.argv
     assert "--tools" not in kept.argv
     assert "--strict-mcp-config" not in kept.argv
     assert disabled.argv[disabled.argv.index("--tools") + 1] == ""
