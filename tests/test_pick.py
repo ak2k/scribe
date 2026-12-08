@@ -172,6 +172,17 @@ def test_an_apostrophe_written_as_a_word_clips_the_word_after_it(
 
 
 @pytest.mark.parametrize(
+    ("said", "heard"),
+    [("'em's", "them"), ("\u2019em\u2019s", "them"), ("'cause's", "because")],
+    ids=["em", "curly", "cause"],
+)
+def test_a_clip_with_a_clitic_after_it_is_one_word(said: str, heard: str) -> None:
+    spots = find_spots(_said("see", said, "leave"), _said("see", heard, "leave"))
+
+    assert spots == [Spot(range(1, 2), range(1, 2))]
+
+
+@pytest.mark.parametrize(
     ("transcript", "reference"),
     [
         (_said("so", "um", "we"), _said("so", "and", "we")),

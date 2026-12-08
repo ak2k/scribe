@@ -101,9 +101,11 @@ _CLIPPED = {"cause": "because", "cos": "because", "em": "them", "til": "until"}
 # filler pair and "cause because" a repeat.
 _COUNTED = {**_CLIPPED, "ya": "you", "k": "okay", "till": "until"}
 # Any run of single quotes is the apostrophe: an opening quote can stand before it, and
-# autocorrect writes it as a left quote. The case fold is ASCII only: a Unicode one matches a
-# dotless i or a long s, which no key holds.
-_CLIPPED_AT = re.compile(r"(?<![\w'\u2018\u2019])['\u2018\u2019]+(?ai:(cause|cos|em|til))(?!\w)")
+# autocorrect writes it as a left quote. A quote then a letter after the word is in it ("'em's").
+# The case fold is ASCII only: a Unicode one matches a dotless i or a long s, which no key holds.
+_CLIPPED_AT = re.compile(
+    r"(?<![\w'\u2018\u2019])['\u2018\u2019]+(?ai:(cause|cos|em|til))(?!['\u2018\u2019]*\w)"
+)
 # `digitize` leaves ordinals as written, so "1st" and "first" would differ.
 _ORDINALS = {
     "1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth",
