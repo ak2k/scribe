@@ -250,6 +250,23 @@ def test_a_prompt_log_that_cannot_move_aside_still_takes_the_prompt(
     assert "IsADirectoryError" in (state / "terms" / "hook.log").read_text()
 
 
+def test_hook_command_prints_nothing_and_exits_zero_when_the_prompt_log_cannot_move_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    state = tmp_path / "scribe"
+    (state / "prompts.jsonl.1").mkdir(parents=True)
+    (state / "prompts.jsonl").write_text('{"prompt": "older"}\n' * 10)
+
+    result = runner.invoke(app, ["terms", "hook"], input=_payload(_transcript(tmp_path), tmp_path))
+
+    assert (result.exit_code, result.output) == (0, "")
+    log = (state / "terms" / "hook.log").read_text().splitlines()
+    assert len(log) == 1
+    assert "IsADirectoryError" in log[0]
+
+
 def test_other_events_log_no_prompt_but_still_update_terms(tmp_path: Path) -> None:
     state = tmp_path / "state"
     payload = _fields(_transcript(tmp_path), tmp_path)
