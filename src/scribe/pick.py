@@ -147,18 +147,18 @@ def _filler_free(tokens: Sequence[str]) -> list[int]:
     return kept
 
 
-def _without_fillers(tokens: Sequence[str]) -> list[str]:
-    return [tokens[index] for index in _filler_free(tokens)]
-
-
 def _stutter(
-    kept: Sequence[str], foldable: Sequence[bool], runs: Collection[tuple[str, ...]] = ()
+    kept: Sequence[str],
+    foldable: Sequence[bool],
+    runs: Collection[tuple[str, ...]] = (),
+    whole: Sequence[bool] | None = None,
 ) -> tuple[int, int] | None:
     """Find the shortest run said twice running, else a false start the next word begins.
 
     Returns (start, length). A run longer than a pair is one of `runs`. A false start folds only
     where both tokens are `foldable`, and only once no repeat is left: "can" in "we can we can
-    cancel" is the pair's.
+    cancel" is the pair's. Given `whole`, a false start is also a whole written word: "not" of
+    "don't" begins no "note", which is a word of its own.
     """
     longer = (len(run) for run in runs if len(run) > _STUTTER_TOKENS)
     for length in sorted({*range(1, _STUTTER_TOKENS + 1), *longer}):
@@ -179,6 +179,7 @@ def _stutter(
             for index in range(len(kept) - 1)
             if foldable[index]
             and foldable[index + 1]
+            and (whole is None or whole[index])
             and len(kept[index]) >= _FALSE_START_LETTERS
             and kept[index + 1].startswith(kept[index])
         ),
@@ -188,7 +189,10 @@ def _stutter(
 
 
 def _without_stutters(
-    tokens: Sequence[str], own: range | None = None, runs: Collection[tuple[str, ...]] = ()
+    tokens: Sequence[str],
+    own: range | None = None,
+    runs: Collection[tuple[str, ...]] = (),
+    whole: Sequence[bool] | None = None,
 ) -> list[str]:
     """Drop a word said twice running, a false start the next word begins, and a repeated run.
 
@@ -198,12 +202,15 @@ def _without_stutters(
     """
     kept = list(tokens)
     mine = [own is None or index in own for index in range(len(kept))]
-    while (found := _stutter(kept, mine, runs)) is not None:
+    whole = None if whole is None else list(whole)
+    while (found := _stutter(kept, mine, runs, whole)) is not None:
         start, length = found
         # Of a repeat the second copy goes: a false start before it began the first.
         if kept[start : start + length] == kept[start + length : start + 2 * length]:
             start += length
         del kept[start : start + length], mine[start : start + length]
+        if whole is not None:
+            del whole[start : start + length]
     return kept
 
 
@@ -242,8 +249,20 @@ def _parts(token: str) -> list[str]:
     return _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
 
 
+def _spoken_whole(text: str) -> tuple[list[str], list[bool]]:
+    """Return `_spoken`'s tokens, and for each whether its written word gave no other token."""
+    tokens: list[str] = []
+    whole: list[bool] = []
+    for token in _read(text):
+        parts = _parts(token)
+        tokens += parts
+        whole += [len(parts) == 1] * len(parts)
+    free = _filler_free(tokens)
+    return [tokens[index] for index in free], [whole[index] for index in free]
+
+
 def _spoken(text: str) -> list[str]:
-    return _without_fillers([part for token in _read(text) for part in _parts(token)])
+    return _spoken_whole(text)[0]
 
 
 def _zeros(text: str) -> str:
@@ -310,7 +329,7 @@ def normalized(text: str) -> list[str]:
 
 def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]) -> list[str]:
     """Normalize a reading with the matched tokens around it, so a number can span its edge."""
-    tokens = _spoken(" ".join([*before, *said, *after]))
+    tokens, whole = _spoken_whole(" ".join([*before, *said, *after]))
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
     # apart: off only where a number or a filler pair sits at an edge.
     own = range(len(_spoken(" ".join(before))), len(tokens) - len(_spoken(" ".join(after))))
@@ -323,7 +342,7 @@ def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]
         for size in (1, 2)
         for index in range(len(pieces))
     }
-    return _without_stutters([_folded(token) for token in tokens], own, runs)
+    return _without_stutters([_folded(token) for token in tokens], own, runs, whole)
 
 
 def _fillers_only(said: Sequence[str]) -> bool:
