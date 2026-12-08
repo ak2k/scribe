@@ -30,12 +30,21 @@ pushing=""
 head_mismatch=""
 ranges=()
 pushed_shas=()
-# Only the destination's tracking refs say what it already holds: a commit
-# fetched from another remote still goes out with this push. A URL in place
-# of a remote name matches no ref, so the whole reachable history is scanned.
-already_sent="--not --remotes=${1:-origin}"
+ref_names=()
+# The scanners read the objects the push sends, not local replacements.
+export GIT_NO_REPLACE_OBJECTS=1
+# Only the destination's tracking refs say what it already holds, and only
+# when the push goes to the URL they were fetched from: a commit fetched from
+# another remote, or a push redirected by pushurl or pushInsteadOf, gets no
+# exclusion, and its whole reachable history is scanned.
+already_sent=""
+dest=${1:-origin}
+if git remote | grep -qxF -- "$dest" &&
+  { [ -z "${2:-}" ] || [ "$2" = "$(git remote get-url "$dest" 2>/dev/null)" ]; }; then
+  already_sent="--not --remotes=$dest"
+fi
 head=$(git rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null) || true
-while read -r _ local_sha remote_ref remote_sha; do
+while read -r local_ref local_sha remote_ref remote_sha; do
   [ -n "$local_sha" ] || continue
   case "$local_sha" in
   *[!0]*) ;;     # contains a non-zero digit → something is being pushed
@@ -43,6 +52,7 @@ while read -r _ local_sha remote_ref remote_sha; do
   esac
   pushing=1
   pushed_shas+=("$local_sha")
+  ref_names+=("$local_ref" "$remote_ref")
   # The commits this push sends: past the remote's old tip when we have it,
   # else (a new ref, or a remote tip we never fetched) every commit the
   # destination's tracking refs do not hold.
@@ -115,8 +125,8 @@ scan_failed() {
 # What the push adds, per range: messages and identities whole; of the
 # patches only added lines (-U0: no unchanged context, no removed lines) and
 # the paths of added or changed files. --cc shows what a merge itself adds.
-# Annotated tag objects carry a message of their own.
-: >"$scan_dir/text"
+# Annotated tag objects carry a message of their own; ref names are published.
+printf 'ref %s\n' ${ref_names[@]+"${ref_names[@]}"} >"$scan_dir/text"
 : >"$scan_dir/added"
 for range in "${ranges[@]}"; do
   # $range is deliberately split: it holds rev-list arguments.
@@ -127,7 +137,9 @@ for range in "${ranges[@]}"; do
       scan_git log -p -U0 --cc --text --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch"
   } || scan_failed
   # "+++ b/<path>" headers stay in: they name a path the push adds anyway.
-  grep -a -e '^+' "$scan_dir/patch" >>"$scan_dir/added" || true
+  add_status=0
+  grep -a -e '^+' "$scan_dir/patch" >>"$scan_dir/added" || add_status=$?
+  [ "$add_status" -le 1 ] || scan_failed
 done
 for sha in ${pushed_shas[@]+"${pushed_shas[@]}"}; do
   while [ "$(git cat-file -t "$sha" 2>/dev/null)" = tag ]; do
@@ -145,10 +157,11 @@ done
 
 for range in "${ranges[@]}"; do
   echo "pre-push › gitleaks ($range)"
-  # -m: a merge's own changes are diffed against each parent; --text: a
-  # local -diff attribute does not hide a file.
+  # A merge's own changes are diffed against each parent whatever
+  # log.diffMerges says; no local attribute, textconv or diff driver may
+  # hide or rewrite a file.
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=log.showRoot GIT_CONFIG_VALUE_0=true \
-    gitleaks git --log-opts="-m --text $range" --redact --no-banner -v . || {
+    gitleaks git --log-opts="--diff-merges=separate --text --no-textconv --no-ext-diff $range" --redact --no-banner -v . || {
     echo "pre-push: gitleaks found a possible secret in the pushed commits — remove it from history, or $BYPASS" >&2
     exit 1
   }
@@ -170,7 +183,12 @@ else
     echo "pre-push: cannot read the private-term list $terms_file — fix it, or $BYPASS" >&2
     exit 1
   fi
-  grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$scan_dir/terms-raw" >"$scan_dir/terms" || true
+  terms_status=0
+  grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$scan_dir/terms-raw" >"$scan_dir/terms" || terms_status=$?
+  if [ "$terms_status" -gt 1 ]; then
+    echo "pre-push: cannot read the private-term list $terms_file — fix it, or $BYPASS" >&2
+    exit 1
+  fi
   if [ ! -s "$scan_dir/terms" ]; then
     echo "pre-push: WARNING — private-term list $terms_file holds no terms; skipping the private-term check" >&2
   else
