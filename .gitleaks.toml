@@ -1,0 +1,9 @@
+# Default rules, plus the fake canary values tests/conftest.py and
+# scripts/check-canary.sh set on purpose so a test that prints its environment
+# fails. Matching the value, not a commit, keeps later canary edits allowed.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "scribe test canaries"
+regexes = ['''^scribe-canary-[0-9a-f]{12}$''']
