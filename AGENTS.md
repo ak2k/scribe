@@ -59,8 +59,9 @@ Entering a nix dev shell arms the tracked pre-push hook
 that is provably safe — it refuses, printing the manual command, if a
 `core.hooksPath` convention (any scope) or existing `.git/hooks` hooks would
 be silently disabled. The hook first scans the pushed commits for leaks:
-gitleaks over the pushed range, then a case-insensitive check of their
-messages, identities, paths and added lines against a private-term list kept
+gitleaks over the pushed range and its commit and tag messages, then a
+case-insensitive check of those messages, identities, paths and added text
+lines (not binary file contents) against a private-term list kept
 outside this repo (`~/.config/scribe/private-terms`, one fixed string per
 line, `#` comments; override the path with `SCRIBE_PRIVATE_TERMS`). A missing
 list prints a warning and skips only the term check. It then runs

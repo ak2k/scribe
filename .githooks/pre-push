@@ -29,6 +29,7 @@ refs=$(cat)
 pushing=""
 head_mismatch=""
 ranges=()
+pushed_shas=()
 head=$(git rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null) || true
 while read -r _ local_sha remote_ref remote_sha; do
   [ -n "$local_sha" ] || continue
@@ -37,6 +38,7 @@ while read -r _ local_sha remote_ref remote_sha; do
   *) continue ;; # all-zero OID → ref deletion
   esac
   pushing=1
+  pushed_shas+=("$local_sha")
   # The commits this push sends: past the remote's old tip when we have it,
   # else (a new ref, or a remote tip we never fetched) every commit that no
   # remote-tracking ref already holds.
@@ -88,49 +90,80 @@ else
   echo "pre-push: NOTE — could not inspect untracked files (git ls-files failed)" >&2
 fi
 
-# Leak scan over the commits being pushed: the repo is public, so a secret or
-# a private name must be refused here, before it leaves the machine. gitleaks
+# Leak scan over what this push sends: the repo is public, so a secret or a
+# private name must be refused here, before it leaves the machine. gitleaks
 # in CI only reports what already landed.
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "pre-push: gitleaks not on PATH — enter the dev shell (nix develop) first, or $BYPASS" >&2
   exit 1
 fi
+scan_dir=$(mktemp -d)
+trap 'rm -rf "$scan_dir"' EXIT
+# A user's log.showRoot=false would hide a root commit's patch from every
+# git log below, gitleaks' own included; quoted paths would hide non-ASCII
+# names from the term match.
+scan_git() { git -c log.showRoot=true -c core.quotePath=false "$@"; }
+scan_failed() {
+  echo "pre-push: could not read the pushed commits for the leak scan — $BYPASS" >&2
+  exit 1
+}
+
+# What the push adds, per range: messages and identities whole; of the
+# patches only added lines (-U0: no unchanged context, no removed lines) and
+# the paths of added or changed files. --cc shows what a merge itself adds.
+# Annotated tag objects carry a message of their own.
+: >"$scan_dir/text"
+: >"$scan_dir/added"
+for range in "${ranges[@]}"; do
+  # $range is deliberately split: it holds rev-list arguments.
+  # shellcheck disable=SC2086
+  {
+    scan_git log --no-color --format='commit %H%n%an <%ae>%n%cn <%ce>%n%n%B' $range >>"$scan_dir/text" &&
+      scan_git log --no-color --cc --name-only --diff-filter=AMRCT --format='commit %H' $range >>"$scan_dir/added" &&
+      scan_git log -p -U0 --cc --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch"
+  } || scan_failed
+  grep -e '^+' "$scan_dir/patch" | grep -v -e '^+++ ' >>"$scan_dir/added" || true
+done
+for sha in ${pushed_shas[@]+"${pushed_shas[@]}"}; do
+  while [ "$(git cat-file -t "$sha" 2>/dev/null)" = tag ]; do
+    git cat-file tag "$sha" >"$scan_dir/tag" || scan_failed
+    cat "$scan_dir/tag" >>"$scan_dir/text"
+    sha=$(sed -n '1s/^object //p' "$scan_dir/tag")
+  done
+done
+
 for range in "${ranges[@]}"; do
   echo "pre-push › gitleaks ($range)"
-  gitleaks git --log-opts="$range" --redact --no-banner -v . || {
+  # -m: a merge's own changes are diffed against each parent.
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=log.showRoot GIT_CONFIG_VALUE_0=true \
+    gitleaks git --log-opts="-m $range" --redact --no-banner -v . || {
     echo "pre-push: gitleaks found a possible secret in the pushed commits — remove it from history, or $BYPASS" >&2
     exit 1
   }
 done
+echo "pre-push › gitleaks (commit and tag messages)"
+gitleaks stdin --redact --no-banner -v <"$scan_dir/text" || {
+  echo "pre-push: gitleaks found a possible secret in a pushed commit or tag message — reword it, or $BYPASS" >&2
+  exit 1
+}
 
 # Private names (home paths, host names, client names) are listed outside this
-# public repo, one fixed string per line, matched case-insensitively against
-# the commit messages, identities, paths and added lines of the pushed commits.
+# public repo, one fixed string per line, matched case-insensitively.
 terms_file=${SCRIBE_PRIVATE_TERMS:-$HOME/.config/scribe/private-terms}
-if [ ! -r "$terms_file" ]; then
+if [ ! -e "$terms_file" ]; then
   echo "pre-push: WARNING — private-term list not found at $terms_file; skipping the private-term check (gitleaks still ran)" >&2
 else
-  scan_dir=$(mktemp -d)
-  trap 'rm -rf "$scan_dir"' EXIT
   # Comments and blank lines dropped: an empty pattern would match every line.
-  grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$terms_file" >"$scan_dir/terms" || true
-  if [ -s "$scan_dir/terms" ]; then
-    for range in "${ranges[@]}"; do
-      # $range is deliberately split: it holds rev-list arguments. Messages
-      # are scanned whole; of the patches only what the push adds (added
-      # lines, new paths) counts, so with -U0 no unchanged context line or
-      # removed line can trip the check. --cc shows what a merge itself adds.
-      # shellcheck disable=SC2086
-      if ! git log --no-color --format='commit %H%n%an <%ae>%n%cn <%ce>%n%n%B' $range >>"$scan_dir/log" ||
-        ! git log -p -U0 --cc --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch"; then
-        echo "pre-push: could not read the pushed commits ($range) for the private-term check — $BYPASS" >&2
-        exit 1
-      fi
-      grep -e '^commit ' -e '^+' -e '^rename to ' -e '^copy to ' -e '^Binary files ' \
-        "$scan_dir/patch" >>"$scan_dir/log" || true
-    done
+  if [ ! -f "$terms_file" ] || ! tr -d '\r' <"$terms_file" >"$scan_dir/terms-raw"; then
+    echo "pre-push: cannot read the private-term list $terms_file — fix it, or $BYPASS" >&2
+    exit 1
+  fi
+  grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$scan_dir/terms-raw" >"$scan_dir/terms" || true
+  if [ ! -s "$scan_dir/terms" ]; then
+    echo "pre-push: WARNING — private-term list $terms_file holds no terms; skipping the private-term check" >&2
+  else
     hit_status=0
-    grep -i -F -f "$scan_dir/terms" "$scan_dir/log" >"$scan_dir/hits" || hit_status=$?
+    cat "$scan_dir/text" "$scan_dir/added" | grep -i -F -f "$scan_dir/terms" >"$scan_dir/hits" || hit_status=$?
     if [ "$hit_status" -eq 0 ]; then
       echo "pre-push: private term in the pushed commits (list: $terms_file):" >&2
       head -20 "$scan_dir/hits" >&2
