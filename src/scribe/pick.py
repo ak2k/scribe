@@ -75,8 +75,8 @@ RESTORED_ADD = 10
 _CONTRACTIONS = {
     "gonna": "going to", "wanna": "want to", "gotta": "got to", "hafta": "have to",
     "kinda": "kind of", "sorta": "sort of", "lemme": "let me", "gimme": "give me",
-    "dunno": "do not know", "cause": "because", "cuz": "because", "coz": "because",
-    "cos": "because", "ya": "you", "y'all": "you all", "it's": "it is", "that's": "that is",
+    "dunno": "do not know", "cuz": "because", "coz": "because",
+    "y'all": "you all", "it's": "it is", "that's": "that is",
     "there's": "there is", "here's": "here is", "what's": "what is", "who's": "who is",
     "where's": "where is", "how's": "how is", "he's": "he is", "she's": "she is",
     "let's": "let us", "i'm": "i am", "we're": "we are", "they're": "they are",
@@ -90,10 +90,24 @@ _CONTRACTIONS = {
     "shouldn't": "should not", "couldn't": "could not", "isn't": "is not", "aren't": "are not",
     "wasn't": "was not", "weren't": "were not", "haven't": "have not", "hasn't": "has not",
     "hadn't": "had not", "ain't": "is not", "there're": "there are", "what're": "what are",
-    "gotcha": "got you", "alright": "all right", "ok": "okay", "k": "okay", "yeah": "yes",
+    "gotcha": "got you", "alright": "all right", "ok": "okay", "yeah": "yes",
     "yep": "yes", "yup": "yes", "yea": "yes", "yah": "yes", "nope": "no", "nah": "no",
-    "til": "until", "till": "until", "em": "them",
 }
+# Written with an apostrophe these are contractions; without one they are words ("root
+# cause", "ask Em", "section K"). `norm_tokens` strips the apostrophe, so `_unclipped` expands
+# them first for the comparison.
+_CLIPPED = {"cause": "because", "cos": "because", "em": "them", "til": "until"}
+# The restore counts words as said, so a bare form still counts as its expansion: "ya know" is a
+# filler pair and "cause because" a repeat.
+_COUNTED = {**_CLIPPED, "ya": "you", "k": "okay", "till": "until"}
+# Any run of single quotes is the apostrophe: an opening quote can stand before it, and
+# autocorrect writes it as a left quote. As many after the word close a quotation around it
+# ("'Em'"), and a quote then a letter after it are in the word ("'em's"). The case fold is ASCII
+# only: a Unicode one matches a dotless i or a long s, which no key holds.
+_CLIPPED_AT = re.compile(
+    r"(?<![\w'\u2018\u2019])(['\u2018\u2019]+)(?ai:(cause|cos|em|til))"
+    r"(?=(['\u2018\u2019]*))(?!['\u2018\u2019]*\w)"
+)
 # `digitize` leaves ordinals as written, so "1st" and "first" would differ.
 _ORDINALS = {
     "1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth",
@@ -189,9 +203,28 @@ def _folded(token: str) -> str:
     return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
+def _unclipped(text: str) -> str:
+    return _CLIPPED_AT.sub(
+        lambda found: (
+            found[0] if len(found[3]) >= len(found[1]) else f" {_CLIPPED[found[2].lower()]} "
+        ),
+        text,
+    )
+
+
+def _unclipped_words(words: Sequence[Word]) -> list[Word]:
+    # Parakeet writes some punctuation as a word: a quote alone can be the apostrophe of the
+    # word after it, or close a quotation around the word before it.
+    quotes = ["", *("" if word.text.strip("'\u2018\u2019") else word.text for word in words), ""]
+    return [
+        word.model_copy(update={"text": _unclipped(quotes[index] + word.text + quotes[index + 2])})
+        for index, word in enumerate(words)
+    ]
+
+
 def _read(text: str) -> list[str]:
     """Split text into the tokens the comparison sees, before fillers go: "%" reads as "percent"."""
-    return norm_tokens(digitize(text.replace("%", " percent")))
+    return norm_tokens(digitize(_unclipped(text).replace("%", " percent")))
 
 
 def _parts(token: str) -> list[str]:
@@ -253,7 +286,9 @@ def _as_said(before: str, reading: str, after: str) -> int:
     said = [(token, own) for text, own in cut for token in norm_tokens(text)]
     # Fillers and repeats go before contractions expand as well as after: "dunno
     # dunno" is three words twice, and "you um know" a filler pair once "um" goes.
-    expanded = [(part, own) for token, own in _settled(said) for part in _parts(token)]
+    expanded = [
+        (part, own) for token, own in _settled(said) for part in _parts(_COUNTED.get(token, token))
+    ]
     return sum(own for _, own in _settled(expanded))
 
 
@@ -435,12 +470,15 @@ def spot_contexts(
     transcript: Sequence[Word], reference: Sequence[Word]
 ) -> dict[Spot, tuple[list[str], list[str]]]:
     """Find the spots `find_spots` does, each with the matched tokens before and after it."""
-    aligned = _Alignment.of(transcript, reference)
+    # Aligned and read as compared: the name "Em" and "'em" do not match, and "'cause" and
+    # "because" do.
+    said_as, heard_as = _unclipped_words(transcript), _unclipped_words(reference)
+    aligned = _Alignment.of(said_as, heard_as)
     spots: dict[Spot, tuple[list[str], list[str]]] = {}
     for start, stop in aligned.spans():
         spot = Spot(_words(aligned.transcript[start:stop]), _words(aligned.reference[start:stop]))
-        said = [word.text for word in transcript[spot.transcript.start : spot.transcript.stop]]
-        heard = [word.text for word in reference[spot.reference.start : spot.reference.stop]]
+        said = [word.text for word in said_as[spot.transcript.start : spot.transcript.stop]]
+        heard = [word.text for word in heard_as[spot.reference.start : spot.reference.stop]]
         if _fillers_only(said) or _fillers_only(heard):
             continue
         before, after = aligned.context(start, stop)
