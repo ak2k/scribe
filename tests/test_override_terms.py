@@ -367,7 +367,9 @@ def test_a_person_file_over_the_size_cap_is_not_read(served: Served) -> None:
     assert served.keyterms() == ["herdr", "Alpha"]
     assert _override(served)["state"] == "failed"
     readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
-    assert "over 100 terms, over 1 MiB (1,048,576 bytes) or not a regular file" in readme
+    assert (
+        "over 100 terms, over 1 MiB (1,048,576 bytes), unreadable or not a regular file" in readme
+    )
 
 
 @pytest.mark.parametrize(
@@ -473,7 +475,7 @@ def test_a_chmod_that_makes_the_person_file_readable_is_in_effect_on_the_next_di
     served.person.write_text(GOOD, encoding="utf-8")
     assert served.start().exit_code == 0
     served.dictate()
-    # chmod keeps the size and the modification time; the start refuses an unreadable file.
+    # chmod keeps the size and the modification time; serve starts with an unreadable file.
     served.person.chmod(0o000)
     served.dictate()
     assert served.keyterms() == ["Zeta", "herdr", "Alpha"]
