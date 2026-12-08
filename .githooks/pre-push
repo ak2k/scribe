@@ -30,6 +30,10 @@ pushing=""
 head_mismatch=""
 ranges=()
 pushed_shas=()
+# Only the destination's tracking refs say what it already holds: a commit
+# fetched from another remote still goes out with this push. A URL in place
+# of a remote name matches no ref, so the whole reachable history is scanned.
+already_sent="--not --remotes=${1:-origin}"
 head=$(git rev-parse --quiet --verify "HEAD^{commit}" 2>/dev/null) || true
 while read -r _ local_sha remote_ref remote_sha; do
   [ -n "$local_sha" ] || continue
@@ -40,17 +44,17 @@ while read -r _ local_sha remote_ref remote_sha; do
   pushing=1
   pushed_shas+=("$local_sha")
   # The commits this push sends: past the remote's old tip when we have it,
-  # else (a new ref, or a remote tip we never fetched) every commit that no
-  # remote-tracking ref already holds.
+  # else (a new ref, or a remote tip we never fetched) every commit the
+  # destination's tracking refs do not hold.
   case "${remote_sha:-0}" in
   *[!0]*)
     if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
       ranges+=("$remote_sha..$local_sha")
     else
-      ranges+=("$local_sha --not --remotes")
+      ranges+=("$local_sha $already_sent")
     fi
     ;;
-  *) ranges+=("$local_sha --not --remotes") ;;
+  *) ranges+=("$local_sha $already_sent") ;;
   esac
   # The gate can only vouch for HEAD's tree — note when pushing anything else.
   if pushed=$(git rev-parse --quiet --verify "$local_sha^{commit}" 2>/dev/null) &&
@@ -64,7 +68,7 @@ if [ -n "$refs" ] && [ -z "$pushing" ]; then
 fi
 if [ -z "$refs" ]; then
   echo "pre-push: no ref list on stdin (manual invocation) — running the full gate"
-  ranges=("HEAD --not --remotes")
+  ranges=("HEAD $already_sent")
 fi
 
 # Divergence NOTEs: dirty tracked files are seen by BOTH local gates but not
@@ -101,7 +105,7 @@ scan_dir=$(mktemp -d)
 trap 'rm -rf "$scan_dir"' EXIT
 # A user's log.showRoot=false would hide a root commit's patch from every
 # git log below, gitleaks' own included; quoted paths would hide non-ASCII
-# names from the term match.
+# names from the term match. --text below overrides a local -diff attribute.
 scan_git() { git -c log.showRoot=true -c core.quotePath=false "$@"; }
 scan_failed() {
   echo "pre-push: could not read the pushed commits for the leak scan — $BYPASS" >&2
@@ -120,9 +124,10 @@ for range in "${ranges[@]}"; do
   {
     scan_git log --no-color --format='commit %H%n%an <%ae>%n%cn <%ce>%n%n%B' $range >>"$scan_dir/text" &&
       scan_git log --no-color --cc --name-only --diff-filter=AMRCT --format='commit %H' $range >>"$scan_dir/added" &&
-      scan_git log -p -U0 --cc --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch"
+      scan_git log -p -U0 --cc --text --no-ext-diff --no-textconv --no-color --format='commit %H' $range >"$scan_dir/patch"
   } || scan_failed
-  grep -e '^+' "$scan_dir/patch" | grep -v -e '^+++ ' >>"$scan_dir/added" || true
+  # "+++ b/<path>" headers stay in: they name a path the push adds anyway.
+  grep -a -e '^+' "$scan_dir/patch" >>"$scan_dir/added" || true
 done
 for sha in ${pushed_shas[@]+"${pushed_shas[@]}"}; do
   while [ "$(git cat-file -t "$sha" 2>/dev/null)" = tag ]; do
@@ -130,13 +135,20 @@ for sha in ${pushed_shas[@]+"${pushed_shas[@]}"}; do
     cat "$scan_dir/tag" >>"$scan_dir/text"
     sha=$(sed -n '1s/^object //p' "$scan_dir/tag")
   done
+  # A tag on a blob or tree sends content no commit range covers.
+  type=$(git cat-file -t "$sha" 2>/dev/null) || scan_failed
+  if [ "$type" != commit ]; then
+    echo "pre-push: a pushed tag points at a $type, which the leak scan does not read — tag a commit, or $BYPASS" >&2
+    exit 1
+  fi
 done
 
 for range in "${ranges[@]}"; do
   echo "pre-push › gitleaks ($range)"
-  # -m: a merge's own changes are diffed against each parent.
+  # -m: a merge's own changes are diffed against each parent; --text: a
+  # local -diff attribute does not hide a file.
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=log.showRoot GIT_CONFIG_VALUE_0=true \
-    gitleaks git --log-opts="-m $range" --redact --no-banner -v . || {
+    gitleaks git --log-opts="-m --text $range" --redact --no-banner -v . || {
     echo "pre-push: gitleaks found a possible secret in the pushed commits — remove it from history, or $BYPASS" >&2
     exit 1
   }
@@ -163,7 +175,7 @@ else
     echo "pre-push: WARNING — private-term list $terms_file holds no terms; skipping the private-term check" >&2
   else
     hit_status=0
-    cat "$scan_dir/text" "$scan_dir/added" | grep -i -F -f "$scan_dir/terms" >"$scan_dir/hits" || hit_status=$?
+    cat "$scan_dir/text" "$scan_dir/added" | grep -a -i -F -f "$scan_dir/terms" >"$scan_dir/hits" || hit_status=$?
     if [ "$hit_status" -eq 0 ]; then
       echo "pre-push: private term in the pushed commits (list: $terms_file):" >&2
       head -20 "$scan_dir/hits" >&2

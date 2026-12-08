@@ -61,8 +61,8 @@ that is provably safe — it refuses, printing the manual command, if a
 be silently disabled. The hook first scans the pushed commits for leaks:
 gitleaks over the pushed range and its commit and tag messages, then a
 case-insensitive check of those messages, identities, paths and added text
-lines (not binary file contents) against a private-term list kept
-outside this repo (`~/.config/scribe/private-terms`, one fixed string per
+lines (not binary file contents; a tag on a blob or tree is refused) against
+a private-term list kept outside this repo (`~/.config/scribe/private-terms`, one fixed string per
 line, `#` comments; override the path with `SCRIBE_PRIVATE_TERMS`). A missing
 list prints a warning and skips only the term check. It then runs
 `make check` + `nix flake check` against
