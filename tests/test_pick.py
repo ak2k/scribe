@@ -855,3 +855,15 @@ def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() 
         "counted as said (a spelled-out number word by word), fillers and repeats aside"
         in " ".join(readme.split())
     )
+
+
+def test_a_contraction_beside_a_repeated_word_is_no_spot() -> None:
+    # "not" of "don't" is no false start of "note": it is a part of one written word, so only
+    # the repeat of "note" differs, and a word said twice is no spot.
+    transcript = _said("dunno", "John", "mat", "do", "not", "note", "dunno", "it", "today")
+    reference = _said("dunno", "John", "mat", "don't", "note", "note", "dunno", "it", "today")
+
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+    # Once the repeat folds, "pl" is still a whole written word and a false start of "please".
+    assert alike(["don't", "don't", "pl", "please"], ["don't", "please"], ["so"], ["go"])
