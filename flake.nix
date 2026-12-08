@@ -129,6 +129,7 @@
               python
               pkgs.uv
               pkgs.gnumake
+              pkgs.gitleaks
             ];
 
             # uv's bundled python-build-standalone won't link on NixOS;
@@ -153,6 +154,7 @@
               editableVenv
               pkgs.uv
               pkgs.gnumake
+              pkgs.gitleaks
             ];
             env = {
               UV_NO_SYNC = "1";
@@ -219,6 +221,9 @@
                 nativeBuildInputs = [
                   pkgs.git
                   pkgs.bash
+                  # Runs the matrix's end-to-end leak scenarios and
+                  # check-gitleaks-scope.sh.
+                  pkgs.gitleaks
                 ];
               }
               ''
@@ -228,6 +233,7 @@
                 # unsandboxed uv-path run execs them.
                 patchShebangs repo/.githooks repo/scripts
                 cd repo && bash ./scripts/check-gate.sh
+                bash ./scripts/check-gitleaks-scope.sh
                 touch $out
               '';
           # The test suite run against `src/` inside the closure. `PYTHONPATH=src`

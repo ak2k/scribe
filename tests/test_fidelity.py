@@ -111,6 +111,86 @@ def test_a_glossary_substitution_is_not_counted_made_or_not() -> None:
     assert missed.content_edit_words == 0
 
 
+def test_a_chained_glossary_substitution_is_not_counted_made_or_not() -> None:
+    request = _request(
+        [("Speaker 1", "we used cloud coat today")],
+        glossary={"cloud": "Claude", "Claude coat": "Claude Code"},
+    )
+
+    for output in ("Claude Code", "Claude coat", "cloud coat"):
+        result = check_fidelity(request, f"Speaker 1: We used {output} today.\n")
+
+        assert (output, result.content_edit_words) == (output, 0)
+
+
+def test_a_split_turn_echoed_unchanged_counts_no_glossary_edit() -> None:
+    request = _request(
+        [("Speaker 1", "we toured Walter Hobing Home yesterday")],
+        glossary={"Walter Hobing": "Walter Hoving", "Hobing Home": "Hoving Home"},
+    )
+
+    result = check_fidelity(
+        request, "Speaker 1: We toured Walter\n\nSpeaker 1: Hobing Home yesterday.\n", max_words=3
+    )
+
+    assert result.content_edit_words == 0
+
+
+def test_a_glossary_pair_made_beside_a_missed_one_it_overlaps_is_not_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we asked Doctor Hobing yesterday")],
+        glossary={"Doctor Hobing": "Doctor Hoving", "Hobing": "Hoving", "Doctor": "Dr"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We asked Dr. Hobing yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "glossary", "written"),
+    [
+        pytest.param(
+            "Doctor Hobing",
+            {"Doctor Hobing": "Doctor Hoving", "Doctor": "Dr", "Dr Hobing": "Dr Hoving"},
+            "Dr. Hobing",
+            id="one-made",
+        ),
+        pytest.param(
+            "Doctor Walter Hobing",
+            {
+                "Walter Hobing": "Walter Hoving",
+                "Doctor": "Dr",
+                "Walter": "W",
+                "Dr W Hobing": "Dr W Hoving",
+            },
+            "Dr. W. Hobing",
+            id="two-made",
+        ),
+    ],
+)
+def test_a_glossary_pair_missed_where_only_pairs_made_out_of_order_reach_it_is_not_counted(
+    name: str, glossary: dict[str, str], written: str
+) -> None:
+    request = _request([("Speaker 1", f"we asked {name} yesterday")], glossary=glossary)
+
+    result = check_fidelity(request, f"Speaker 1: We asked {written} yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+def test_a_glossary_pair_written_backward_is_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we toured the walter hoving home")],
+        glossary={"Walter Hobing Home": "Walter Hoving Home"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We toured the Walter Hobing Home.\n")
+
+    assert result.content_edit_words == 1
+    assert result.content_spans == [ContentSpan(turn=1, before="hoving", after="hobing")]
+
+
 def test_the_same_substitution_without_a_glossary_entry_is_counted() -> None:
     result = check_fidelity(
         _request([("Speaker 1", "we asked cloud about it")]), "Speaker 1: We asked Claude about it."

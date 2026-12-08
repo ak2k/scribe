@@ -53,12 +53,26 @@ make check   # full check (CI runs this)
 Both must be green. `filterwarnings = ["error"]` and `xfail_strict = true`
 are load-bearing — deprecation warnings and unexpected passes are real
 failures, not noise. Nix users: `nix develop` first; everything else is identical.
+`make test` runs pytest at `-vv` through `scripts/check-canary.sh`, which fails
+if the fake `SCRIBE_TEST_CANARY_API_KEY` value every test runs with appears in
+the output: never assert on or print an environment mapping. The output is
+shown only after the scan passes; a run that holds the canary shows only the
+names of the failing tests.
 
 Entering a nix dev shell arms the tracked pre-push hook
 (`.githooks/pre-push`) via the guarded installer (`.githooks/install`) when
 that is provably safe — it refuses, printing the manual command, if a
 `core.hooksPath` convention (any scope) or existing `.git/hooks` hooks would
-be silently disabled. The hook runs `make check` + `nix flake check` against
+be silently disabled. The hook first scans the pushed commits for leaks:
+gitleaks over the pushed range and its commit and tag messages, then a
+case-insensitive check of those messages, identities, paths and added text
+lines (not binary file contents; a tag on a blob or tree is refused) against
+a private-term list kept outside this repo (`~/.config/scribe/private-terms`, one fixed string per
+line, `#` comments; override the path with `SCRIBE_PRIVATE_TERMS`). A missing
+list prints a warning and skips only the term check. Commits the destination
+already holds (per `git ls-remote`) are not rescanned; if the destination
+cannot be read, all reachable history is scanned. It then runs
+`make check` + `nix flake check` against
 your WORKING TREE — on a clean tree pushing HEAD, that is what CI runs
 against the pushed commits (it warns when dirty files, untracked files, or a
 non-HEAD push make the two diverge; the macOS/Linux sandbox asymmetry noted

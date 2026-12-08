@@ -153,7 +153,9 @@ pass them to xAI as keyterms. It writes under `$XDG_STATE_HOME/scribe`, else
   and headless (`claude -p`) sessions are left out. A Stop event
   refreshes a session's terms without making it more recent.
 - `prompts.jsonl`: every prompt you submit, with time, host, session and
-  directory. It holds your prompts verbatim; delete it whenever you like.
+  directory. It holds your prompts verbatim; delete it whenever you like. Past
+  64 MiB it moves aside to `prompts.jsonl.1`, replacing the older one, so the
+  last 64 MiB or more of prompts are always kept.
 - `terms/hook.log`: one line per failure, started afresh past 1 MB. The hook
   prints nothing and always exits 0.
 
@@ -461,7 +463,9 @@ safe: `.githooks/install` sets `core.hooksPath` to the tracked `.githooks/`
 dir — but only in a repo spawned from this template, with no existing hooks
 or `hooksPath` convention that the setting would silently disable (it prints
 the manual command instead of arming when in doubt). Once armed, `git push`
-runs `make check` + `nix flake check` first — the latter builds the uv2nix
+scans the pushed commits with gitleaks and against the private-term list at
+`~/.config/scribe/private-terms` (if present), then runs
+`make check` + `nix flake check` — the latter builds the uv2nix
 closure, which takes minutes when cold. Bypass one push with
 `git push --no-verify` (or `SCRIBE_SKIP_PREPUSH=1 git push`); unarm with
 `git config --local --unset core.hooksPath`.
