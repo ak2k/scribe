@@ -39,13 +39,24 @@ from scribe.session_terms import SessionBlock
 from tests.herdr_fixtures import SENTINEL, Herdr, pane_reply
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
     from pathlib import Path
 
 NOW = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
 TITLE = "Fix the widget panel"
 # A fake answers at once, yet a loaded machine can run its thread later than the real cap.
 ROOMY = 30.0
+
+
+@pytest.fixture(autouse=True)
+def no_thread_outlives_its_test() -> Iterator[None]:
+    # A query past the cap is abandoned, not stopped: a thread one test leaves running
+    # can still be counted, or still exit, during the next.
+    before = set(threading.enumerate())
+    yield
+    for thread in set(threading.enumerate()) - before:
+        thread.join(ROOMY)
+        assert not thread.is_alive(), thread.name
 
 
 def _block(
