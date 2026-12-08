@@ -1523,7 +1523,9 @@ def cleanup(
         help="Words per chunk; each chunk is one call.",
     ),
     allow_number_drift: bool = typer.Option(
-        False, "--allow-number-drift", help="Still exit 0 when a number went missing or changed."
+        False,
+        "--allow-number-drift",
+        help="Still exit 0 when a number went missing, changed or was added.",
     ),
     allow_speaker_moves: bool = typer.Option(
         False,
@@ -1535,7 +1537,7 @@ def cleanup(
 
     Needs the `claude` CLI on PATH, on its own subscription auth. Writes the
     cleaned markdown and a metadata sidecar beside it. Exit 3 means a number
-    went missing or changed, a word ended up under another speaker than the
+    went missing, changed or was added, a word ended up under another speaker than the
     one who said it, or a chunk's reply was malformed and the chunk kept its
     input text uncleaned; both files are written anyway. Content words
     changed beyond the edits cleanup is asked to make are warned about and
@@ -1611,6 +1613,18 @@ def cleanup(
         _fail(exc)
 
     _report_replies(result)
+    _report_numbers(diff)
+    _report_fidelity(fidelity)
+    typer.echo(str(plan["--out"]))
+    if (
+        result.truncated_chunks
+        or (diff.drifted and not allow_number_drift)
+        or (fidelity.moved_words and not allow_speaker_moves)
+    ):
+        raise typer.Exit(3)
+
+
+def _report_numbers(diff: NumberDiff) -> None:
     if diff.missing:
         listed = ", ".join(diff.missing[:_MISSING_SHOWN])
         typer.echo(
@@ -1624,14 +1638,9 @@ def cleanup(
             + (f"; new after cleanup: {new}" if diff.added else ""),
             err=True,
         )
-    _report_fidelity(fidelity)
-    typer.echo(str(plan["--out"]))
-    if (
-        result.truncated_chunks
-        or (diff.drifted and not allow_number_drift)
-        or (fidelity.moved_words and not allow_speaker_moves)
-    ):
-        raise typer.Exit(3)
+    if diff.added and not diff.reduced:
+        new = ", ".join(diff.added[:_MISSING_SHOWN])
+        typer.echo(f"scribe: {len(diff.added)} number(s) new after cleanup: {new}", err=True)
 
 
 def _report_replies(result: CleanResult) -> None:
@@ -2263,7 +2272,13 @@ def pick_command(
             )
             try:
                 picking = replay_readings(
-                    transcript, reference, record, model=model, version=version, context_chars=chars
+                    transcript,
+                    reference,
+                    record,
+                    model=model,
+                    version=version,
+                    context_chars=chars,
+                    replayed_from=str(sides_from),
                 )
             except InputValidationError as exc:
                 raise InputValidationError(f"--sides-from {sides_from}: {exc}") from exc
@@ -2894,6 +2909,9 @@ def serve_command(
         None,
         "--override-terms",
         metavar="FILE",
+        # Click checks readability before TermsFile sees the path; an unreadable file must
+        # not stop serve (it is logged as a failed read and retried when it changes).
+        readable=False,
         help="Your own terms file, ahead of --terms; never fatal, re-read when it changes.",
     ),
     keep: Path | None = typer.Option(

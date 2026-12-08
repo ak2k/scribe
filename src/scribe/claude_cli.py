@@ -101,7 +101,7 @@ class ClaudeCliBackend:
         which: Callable[[str], str | None] | None = None,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         stub_root: Path | None = None,
-        disable_tools: bool = False,
+        disable_tools: bool = True,
     ) -> None:
         """Hold the call settings; nothing is probed or spawned until `complete`.
 
@@ -115,7 +115,8 @@ class ClaudeCliBackend:
                 removed from. Default: the one under
                 `CLAUDE_CONFIG_DIR`, else under `~/.claude`.
             disable_tools: Pass `--tools ""` and `--strict-mcp-config`, so
-                the model can only reply.
+                the model can only reply. Default True: a call site that
+                needs tools passes False.
 
         """
         self.model = model

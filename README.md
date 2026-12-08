@@ -184,15 +184,17 @@ scribe cleanup talk.transcript.turns.json \
 
 Writes `talk.transcript.clean.md` (provenance header plus cleaned text) and
 `talk.transcript.cleanup.json` beside it. Needs the `claude` CLI on PATH, on
-its own subscription auth. Exit 0 is clean. Exit 3 means a number went missing
-or changed, a word ended up under another speaker, or a chunk's reply was
+its own subscription auth. Exit 0 is clean. Exit 3 means a number went missing,
+changed or was added, a word ended up under another speaker, or a chunk's reply was
 malformed (the chunk then keeps its input text uncleaned, and the sidecar's
 `malformed_chunks` names the cause), and both files are written anyway;
 `--allow-number-drift` and `--allow-speaker-moves` downgrade the number and
 speaker cases to 0. A number that survives but appears fewer times, as when
 cleanup merges a restated phrase, is listed under `numbers_reduced` with a
 warning; alone it does not change the exit code, but beside a number cleanup
-added it reads as a changed number and exits 3.
+added it reads as a changed number and exits 3. A number cleanup added with
+none missing or reduced (as "about half" cleaned to "about 50%") also exits 3,
+with a `new after cleanup` warning.
 Exit 2 is a bad input or a backend failure. `--max-budget-usd` is the ceiling for ONE
 call, and there is one call per chunk, with a floor near $0.10 a call.
 
@@ -387,12 +389,12 @@ when `--terms` is generated elsewhere: append `heard => written` and the next
 dictation uses it. Its aliases are tried before the terms file's and its terms
 are sent first; a term in both is sent once, spelled as yours spells it. It
 never stops serve: a missing file gives no terms, and one that is malformed,
-over 100 terms, over 1 MiB (1,048,576 bytes) or not a regular file logs an
-error and keeps its last good read. The next dictation re-reads it after any
-change the file system records, even one that keeps its size and modification
-time (`cp -p`, `rsync -t`) or a `chmod` that makes it readable. serve never
-writes it. `GET /health` shows its path, state (`ok`, `missing` or `failed`) and
-counts; `result.json` records its term count.
+over 100 terms, over 1 MiB (1,048,576 bytes), unreadable or not a regular file
+logs an error and keeps its last good read. The next dictation re-reads it
+after any change the file system records, even one that keeps its size and
+modification time (`cp -p`, `rsync -t`) or a `chmod` that makes it readable.
+serve never writes it. `GET /health` shows its path, state (`ok`, `missing` or
+`failed`) and counts; `result.json` records its term count.
 
 The words in VoiceInk's Dictionary come next, snapped the same way. VoiceInk
 sends them only to its built-in providers, never to a custom model, so serve
@@ -459,7 +461,9 @@ safe: `.githooks/install` sets `core.hooksPath` to the tracked `.githooks/`
 dir — but only in a repo spawned from this template, with no existing hooks
 or `hooksPath` convention that the setting would silently disable (it prints
 the manual command instead of arming when in doubt). Once armed, `git push`
-runs `make check` + `nix flake check` first — the latter builds the uv2nix
+scans the pushed commits with gitleaks and against the private-term list at
+`~/.config/scribe/private-terms` (if present), then runs
+`make check` + `nix flake check` — the latter builds the uv2nix
 closure, which takes minutes when cold. Bypass one push with
 `git push --no-verify` (or `SCRIBE_SKIP_PREPUSH=1 git push`); unarm with
 `git config --local --unset core.hooksPath`.

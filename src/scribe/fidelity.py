@@ -2,19 +2,23 @@
 
 Both sides are folded the way the number check reads them and reduced by the
 edits cleanup is asked to make, then aligned word by word. A word matched
-across a speaker change is a move; any other difference is a content edit.
-A move cleanup also reordered past kept speech is found only as a run of
-`_MOVE_WORDS` or more within `_MOVE_REACH` turns: shorter runs of common words
-recur by chance, and pairing them would report moves nobody made.
+across a speaker change is a move; any other difference is a content edit,
+except a restart: a few words deleted right beside the same word said again,
+where the speaker went back and resumed. A move cleanup also reordered past
+kept speech is found only as a run of `_MOVE_WORDS` or more within
+`_MOVE_REACH` turns: shorter runs of common words recur by chance, and pairing
+them would report moves nobody made. The reach does not bind a run that is every
+word of one input turn: with keyed replies, a whole turn's words land under
+another speaker only through a wrong id, at any distance.
 """
 
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from itertools import groupby
+from itertools import groupby, pairwise
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -116,7 +120,8 @@ _FRAGMENT = re.compile(r"(?<!\S)([^\W_]+)-(?=\s+\1)", re.IGNORECASE)
 # A reordered move is found as this many words in a row, no further than this
 # many turns from where they were said. Reach counts diarized turns, not the
 # pieces a long turn is sent as: a turn cut in five is still one turn away
-# from the speaker after it.
+# from the speaker after it. A run that is every word of one input turn is a
+# move at any distance: no chance pairing returns a whole turn under another speaker.
 _MOVE_WORDS = 3
 _MOVE_REACH = 2
 # Enough of a span to find it again in the input, and no more of the meeting.
@@ -169,8 +174,37 @@ class Fidelity(BaseModel):
     content_spans: list[ContentSpan] = Field(default_factory=list)
 
 
+def _spoken_words(text: str) -> list[str]:
+    return [word for word, _ in folded_words(spoken_values(_FRAGMENT.sub("", text)))]
+
+
+def _grams(words: Sequence[str]) -> set[tuple[str, ...]]:
+    return {(word,) for word in words} | set(pairwise(words))
+
+
+def _reachable(
+    pieces: Iterable[Sequence[str]], glossary: Sequence[tuple[list[str], list[str]]]
+) -> list[tuple[list[str], list[str]]]:
+    """Each pair whose left side a piece can hold once any of the pairs are made, in any order.
+
+    A piece is tracked as the words and adjacent word pairs it can hold: a superset of
+    every left side some order reaches, whose size does not grow with the orders.
+    """
+    grams = set[tuple[str, ...]]().union(*map(_grams, pieces))
+    size = 0
+    while size < len(grams):
+        size = len(grams)
+        for wrong, right in glossary:
+            if wrong and _grams(wrong) <= grams:
+                before = {gram[0] for gram in grams if gram[1:] == (wrong[0],)}
+                after = {gram[-1] for gram in grams if gram[:-1] == (wrong[-1],)}
+                grams |= _grams(right) | {(word, x) for word in before for x in right[:1] or after}
+                grams |= {(x, word) for x in right[-1:] or before for word in after}
+    return [pair for pair in glossary if _grams(pair[0]) <= grams]
+
+
 def _fold(text: str, glossary: Sequence[tuple[list[str], list[str]]]) -> list[str]:
-    words = [word for word, _ in folded_words(spoken_values(_FRAGMENT.sub("", text)))]
+    words = _spoken_words(text)
     for wrong, right in glossary:
         words = _replace(words, wrong, right)
     for filler, allowed in _FILLERS:
@@ -294,12 +328,14 @@ class _Findings:
 class _Leftover:
     """What one aligned region removed and added that nothing matched.
 
-    `turn` is where it is reported when no removed word says where.
+    `turn` is where it is reported when no removed word says where; `first` is
+    the index in the input words of the first removed word.
     """
 
     turn: int
     removed: list[_Word]
     added: list[_Word]
+    first: int = 0
 
 
 def _record_moves(pairs: Iterable[tuple[_Word, _Word]], findings: _Findings) -> None:
@@ -325,12 +361,13 @@ def _unmatched_by_speaker(
 
 
 def _compare_words(
-    removed: list[_Word], added: list[_Word], turn: int, findings: _Findings
+    removed: list[_Word], added: list[_Word], turn: int, findings: _Findings, offset: int
 ) -> list[_Leftover]:
     """Match what speaker-aware alignment left over on the words alone.
 
     `turn` is the turn of the input word before `removed`, where an insertion
-    with no input word of its own before it is reported.
+    with no input word of its own before it is reported; `offset` is the index
+    in the input words of `removed[0]`.
 
     Returns:
         What still matched nothing.
@@ -347,12 +384,13 @@ def _compare_words(
         # A compound joined or split ("follow up", "follow-up") is punctuation.
         elif "".join(word for _, word, _ in old) != "".join(word for _, word, _ in new):
             where = old[0][2] if old else removed[low - 1][2] if low else turn
-            leftovers.append(_Leftover(where, old, new))
+            leftovers.append(_Leftover(where, old, new, offset + low))
     return leftovers
 
 
-type _Run = tuple[int, list[_Word]]
-"""Consecutive unmatched words, with the index of the leftover they belong to."""
+type _Run = tuple[int, list[_Word], int]
+"""Consecutive unmatched words, the index of the leftover they belong to, and the
+index in the input words of the first (0 for added words, where it is not read)."""
 
 
 def _longest_move(
@@ -360,20 +398,21 @@ def _longest_move(
     removed: Sequence[_Run],
     added: Sequence[_Run],
     origin: Mapping[int, int],
+    turn_words: Mapping[int, int],
 ) -> tuple[int, int, Match] | None:
-    """The longest removed run found again, within reach, under other speakers only.
+    """The longest removed run found again under other speakers only.
 
-    `origin` maps each id to the diarized turn it was cut from.
+    The run is within reach of where it was said, unless it is every word of one
+    input turn. `origin` maps each id to the diarized turn it was cut from, and
+    `turn_words` each diarized turn to its number of words.
     """
     best: tuple[int, int, Match] | None = None
-    for low, (_, old) in enumerate(removed):
+    for low, (_, old, _) in enumerate(removed):
         if len(old) < _MOVE_WORDS:
             continue
-        for out_low, (owner, new) in enumerate(added):
+        for out_low, (owner, new, _) in enumerate(added):
             where = origin[leftovers[owner].turn]
-            if len(new) < _MOVE_WORDS or not (
-                origin[old[0][2]] - _MOVE_REACH <= where <= origin[old[-1][2]] + _MOVE_REACH
-            ):
+            if len(new) < _MOVE_WORDS:
                 continue
             match = SequenceMatcher(
                 None, [word for _, word, _ in old], [word for _, word, _ in new], autojunk=False
@@ -382,7 +421,9 @@ def _longest_move(
                 continue
             said = old[match.a : match.a + match.size]
             shown = new[match.b : match.b + match.size]
-            if abs(origin[said[0][2]] - where) <= _MOVE_REACH and all(
+            home = origin[said[0][2]]
+            whole = match.size == turn_words[home] and all(origin[w[2]] == home for w in said)
+            if (whole or abs(home - where) <= _MOVE_REACH) and all(
                 target is not None and target != origin
                 for (origin, _, _), (target, _, _) in zip(said, shown, strict=True)
             ):
@@ -390,25 +431,62 @@ def _longest_move(
     return best
 
 
-def _settle(leftovers: list[_Leftover], findings: _Findings, origin: Mapping[int, int]) -> None:
-    """Find moves cleanup reordered past kept speech; count the rest as content edits."""
-    removed: list[_Run] = [(index, item.removed) for index, item in enumerate(leftovers)]
-    added: list[_Run] = [(index, item.added) for index, item in enumerate(leftovers)]
-    while (found := _longest_move(leftovers, removed, added, origin)) is not None:
+def _is_restart(
+    before: Sequence[_Word], first: int, words: Sequence[_Word], origin: Mapping[int, int]
+) -> bool:
+    """Whether the deleted run `words`, at index `first` in `before`, is a restart.
+
+    A restart is at most `_REPEAT_WORDS` words of one turn whose last word is
+    the input word right before the run, or whose first word is the one right
+    after it, that word being in the same turn. That word needs no check that
+    the output kept it: an unmatched run is bounded by matched words.
+    """
+    if not 0 < len(words) <= _REPEAT_WORDS:
+        return False
+    turn = origin[words[0][2]]
+    if any(origin[turn_id] != turn for _, _, turn_id in words):
+        return False
+    for index, word in ((first - 1, words[-1]), (first + len(words), words[0])):
+        if 0 <= index < len(before):
+            _, said, turn_id = before[index]
+            if said == word[1] and origin[turn_id] == turn:
+                return True
+    return False
+
+
+def _settle(
+    leftovers: list[_Leftover],
+    findings: _Findings,
+    origin: Mapping[int, int],
+    before: Sequence[_Word],
+) -> None:
+    """Find moves cleanup reordered past kept speech; count the rest as content edits.
+
+    A run only deleted is judged a restart once the moves are settled, so a run
+    long enough to be a move is offered to the move search first.
+    """
+    removed: list[_Run] = [
+        (index, item.removed, item.first) for index, item in enumerate(leftovers)
+    ]
+    added: list[_Run] = [(index, item.added, 0) for index, item in enumerate(leftovers)]
+    turn_words = Counter(origin[turn_id] for _, _, turn_id in before)
+    while (found := _longest_move(leftovers, removed, added, origin, turn_words)) is not None:
         low, out_low, match = found
-        (owner, old), (out_owner, new) = removed[low], added[out_low]
+        (owner, old, first), (out_owner, new, _) = removed[low], added[out_low]
         end, out_end = match.a + match.size, match.b + match.size
         _record_moves(zip(old[match.a : end], new[match.b : out_end], strict=True), findings)
-        removed[low : low + 1] = [(owner, part) for part in (old[: match.a], old[end:])]
+        removed[low : low + 1] = [(owner, old[: match.a], first), (owner, old[end:], first + end)]
         added[out_low : out_low + 1] = [
-            (out_owner, part) for part in (new[: match.b], new[out_end:])
+            (out_owner, new[: match.b], 0),
+            (out_owner, new[out_end:], 0),
         ]
     old_left: defaultdict[int, list[_Word]] = defaultdict(list)
     new_left: defaultdict[int, list[_Word]] = defaultdict(list)
-    for index, words in removed:
-        old_left[index].extend(words)
-    for index, words in added:
+    for index, words, _ in added:
         new_left[index].extend(words)
+    for index, words, first in removed:
+        if new_left[index] or not _is_restart(before, first, words, origin):
+            old_left[index].extend(words)
     for index, item in enumerate(leftovers):
         old, new = old_left[index], new_left[index]
         if old or new:
@@ -423,7 +501,10 @@ def check_fidelity(
     Allowed edits are taken out of both sides before aligning: the fillers the
     prompt lists, except a hedge or a "like" that carries meaning, stutter
     fragments, a run repeated in a row, case and punctuation, value rewrites
-    the number check accepts, and glossary substitutions. Words are matched
+    the number check accepts, glossary substitutions (a pair written backward, the
+    right side of the input read as its left side, is not one), and a restart: up to
+    `_REPEAT_WORDS` words of one turn deleted right beside the same word said
+    again in that turn, judged once moves are settled. Words are matched
     with their speaker first, so a word repeated across a turn boundary pairs
     with the copy under its own speaker. Then a stutter of letters glued to the
     word cleanup kept ("tototally") is taken out too, but only in a region left
@@ -465,10 +546,15 @@ def check_fidelity(
         for turn_id, (_, turn) in enumerate(sent, start=1)
         for word in _fold(turn.text, glossary)
     ]
+    # A pair folds the output only when some piece of the input can hold its left side,
+    # as said or once other pairs are made, since the output may make each pair or not:
+    # an output that writes the left side over an input that read the right side is a
+    # pair written backward, an edit to count.
+    applied = _reachable([_spoken_words(turn.text) for _, turn in sent], glossary)
     after: list[_Word] = [
         (label, word, index)
         for index, (label, line) in enumerate(_output_lines(text, final_speakers(request)))
-        for word in _fold(line, glossary)
+        for word in _fold(line, applied)
     ]
     findings = _Findings()
     leftovers: list[_Leftover] = []
@@ -491,8 +577,10 @@ def check_fidelity(
             ]
         for start, end, out_start, out_end in regions:
             turn = before[max(start - 1, 0)][2] if before else 1
-            leftovers += _compare_words(before[start:end], after[out_start:out_end], turn, findings)
-    _settle(leftovers, findings, origin)
+            leftovers += _compare_words(
+                before[start:end], after[out_start:out_end], turn, findings, start
+            )
+    _settle(leftovers, findings, origin, before)
     return Fidelity(
         words_checked=len(before),
         moved_words=findings.moved,

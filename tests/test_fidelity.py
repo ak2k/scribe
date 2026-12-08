@@ -111,6 +111,86 @@ def test_a_glossary_substitution_is_not_counted_made_or_not() -> None:
     assert missed.content_edit_words == 0
 
 
+def test_a_chained_glossary_substitution_is_not_counted_made_or_not() -> None:
+    request = _request(
+        [("Speaker 1", "we used cloud coat today")],
+        glossary={"cloud": "Claude", "Claude coat": "Claude Code"},
+    )
+
+    for output in ("Claude Code", "Claude coat", "cloud coat"):
+        result = check_fidelity(request, f"Speaker 1: We used {output} today.\n")
+
+        assert (output, result.content_edit_words) == (output, 0)
+
+
+def test_a_split_turn_echoed_unchanged_counts_no_glossary_edit() -> None:
+    request = _request(
+        [("Speaker 1", "we toured Walter Hobing Home yesterday")],
+        glossary={"Walter Hobing": "Walter Hoving", "Hobing Home": "Hoving Home"},
+    )
+
+    result = check_fidelity(
+        request, "Speaker 1: We toured Walter\n\nSpeaker 1: Hobing Home yesterday.\n", max_words=3
+    )
+
+    assert result.content_edit_words == 0
+
+
+def test_a_glossary_pair_made_beside_a_missed_one_it_overlaps_is_not_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we asked Doctor Hobing yesterday")],
+        glossary={"Doctor Hobing": "Doctor Hoving", "Hobing": "Hoving", "Doctor": "Dr"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We asked Dr. Hobing yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "glossary", "written"),
+    [
+        pytest.param(
+            "Doctor Hobing",
+            {"Doctor Hobing": "Doctor Hoving", "Doctor": "Dr", "Dr Hobing": "Dr Hoving"},
+            "Dr. Hobing",
+            id="one-made",
+        ),
+        pytest.param(
+            "Doctor Walter Hobing",
+            {
+                "Walter Hobing": "Walter Hoving",
+                "Doctor": "Dr",
+                "Walter": "W",
+                "Dr W Hobing": "Dr W Hoving",
+            },
+            "Dr. W. Hobing",
+            id="two-made",
+        ),
+    ],
+)
+def test_a_glossary_pair_missed_where_only_pairs_made_out_of_order_reach_it_is_not_counted(
+    name: str, glossary: dict[str, str], written: str
+) -> None:
+    request = _request([("Speaker 1", f"we asked {name} yesterday")], glossary=glossary)
+
+    result = check_fidelity(request, f"Speaker 1: We asked {written} yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+def test_a_glossary_pair_written_backward_is_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we toured the walter hoving home")],
+        glossary={"Walter Hobing Home": "Walter Hoving Home"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We toured the Walter Hobing Home.\n")
+
+    assert result.content_edit_words == 1
+    assert result.content_spans == [ContentSpan(turn=1, before="hoving", after="hobing")]
+
+
 def test_the_same_substitution_without_a_glossary_entry_is_counted() -> None:
     result = check_fidelity(
         _request([("Speaker 1", "we asked cloud about it")]), "Speaker 1: We asked Claude about it."
@@ -387,15 +467,51 @@ def test_a_short_run_reordered_to_another_speaker_stays_a_content_edit() -> None
     assert result.content_edit_words == 4
 
 
-def test_a_run_reordered_to_a_turn_far_away_stays_a_content_edit() -> None:
+def test_a_whole_turn_moved_to_a_turn_far_away_is_a_move() -> None:
     specs: list[Spec] = [
         ("Speaker 1", "we ship on monday"),
         ("Speaker 2", "the budget is approved"),
-        *[(f"Speaker {1 + index % 2}", f"filler{index} words here") for index in range(6)],
+        *[(f"Speaker {1 + index % 2}", f"filler{index} words here") for index in range(5)],
     ]
+    # The last turn is Speaker 1's, 5 turns from Speaker 2's: far, and another speaker.
     text = "\n\n".join(f"{speaker}: {spoken}" for speaker, spoken in [specs[0], *specs[2:]])
 
     result = check_fidelity(_request(specs), f"{text} The budget is approved.\n")
+
+    assert result.moved_words == 4
+    assert result.content_edit_words == 0
+    assert [(span.turn, span.from_speaker, span.words) for span in result.moved_spans] == [
+        (2, "Speaker 2", "the budget is approved")
+    ]
+
+
+def test_part_of_a_turn_reordered_to_a_turn_far_away_stays_a_content_edit() -> None:
+    specs: list[Spec] = [
+        ("Speaker 1", "we ship on monday"),
+        ("Speaker 2", "so the budget is approved now"),
+        *[(f"Speaker {1 + index % 2}", f"filler{index} words here") for index in range(5)],
+    ]
+    kept = [specs[0], ("Speaker 2", "so now"), *specs[2:]]
+    text = "\n\n".join(f"{speaker}: {spoken}" for speaker, spoken in kept)
+
+    result = check_fidelity(_request(specs), f"{text} The budget is approved.\n")
+
+    assert result.moved_words == 0
+    assert result.content_edit_words == 8
+
+
+def test_words_of_two_turns_returned_to_a_turn_far_away_stay_a_content_edit() -> None:
+    # The run is as long as the turn it starts in, but it ends in the next turn.
+    specs: list[Spec] = [
+        ("Speaker 1", "aa bb cc dd"),
+        ("Speaker 2", "ee ff gg hh"),
+        *[(f"Speaker {1 + index % 2}", f"filler{index} words here") for index in range(5)],
+        ("Speaker 3", "closing remarks"),
+    ]
+    kept = [("Speaker 1", "aa bb"), ("Speaker 2", "gg hh"), *specs[2:]]
+    text = "\n\n".join(f"{speaker}: {spoken}" for speaker, spoken in kept)
+
+    result = check_fidelity(_request(specs), f"{text} cc dd ee ff.\n")
 
     assert result.moved_words == 0
     assert result.content_edit_words == 8
@@ -563,3 +679,84 @@ def test_a_filler_removed_or_a_hedge_kept_is_not_a_content_edit(spoken: str, cle
     result = check_fidelity(_request([("Speaker 1", spoken)]), f"Speaker 1: {cleaned}")
 
     assert result.content_edit_words == 0
+
+
+def test_a_restart_cleanup_removed_is_not_a_content_edit() -> None:
+    # The alignment drops the first "we can" in one case and the second in the other.
+    for spoken, cleaned in [
+        ("we can just we can ship it", "We can ship it."),
+        ("so we can just we can ship", "So we can ship."),
+    ]:
+        result = check_fidelity(_request([("Speaker 1", spoken)]), f"Speaker 1: {cleaned}")
+
+        assert result.content_edit_words == 0, spoken
+        assert result.content_spans == [], spoken
+
+
+@pytest.mark.parametrize(
+    ("specs", "cleaned", "dropped"),
+    [
+        # Five words deleted is a clause dropped, not a restart.
+        (
+            [("Speaker 1", "we can just wait now we can ship")],
+            "Speaker 1: We can ship.",
+            "we can just wait now",
+        ),
+        # The deleted word is said again further away than right beside the run.
+        (
+            [("Speaker 1", "we ship it then we ship it")],
+            "Speaker 1: We it then we ship it.",
+            "ship",
+        ),
+        # The word beside the run belongs to another turn.
+        (
+            [("Speaker 1", "ship it we can"), ("Speaker 2", "we can ship it")],
+            "Speaker 1: Ship it.\n\nSpeaker 2: We can ship it.",
+            "we can",
+        ),
+        # The word beside the run is deleted too, so nothing was resumed.
+        (
+            [("Speaker 1", "we can just we can ship it")],
+            "Speaker 1: Just ship it.",
+            "we can",
+        ),
+        # The run is more than its words: the input words after "we can" were replaced.
+        (
+            [("Speaker 1", "we can just we can ship")],
+            "Speaker 1: We can quickly ship.",
+            "just we can",
+        ),
+        # The run runs over a turn boundary, though the word before it is its last word.
+        (
+            [("Speaker 1", "can it we"), ("Speaker 2", "can ship")],
+            "Speaker 1: Can.\n\nSpeaker 2: Ship.",
+            "it we can",
+        ),
+    ],
+)
+def test_a_deletion_that_is_no_restart_stays_a_content_edit(
+    specs: list[Spec], cleaned: str, dropped: str
+) -> None:
+    result = check_fidelity(_request(specs), cleaned)
+
+    assert {span.before for span in result.content_spans} == {dropped}
+
+
+def test_a_restart_judged_after_moves_leaves_a_moved_run_a_move() -> None:
+    # Only the move search across regions pairs the deleted run with its copy
+    # under Speaker 2; in the second case the tail it leaves, "it ship", is a
+    # restart at its own place in the input.
+    for specs, cleaned in [
+        (
+            [("Speaker 1", "ok ship we can ship"), ("Speaker 2", "hmm yes")],
+            "Speaker 1: Ok ship.\n\nSpeaker 2: Hmm. We can ship. Yes.",
+        ),
+        (
+            [("Speaker 1", "ok we can ship it ship done"), ("Speaker 2", "hmm yes")],
+            "Speaker 1: Ok done.\n\nSpeaker 2: Hmm. We can ship. Yes.",
+        ),
+    ]:
+        result = check_fidelity(_request(specs), cleaned)
+
+        assert result.moved_words == 3, specs
+        assert result.content_edit_words == 0, specs

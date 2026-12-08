@@ -107,6 +107,110 @@ def test_a_word_said_a_different_number_of_times_is_a_spot() -> None:
 
 
 @pytest.mark.parametrize(
+    ("said", "heard"),
+    [
+        (("the", "root", "cause", "is"), ("the", "root", "because", "is")),
+        (("we", "ask", "Em", "now"), ("we", "ask", "them", "now")),
+        (("the", "section", "K", "says"), ("the", "section", "okay", "says")),
+    ],
+    ids=["cause", "em", "k"],
+)
+def test_a_word_a_contraction_is_also_written_as_is_a_spot(
+    said: tuple[str, ...], heard: tuple[str, ...]
+) -> None:
+    # With no apostrophe these are words, not the contractions they also spell.
+    assert find_spots(_said(*said), _said(*heard)) == [Spot(range(2, 3), range(2, 3))]
+
+
+@pytest.mark.parametrize(
+    ("word", "clipped"),
+    [("Em", "\u2019em"), ("cause", "'cause"), ("cos", "'cos")],
+    ids=["em", "cause", "cos"],
+)
+def test_a_word_against_its_clipped_spelling_is_a_spot(word: str, clipped: str) -> None:
+    spot = [Spot(range(1, 2), range(1, 2))]
+
+    assert find_spots(_said("ask", word, "now"), _said("ask", clipped, "now")) == spot
+    assert find_spots(_said("ask", clipped, "now"), _said("ask", word, "now")) == spot
+
+
+@pytest.mark.parametrize(
+    ("said", "heard"),
+    [
+        ("'cause", "because"),
+        ("\u2019cause", "because"),
+        ("'cos", "because"),
+        ("'Em", "them"),
+        ("'til", "until"),
+        ("''cause", "'because"),
+        ("'\u2019em", "'them"),
+        ("\u2018cause", "because"),
+    ],
+    ids=["cause", "curly", "cos", "em", "til", "quoted", "quoted-curly", "left-quote"],
+)
+def test_a_contraction_written_with_its_apostrophe_is_no_spot(said: str, heard: str) -> None:
+    assert find_spots(_said("so", said, "now"), _said("so", heard, "now")) == []
+
+
+# Unicode case folding reads a dotless i, a dotted capital I and a long s as ASCII letters.
+@pytest.mark.parametrize(
+    ("said", "heard"),
+    [
+        ("'t\u0131l", "until"),
+        ("'T\u0130L", "until"),
+        ("'cau\u017fe", "because"),
+        ("'co\u017f", "because"),
+    ],
+    ids=["dotless-i", "dotted-capital-i", "long-s-cause", "long-s-cos"],
+)
+def test_a_contraction_spelled_with_a_non_ascii_letter_is_a_spot(said: str, heard: str) -> None:
+    spots = find_spots(_said("so", said, "now"), _said("so", heard, "now"))
+
+    assert spots == [Spot(range(1, 2), range(1, 2))]
+
+
+# Parakeet writes some punctuation as a word, an apostrophe among it.
+@pytest.mark.parametrize(
+    ("heard", "spots"), [("them", []), ("Em", [Spot(range(2, 3), range(1, 2))])], ids=["them", "em"]
+)
+def test_an_apostrophe_written_as_a_word_clips_the_word_after_it(
+    heard: str, spots: list[Spot]
+) -> None:
+    said = _timed(("get", 0.0, 0.4), ("\u2019", 1.0, 1.0), ("em", 1.0, 1.4), ("now", 2.0, 2.4))
+    other = _timed(("get", 0.0, 0.4), (heard, 1.0, 1.4), ("now", 2.0, 2.4))
+
+    assert find_spots(said, other) == spots
+    assert find_spots(other, said) == [Spot(spot.reference, spot.transcript) for spot in spots]
+
+
+@pytest.mark.parametrize(
+    ("said", "heard"),
+    [("'em's", "them"), ("\u2019em\u2019s", "them"), ("'cause's", "because")],
+    ids=["em", "curly", "cause"],
+)
+def test_a_clip_with_a_clitic_after_it_is_one_word(said: str, heard: str) -> None:
+    spots = find_spots(_said("see", said, "leave"), _said("see", heard, "leave"))
+
+    assert spots == [Spot(range(1, 2), range(1, 2))]
+
+
+@pytest.mark.parametrize(
+    ("opening", "apostrophe", "closing"),
+    [("'", "'", "'"), ("\u2018", "\u2019", "\u2019")],
+    ids=["straight", "curly"],
+)
+def test_a_word_in_quotes_is_no_clip(opening: str, apostrophe: str, closing: str) -> None:
+    def spots(heard: str, *said: str) -> list[Spot]:
+        return find_spots(_said("spell", *said, "again"), _said("spell", heard, "again"))
+
+    assert spots("Em", f"{opening}Em{closing}") == []
+    assert spots("them", f"{opening}Em{closing}") == [Spot(range(1, 2), range(1, 2))]
+    assert spots("them", opening, "Em", closing) == [Spot(range(2, 3), range(1, 2))]
+    # One quote more before the word than after it is its apostrophe.
+    assert spots("them", f"{opening}{apostrophe}em{closing}") == []
+
+
+@pytest.mark.parametrize(
     ("transcript", "reference"),
     [
         (_said("so", "um", "we"), _said("so", "and", "we")),
@@ -168,6 +272,27 @@ def test_one_word_written_apart_among_the_same_words_is_still_no_spot() -> None:
 
     assert find_spots(apart, joined) == []
     assert find_spots(joined, apart) == []
+
+
+def test_a_word_split_off_as_an_article_is_a_spot() -> None:
+    joined = _said("my", "therapist", "called")
+    apart = _timed(("my", 0.0, 0.4), ("the", 1.0, 1.2), ("rapist", 1.2, 1.4), ("called", 2.0, 2.4))
+
+    assert find_spots(joined, apart) == [Spot(range(1, 2), range(1, 3))]
+
+
+@pytest.mark.parametrize(
+    ("before", "word", "article", "rest", "after"),
+    [("kept", "apart", "a", "part", "today"), ("met", "another", "an", "other", "friend")],
+    ids=["a-part", "an-other"],
+)
+def test_a_word_split_off_as_a_or_an_is_a_spot(
+    before: str, word: str, article: str, rest: str, after: str
+) -> None:
+    joined = _said(before, word, after)
+    apart = _timed((before, 0.0, 0.4), (article, 1.0, 1.2), (rest, 1.2, 1.4), (after, 2.0, 2.4))
+
+    assert find_spots(joined, apart) == [Spot(range(1, 2), range(1, 3))]
 
 
 def test_a_spot_holds_exactly_the_words_that_differ() -> None:
@@ -571,6 +696,8 @@ def test_the_restore_counts_a_dropped_passage_as_said(passage: str, put_in: bool
         "we paid you um know exactly five hundred dollars for the old car",
         "we paid you you know exactly five hundred dollars for this old car",
         "dunno you um know dunno we paid five hundred dollars in total",
+        "we paid ya know exactly five hundred dollars for the old car",
+        "we found the root cause because the old car broke down",
     ],
     ids=[
         "a-contraction-said-twice-running",
@@ -578,10 +705,35 @@ def test_the_restore_counts_a_dropped_passage_as_said(passage: str, put_in: bool
         "a-filler-inside-a-filler-pair",
         "a-word-repeated-inside-a-filler-pair",
         "a-filler-pair-split-between-a-repeated-contraction",
+        "a-filler-pair-written-ya-know",
+        "a-clip-written-bare-beside-its-expansion",
     ],
 )
 def test_the_restore_counts_no_repeat_or_filler_in_a_passage(passage: str) -> None:
     words, said = passage.split(), _said("so", "it", "yes")
+    heard, more = _said("so", *words, "yes"), _said("so", *words, "today", "yes")
+
+    assert not restored(said, heard, Spot(range(1, 2), range(1, len(words) + 1)))
+    assert restored(said, more, Spot(range(1, 2), range(1, len(words) + 2)))
+
+
+# Nine words and a contraction beside its expansion: RESTORED_ADD words as said, one short.
+@pytest.mark.parametrize(
+    ("clipped", "spelled"),
+    [
+        ("'cause", "because"),
+        ("because", "\u2019cause"),
+        ("'cos", "because"),
+        ("'Em", "them"),
+        ("'til", "until"),
+    ],
+    ids=["cause", "curly-after", "cos", "em", "til"],
+)
+def test_the_restore_counts_a_contraction_beside_its_expansion_once(
+    clipped: str, spelled: str
+) -> None:
+    words = ["we", "sold", "it", clipped, spelled, "the", "old", "car", "broke", "down", "again"]
+    said = _said("so", "it", "yes")
     heard, more = _said("so", *words, "yes"), _said("so", *words, "today", "yes")
 
     assert not restored(said, heard, Spot(range(1, 2), range(1, len(words) + 1)))

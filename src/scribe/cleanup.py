@@ -109,10 +109,12 @@ _LEASE_WAIT_SECONDS = 60.0
 # other turn's words with it. A self-closing tag is an empty turn; the body form
 # is tried first, so "<t id=N/>text</t>" is still read as that text. A self-closing
 # tag holds only its id, bare or in one pair of quotes, and name=value attributes:
-# "<t id=2a/>", "<t id=2/3/>" or "<t id=2 the words/>" is not an empty turn 2.
+# "<t id=2a/>", "<t id=2/3/>" or "<t id=2 the words/>" is not an empty turn 2. The
+# body form takes the same id rule (digits, bare or in one matching pair of quotes,
+# then whitespace or the tag's end), so "<t id=2a>text</t>" is no turn 2 either.
 _TAG = re.compile(
     r"<t\s+id\s*=\s*(?P<quote>['\"]?)(?P<id>\d+)"
-    r"(?:['\"]?[^<>]*>(?P<text>(?:(?!<t[\s>]|</t>).)*)</t>"
+    r"(?:(?P=quote)(?=[\s>]|/>)[^<>]*>(?P<text>(?:(?!<t[\s>]|</t>).)*)</t>"
     r"|(?P=quote)(?:\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"<>]*\"|'[^'<>]*'|[^\s\"'<>/=]+))*"
     r"\s*/\s*>)",
     re.S,
@@ -258,13 +260,13 @@ class NumberDiff(BaseModel):
 
     @property
     def drifted(self) -> bool:
-        """Whether a number did not survive: one is missing, or one changed.
+        """Whether a number did not survive, or cleanup invented one.
 
-        A count drop alone is a merged restatement. A count drop beside a new
-        value is one copy rewritten as another ("5 and 5" to "5 and 7"), so
-        it fails like a missing value.
+        A count drop alone is a merged restatement. A value `after` carries
+        that `before` lacks is invented, with or without a loss beside it
+        ("about half" to "about 50%"), so it fails like a missing value.
         """
-        return bool(self.missing) or bool(self.reduced and self.added)
+        return bool(self.missing) or bool(self.added)
 
 
 class CleanupBackend(Protocol):
