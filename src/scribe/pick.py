@@ -204,7 +204,13 @@ def _unclipped(text: str) -> str:
 
 
 def _unclipped_words(words: Sequence[Word]) -> list[Word]:
-    return [word.model_copy(update={"text": _unclipped(word.text)}) for word in words]
+    # Parakeet writes some punctuation as a word: a quote alone can be the apostrophe of the
+    # word after it.
+    quotes = ["", *("" if word.text.strip("'\u2018\u2019") else word.text for word in words)]
+    return [
+        word.model_copy(update={"text": _unclipped(quote + word.text)})
+        for quote, word in zip(quotes, words, strict=False)
+    ]
 
 
 def _read(text: str) -> list[str]:
@@ -336,14 +342,11 @@ class _Alignment:
 
     @classmethod
     def of(cls, transcript: Sequence[Word], reference: Sequence[Word]) -> _Alignment:
-        # Aligned as compared: the name "Em" and "'em" do not match, and "'cause" and
-        # "because" do.
-        said_as, heard_as = _unclipped_words(transcript), _unclipped_words(reference)
         # Paired only within TOLERANCE_S, words a reference heard a second late
         # would go unmatched, and picking its reading would retime words both heard.
-        steps = align_words(said_as, heard_as, far_matches=True)
+        steps = align_words(transcript, reference, far_matches=True)
         # align_words consumes each transcript token once, in order.
-        tokens = iter([token for word in said_as for token in norm_tokens(word.text)])
+        tokens = iter([token for word in transcript for token in norm_tokens(word.text)])
         matched: list[str | None] = []
         for kind, word, _ in steps:
             token = None if word is None else next(tokens)
@@ -450,12 +453,15 @@ def spot_contexts(
     transcript: Sequence[Word], reference: Sequence[Word]
 ) -> dict[Spot, tuple[list[str], list[str]]]:
     """Find the spots `find_spots` does, each with the matched tokens before and after it."""
-    aligned = _Alignment.of(transcript, reference)
+    # Aligned and read as compared: the name "Em" and "'em" do not match, and "'cause" and
+    # "because" do.
+    said_as, heard_as = _unclipped_words(transcript), _unclipped_words(reference)
+    aligned = _Alignment.of(said_as, heard_as)
     spots: dict[Spot, tuple[list[str], list[str]]] = {}
     for start, stop in aligned.spans():
         spot = Spot(_words(aligned.transcript[start:stop]), _words(aligned.reference[start:stop]))
-        said = [word.text for word in transcript[spot.transcript.start : spot.transcript.stop]]
-        heard = [word.text for word in reference[spot.reference.start : spot.reference.stop]]
+        said = [word.text for word in said_as[spot.transcript.start : spot.transcript.stop]]
+        heard = [word.text for word in heard_as[spot.reference.start : spot.reference.stop]]
         if _fillers_only(said) or _fillers_only(heard):
             continue
         before, after = aligned.context(start, stop)

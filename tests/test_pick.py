@@ -157,6 +157,20 @@ def test_a_contraction_spelled_with_a_non_ascii_letter_is_a_spot(said: str, hear
     assert spots == [Spot(range(1, 2), range(1, 2))]
 
 
+# Parakeet writes some punctuation as a word, an apostrophe among it.
+@pytest.mark.parametrize(
+    ("heard", "spots"), [("them", []), ("Em", [Spot(range(2, 3), range(1, 2))])], ids=["them", "em"]
+)
+def test_an_apostrophe_written_as_a_word_clips_the_word_after_it(
+    heard: str, spots: list[Spot]
+) -> None:
+    said = _timed(("get", 0.0, 0.4), ("\u2019", 1.0, 1.0), ("em", 1.0, 1.4), ("now", 2.0, 2.4))
+    other = _timed(("get", 0.0, 0.4), (heard, 1.0, 1.4), ("now", 2.0, 2.4))
+
+    assert find_spots(said, other) == spots
+    assert find_spots(other, said) == [Spot(spot.reference, spot.transcript) for spot in spots]
+
+
 @pytest.mark.parametrize(
     ("transcript", "reference"),
     [
