@@ -387,15 +387,51 @@ def test_a_short_run_reordered_to_another_speaker_stays_a_content_edit() -> None
     assert result.content_edit_words == 4
 
 
-def test_a_run_reordered_to_a_turn_far_away_stays_a_content_edit() -> None:
+def test_a_whole_turn_moved_to_a_turn_far_away_is_a_move() -> None:
     specs: list[Spec] = [
         ("Speaker 1", "we ship on monday"),
         ("Speaker 2", "the budget is approved"),
-        *[(f"Speaker {1 + index % 2}", f"filler{index} words here") for index in range(6)],
+        *[(f"Speaker {1 + index % 2}", f"filler{index} words here") for index in range(5)],
     ]
+    # The last turn is Speaker 1's, 5 turns from Speaker 2's: far, and another speaker.
     text = "\n\n".join(f"{speaker}: {spoken}" for speaker, spoken in [specs[0], *specs[2:]])
 
     result = check_fidelity(_request(specs), f"{text} The budget is approved.\n")
+
+    assert result.moved_words == 4
+    assert result.content_edit_words == 0
+    assert [(span.turn, span.from_speaker, span.words) for span in result.moved_spans] == [
+        (2, "Speaker 2", "the budget is approved")
+    ]
+
+
+def test_part_of_a_turn_reordered_to_a_turn_far_away_stays_a_content_edit() -> None:
+    specs: list[Spec] = [
+        ("Speaker 1", "we ship on monday"),
+        ("Speaker 2", "so the budget is approved now"),
+        *[(f"Speaker {1 + index % 2}", f"filler{index} words here") for index in range(5)],
+    ]
+    kept = [specs[0], ("Speaker 2", "so now"), *specs[2:]]
+    text = "\n\n".join(f"{speaker}: {spoken}" for speaker, spoken in kept)
+
+    result = check_fidelity(_request(specs), f"{text} The budget is approved.\n")
+
+    assert result.moved_words == 0
+    assert result.content_edit_words == 8
+
+
+def test_words_of_two_turns_returned_to_a_turn_far_away_stay_a_content_edit() -> None:
+    # The run is as long as the turn it starts in, but it ends in the next turn.
+    specs: list[Spec] = [
+        ("Speaker 1", "aa bb cc dd"),
+        ("Speaker 2", "ee ff gg hh"),
+        *[(f"Speaker {1 + index % 2}", f"filler{index} words here") for index in range(5)],
+        ("Speaker 3", "closing remarks"),
+    ]
+    kept = [("Speaker 1", "aa bb"), ("Speaker 2", "gg hh"), *specs[2:]]
+    text = "\n\n".join(f"{speaker}: {spoken}" for speaker, spoken in kept)
+
+    result = check_fidelity(_request(specs), f"{text} cc dd ee ff.\n")
 
     assert result.moved_words == 0
     assert result.content_edit_words == 8
