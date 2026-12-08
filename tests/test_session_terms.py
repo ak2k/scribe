@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import gzip
 import json
 import os
@@ -14,7 +15,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
-from typing import IO
+from typing import IO, TYPE_CHECKING
 
 import pytest
 from hypothesis import given
@@ -44,6 +45,9 @@ from scribe.session_terms import (
 )
 from scribe.vocab import parse_terms
 from scribe.xai_stt import check_keyterms
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 runner = CliRunner()
 NOW = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
@@ -301,27 +305,88 @@ def _kept_prompts(state: Path) -> list[str]:
     ]
 
 
+def _race(state: Path, monkeypatch: pytest.MonkeyPatch, prompt: str) -> Callable[[], None]:
+    """Start a hook for `prompt` and return once it ends or would wait for a lock.
+
+    A hook that would wait is held until the returned call, which lets it finish.
+    """
+    real = fcntl.flock
+    settled, go = threading.Event(), threading.Event()
+
+    def flock(descriptor: int, operation: int) -> None:
+        if threading.current_thread() is not racer or operation & fcntl.LOCK_NB:
+            real(descriptor, operation)
+            return
+        try:
+            real(descriptor, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            settled.set()
+            go.wait()
+            real(descriptor, operation)
+
+    def run() -> None:
+        try:
+            _event(state, "s2", "UserPromptSubmit", prompt=prompt)
+        finally:
+            settled.set()
+
+    racer = threading.Thread(target=run)
+    monkeypatch.setattr(fcntl, "flock", flock)
+    racer.start()
+    assert settled.wait(timeout=30)
+
+    def finish() -> None:
+        go.set()
+        racer.join()
+
+    return finish
+
+
+def _first_hook() -> bool:
+    return threading.current_thread() is threading.main_thread()
+
+
 def test_a_prompt_in_flight_while_the_log_moves_aside_twice_is_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 10)
     real = os.open
-    opened: list[str] = []
+    racers: list[Callable[[], None]] = []
 
     def opening(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
         descriptor = real(path, flags, mode)
         # The first hook holds the log open while three more hooks append, and two move it aside.
-        if Path(path).name == "prompts.jsonl" and not opened:
-            opened.append(str(path))
-            for prompt in ("second", "third", "fourth"):
-                _event(tmp_path, "s2", "UserPromptSubmit", prompt=prompt)
+        if Path(path).name == "prompts.jsonl" and _first_hook() and not racers:
+            racers.extend(_race(tmp_path, monkeypatch, p) for p in ("second", "third", "fourth"))
         return descriptor
 
     monkeypatch.setattr(os, "open", opening)
     _event(tmp_path, "s1", "UserPromptSubmit", prompt="first")
+    kept = _kept_prompts(tmp_path)
+    for finish in racers:
+        finish()
 
-    assert opened
-    assert "first" in _kept_prompts(tmp_path)
+    assert racers
+    assert "first" in kept
+
+
+def test_a_prompt_log_on_a_file_system_without_hard_links_still_moves_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    full = '{"prompt": "older"}\n' * 10
+    (tmp_path / "prompts.jsonl").write_text(full)
+
+    def no_hard_links(*_: object, **__: object) -> None:
+        raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(os, "link", no_hard_links)
+    _event(tmp_path, "s1", "UserPromptSubmit", prompt="first")
+
+    moved = tmp_path / "prompts.jsonl.1"
+    assert moved.exists()
+    assert moved.read_text() == full
+    assert _kept_prompts(tmp_path) == ["older"] * 10 + ["first"]
 
 
 def test_a_hook_that_sized_the_log_before_another_moved_it_aside_does_not_move_it_again(

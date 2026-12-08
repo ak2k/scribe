@@ -16,7 +16,7 @@ import re
 import socket
 import tempfile
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
@@ -586,18 +586,15 @@ def _append_line(path: Path, line: str) -> None:
 
 def _rotate_prompts(path: Path) -> None:
     """Keep one older generation: move the prompt log aside, replacing the last."""
-    # The empty successor is made first, so with no inode left for it nothing moves; and the
-    # log always names a file, so no hook can create one there for the last rename to replace.
+    # The empty successor is made first, so with no inode left for it nothing moves.
     descriptor, fresh = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     os.close(descriptor)
-    staged = Path(f"{fresh}.1")
     try:
-        os.link(path, staged)
-        staged.replace(path.with_name(path.name + ".1"))
+        path.replace(path.with_name(path.name + ".1"))
         Path(fresh).replace(path)
-    finally:
-        staged.unlink(missing_ok=True)
+    except BaseException:
         Path(fresh).unlink(missing_ok=True)
+        raise
 
 
 def _append_prompt(path: Path, line: str) -> OSError | None:
@@ -605,27 +602,19 @@ def _append_prompt(path: Path, line: str) -> OSError | None:
 
     Returns why a due move failed; the line is appended either way.
     """
-    while True:
-        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with ExitStack() as stack:
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
-            held, named = os.fstat(descriptor), path.stat()
-            # Every move and append holds the lock of the file the log names, so a hook that
-            # waited for the lock never sizes, moves or writes a file already moved aside.
-            if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
-                continue
-            unmoved: OSError | None = None
-            if held.st_size > PROMPTS_LIMIT:
-                try:
+            # Every hook sizes, moves and appends under this lock on a file that never moves,
+            # so none can make or write a log while another moves it.
+            stack.enter_context(_locked(path.with_name(f".{path.name}.lock")))
+            with suppress(FileNotFoundError):
+                if path.stat().st_size > PROMPTS_LIMIT:
                     _rotate_prompts(path)
-                except OSError as exc:
-                    unmoved = exc
-                else:
-                    continue
-            _write_line(descriptor, line)
-            return unmoved
-        finally:
-            os.close(descriptor)
+        except OSError as exc:
+            _append_line(path, line)
+            return exc
+        _append_line(path, line)
+        return None
 
 
 def log_failure(terms_dir: Path, now: datetime, message: str) -> None:
