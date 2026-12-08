@@ -233,6 +233,29 @@ def test_a_prompt_log_past_its_limit_moves_aside_as_the_one_kept_generation(
     assert log.stat().st_mode & 0o777 == 0o600
 
 
+def test_a_prompt_log_of_exactly_64_mib_is_appended_to_and_moves_aside_past_it(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    log, moved = state / "prompts.jsonl", state / "prompts.jsonl.1"
+    with log.open("wb") as handle:
+        handle.truncate(64 * 1024 * 1024)
+    payload = _payload(_transcript(tmp_path), tmp_path).encode()
+
+    run_hook(payload, state=state, now=NOW, clock=lambda: NOW, host="box")
+    appended = log.stat().st_size
+
+    assert not moved.exists()
+    assert appended > 64 * 1024 * 1024
+
+    run_hook(payload, state=state, now=NOW, clock=lambda: NOW, host="box")
+
+    assert moved.exists()
+    assert moved.stat().st_size == appended
+    assert len(log.read_text().splitlines()) == 1
+
+
 def test_a_prompt_log_that_cannot_move_aside_still_takes_the_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
