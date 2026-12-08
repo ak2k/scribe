@@ -859,3 +859,16 @@ def test_a_pair_with_no_right_side_is_not_counted_made_or_not() -> None:
         result = check_fidelity(request, f"Speaker 1: {output}\n")
 
         assert (output, result.content_edit_words) == (output, 0)
+
+
+def test_a_left_side_two_sent_pieces_hold_only_together_counts_no_edit() -> None:
+    # Each piece holds a part of the left side and the pair across the join, but neither
+    # holds the whole: the input side, folded one piece at a time, never makes the pair.
+    request = _request(
+        [("Speaker 1", "we compared New York and New"), ("Speaker 1", "York State today")],
+        glossary={"New York and New York State": "New York City and New York State"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We compared New York and New York State today.\n")
+
+    assert result.content_edit_words == 0

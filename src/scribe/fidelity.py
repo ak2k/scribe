@@ -246,13 +246,13 @@ def _fold_where_held(
                     continue
                 span = (min(p[0] for p in spans), max(p[1] for p in spans))
                 if span not in held:
-                    held[span] = _reachable(
-                        [
-                            [said[at] for at in group]
-                            for _, group in groupby(range(*span), key=lambda at: owner[at])
-                        ],
-                        glossary,
-                    )
+                    # One piece at a time: grams of two pieces together can hold a left
+                    # side neither piece holds.
+                    held[span] = [
+                        pair
+                        for _, group in groupby(range(*span), key=lambda at: owner[at])
+                        for pair in _reachable([[said[at] for at in group]], glossary)
+                    ]
                 if (wrong, right) not in held[span]:
                     index += 1
                     continue
