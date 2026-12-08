@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import gzip
 import json
 import os
@@ -351,6 +352,26 @@ def test_a_hook_that_sized_the_log_before_another_moved_it_aside_does_not_move_i
 
     assert (tmp_path / "prompts.jsonl.1").read_text() == full
     assert sorted(_kept_prompts(tmp_path)) == sorted(["older"] * 20 + ["a", "b"])
+
+
+def test_a_prompt_log_due_to_move_aside_when_no_new_file_can_be_made_keeps_every_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(session_terms, "PROMPTS_LIMIT", 100)
+    (tmp_path / "prompts.jsonl").write_text('{"prompt": "older"}\n' * 10)
+    real = os.open
+
+    def at_inode_quota(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        # An existing file still opens; a new one cannot be made.
+        if flags & os.O_CREAT and not Path(path).exists():
+            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT), str(path))
+        return real(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", at_inode_quota)
+    for prompt in ("first", "second"):
+        _event(tmp_path, "s1", "UserPromptSubmit", prompt=prompt)
+
+    assert _kept_prompts(tmp_path) == ["older"] * 10 + ["first", "second"]
 
 
 def test_other_events_log_no_prompt_but_still_update_terms(tmp_path: Path) -> None:

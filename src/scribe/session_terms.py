@@ -586,7 +586,18 @@ def _append_line(path: Path, line: str) -> None:
 
 def _rotate_prompts(path: Path) -> None:
     """Keep one older generation: move the prompt log aside, replacing the last."""
-    path.replace(path.with_name(path.name + ".1"))
+    # The empty successor is made first, so with no inode left for it nothing moves; and the
+    # log always names a file, so no hook can create one there for the last rename to replace.
+    descriptor, fresh = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    os.close(descriptor)
+    staged = Path(f"{fresh}.1")
+    try:
+        os.link(path, staged)
+        staged.replace(path.with_name(path.name + ".1"))
+        Path(fresh).replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+        Path(fresh).unlink(missing_ok=True)
 
 
 def _append_prompt(path: Path, line: str) -> OSError | None:
