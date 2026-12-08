@@ -15,6 +15,9 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home"
 mkdir -p "$HOME"
+# Without these, git --global writes to an existing $XDG_CONFIG_HOME/git/config.
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+unset XDG_CONFIG_HOME
 export GIT_CONFIG_NOSYSTEM=1
 git config --global user.email t@t && git config --global user.name t
 git config --global init.defaultBranch main
@@ -39,10 +42,13 @@ check() { # check <name> <want: clean|leak> <result of scan>
 scan() { # scan <repo> <event> — clean, leak, or error and its status
   local out rc=0
   out=$(cd "$1" && "$SCAN" "$2" 2>&1) || rc=$?
-  # gitleaks exits 1 on a git error too, so a leak is also named in its output.
-  if [ "$rc" = 0 ]; then
+  # A git error can end a scan with either status and a "no leaks" summary,
+  # so an error line or a partial scan is an error whatever the status says.
+  if printf '%s' "$out" | grep -q -e 'ERR' -e 'partial scan'; then
+    echo "error $rc"
+  elif [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'no leaks found'; then
     echo clean
-  elif [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'leaks found'; then
+  elif [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'leaks found: [1-9]'; then
     echo leak
   else
     echo "error $rc"
@@ -62,11 +68,12 @@ fixture() {
   mkdir -p "$r"
   git -C "$r" init -q
   commit_file "$r" readme.txt hello
-  git -C "$r" branch other
   git -C "$r" branch pr
   if [ "$leak" = other ]; then
-    git -C "$r" switch -q other
+    # Reachable only as a fetched remote branch, as in CI's checkout.
+    git -C "$r" switch -q --detach main
     commit_file "$r" config.txt "token = $(token)"
+    git -C "$r" update-ref refs/remotes/origin/other HEAD
   fi
   git -C "$r" switch -q pr
   case "$leak" in
@@ -118,6 +125,8 @@ check "workflow_dispatch: a finding on another branch reds the all-refs scan" le
 check "pull_request: a finding in the PR's own commit reds the PR" leak "$(scan "$WORK/pr" pull_request)"
 check "pull_request: a finding main gained after the PR forked reds the PR" leak "$(scan "$WORK/main" pull_request)"
 check "pull_request: a finding main ignores does not red the PR" clean "$(scan "$WORK/main-ignored" pull_request)"
+git -C "$WORK/none" switch -q main
+check "pull_request: a checkout that is not a merge is refused" "error 2" "$(scan "$WORK/none" pull_request)"
 for event in pull_request push; do
   check "$event: a finding in a file the PR marks -diff reds the scan" leak "$(scan "$WORK/pr-attr" "$event")"
   check "$event: a finding only in a PR merge resolution reds the scan" leak "$(scan "$WORK/pr-merge" "$event")"
