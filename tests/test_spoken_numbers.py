@@ -545,3 +545,21 @@ def test_a_leading_part_across_a_line_break_or_a_word_is_its_own_number() -> Non
     assert [verify_numbers(before, after) for before, after in rows] == [
         NumberDiff(missing=["86"], checked=2)
     ] * len(rows)
+
+
+def test_a_false_start_folded_on_one_side_only_is_neither_lost_nor_new() -> None:
+    # Cleanup dropping the word between a value and a longer one, or parting a
+    # false start from its value, keeps every value said.
+    rows = [
+        ("that's 86, um, 86,400 seconds", "that's 86, 86,400 seconds"),
+        ("eighty six, um, eighty six thousand four hundred", "86, 86,400"),
+        ("so 86, 86,400 seconds", "so 86,\n\n86,400 seconds"),
+        ("86, um, 86,400", "86,400"),
+    ]
+
+    assert [verify_numbers(before, after) for before, after in rows] == [
+        NumberDiff(checked=2),
+        NumberDiff(checked=2),
+        NumberDiff(checked=1),
+        NumberDiff(missing=["86"], checked=2),
+    ]

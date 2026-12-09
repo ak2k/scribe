@@ -705,11 +705,11 @@ def spoken_values(text: str) -> str:
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, spaced))
 
 
-def _numeric_tokens(text: str) -> list[str]:
-    return _value_tokens(spoken_values(text))
+def _numeric_tokens(text: str, *, false_starts: bool = True) -> list[str]:
+    return _value_tokens(spoken_values(text), false_starts=false_starts)
 
 
-def _value_tokens(digits: str) -> list[str]:
+def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
     tokens: list[str] = []
     previous_end = 0
     for match in _NUMERIC_TOKEN.finditer(digits):
@@ -725,7 +725,8 @@ def _value_tokens(digits: str) -> list[str]:
         # its leading part: the longer value stands for both, but only when it
         # adds two or more characters ("2, 25" is two values).
         false_start = (
-            bool(tokens)
+            false_starts
+            and bool(tokens)
             and len(token) >= len(tokens[-1]) + 2
             and token.startswith(tokens[-1])
             and _STUTTER_GAP.fullmatch(digits, previous_end, match.start()) is not None
@@ -755,10 +756,15 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     """
     spoken = Counter(_numeric_tokens(before))
     written = Counter(_numeric_tokens(after))
+    # One side can fold a false start the other keeps apart ("86, um, 86,400"
+    # cleaned to "86, 86,400"), so each side is checked against every value the
+    # other says, its false starts included.
+    said = Counter(_numeric_tokens(before, false_starts=False))
+    kept = Counter(_numeric_tokens(after, false_starts=False))
     return NumberDiff(
-        missing=[token for token in spoken.elements() if token not in written],
-        reduced=[token for token in spoken if 0 < written[token] < spoken[token]],
-        added=list((written - spoken).elements()),
+        missing=[token for token in spoken.elements() if token not in kept],
+        reduced=[token for token in spoken if 0 < kept[token] < spoken[token]],
+        added=list((written - said).elements()),
         checked=sum(spoken.values()),
     )
 
