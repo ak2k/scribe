@@ -54,13 +54,18 @@ def test_a_child_environment_carries_a_canary() -> None:
 
 
 def _run_check(
-    tmp_path: Path, uv_body: str, grep_exit: int | None = None, marker: str | None = None
+    tmp_path: Path,
+    uv_body: str,
+    grep_exit: int | None = None,
+    marker: str | None = None,
+    listed: list[str] | None = None,
 ) -> tuple[int, str, bool]:
     """Run check-canary.sh with a stub `uv` (and optionally a failing `grep`) first on PATH.
 
     The canaries are removed from the child's environment, as they are before pytest's
     fixtures run, so only what the script itself sets can reach the stub. The last value
-    says whether the script's stdout shows `marker`, or a canary when no marker is given.
+    says whether the script's stdout shows `marker`, or a canary when no marker is given,
+    or, given `listed`, whether stderr holds exactly those lines after the check's message.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
@@ -97,7 +102,9 @@ def _run_check(
     else:
         said = "nothing"
     canaries = (_canary(), _passing_canary())
-    if marker is None:
+    if listed is not None:
+        shown = result.stderr.splitlines()[1:] == listed
+    elif marker is None:
         shown = any(c is not None and c in result.stdout for c in canaries)
     else:
         shown = marker in result.stdout
@@ -143,3 +150,25 @@ def test_a_passing_test_printing_a_canary_fails_the_check(tmp_path: Path) -> Non
     rc, err, _ = _run_check(tmp_path, stub)
     assert rc == 1, "a passing test's printed canary passed the check"
     assert err == "found", "the check did not name the canary it found"
+
+
+def test_the_check_names_only_the_report_sections_holding_a_canary(tmp_path: Path) -> None:
+    # Under -rA every passing test that captured output has a section header, so the
+    # first headers in the log need not include the test that printed the canary.
+    stub = (
+        'k="$SCRIBE_TEST_CANARY_API_KEY"; echo "id[$k] PASSED"; echo "==== PASSES ===="; '
+        'i=0; while [ "$i" -lt 25 ]; do echo "____ test_innocent[$i] ____"; '
+        'echo "innocent $i"; i=$((i + 1)); done; '
+        'echo "____ test_culprit ____"; echo "---- Captured stdout call ----"; '
+        'echo "env[$k]"; echo "____ test_param[$k] ____"; '
+        'echo "==== short test summary info ===="; echo "PASSED test_param[$k]"; exit 0'
+    )
+    expected = [
+        "(outside any report section)",
+        "____ test_culprit ____",
+        "(a report section header that holds it)",
+    ]
+    rc, err, listed = _run_check(tmp_path, stub, listed=expected)
+    assert rc == 1, "a passing test's printed canary passed the check"
+    assert err == "found", "the check did not name the canary it found"
+    assert listed, "the check did not list exactly the report sections that hold the canary"
