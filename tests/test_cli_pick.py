@@ -935,6 +935,37 @@ def test_rehearing_a_pick_whose_names_kept_a_spot_with_blank_names_exits_two(
     assert not reheard.exists()
 
 
+def test_rehearing_a_pick_whose_names_kept_a_spot_reads_names_not_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said, heard = tmp_path / "dmitri.json", tmp_path / "dmitri.parakeet.json"
+    sentence = "we met {} in the office and saw {} times"
+    transcript(_said(*sentence.format("Demitri", "these").split())).dump(said)
+    transcript(_said(*sentence.format("Dmitri", "this").split()), engine="parakeet-mlx").dump(heard)
+    inputs, picked = [said, heard], tmp_path / "dmitri.picked.json"
+    _patch(monkeypatch, reply=answering(choosing({"Dmitri", "this"})))
+    assert runner.invoke(app, ["pick", *map(str, inputs), "--out", str(picked)]).exit_code == 0
+    texts = [sentence.format("Demitri", "these")] * 2
+    _, audio = _ears(tmp_path, monkeypatch, texts, texts)
+    out = tmp_path / "heard.json"
+    command = ["pick", *map(str, inputs), "--sides-from", str(picked), "--audio", str(audio)]
+    names = ["--names", "Dmitri, Alice"]
+    assert runner.invoke(app, [*command, *names, "--out", str(out)]).exit_code == 0
+    fake, again = _ears(tmp_path / "again", monkeypatch, texts, texts)
+    rehear = ["pick", *map(str, inputs), "--sides-from", str(out), "--audio", str(again)]
+    context = ["--context", "People at this meeting: Dmitri, Alice"]
+    prose, named = tmp_path / "prose.json", tmp_path / "named.json"
+
+    by_context = runner.invoke(app, [*rehear, *context, "--out", str(prose)])
+    calls = len(fake.calls)
+    by_names = runner.invoke(app, [*rehear, "--names", "Dmitri", "--out", str(named)])
+
+    assert (by_context.exit_code, calls, prose.exists()) == (2, 0, False)
+    assert "--names" in by_context.stderr
+    assert by_names.exit_code == 0, by_names.output
+    assert Transcript.load(named).text == sentence.format("Dmitri", "these")
+
+
 def test_the_pick_help_names_the_guard_and_the_rehear_that_needs_its_names() -> None:
     help_text = " ".join(runner.invoke(app, ["pick", "--help"], terminal_width=200).stdout.split())
     unused = "--model and --context are then unused, and --names is read only by --audio."
