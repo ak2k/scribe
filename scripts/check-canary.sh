@@ -37,12 +37,13 @@ done <<<"$pairs"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
-# pytest reads PYTEST_ADDOPTS before its command line, so the options below win
-# over any there that would turn off the passes summary the scan reads; no option
-# undoes --no-summary.
-case " ${PYTEST_ADDOPTS-} " in
+# The last value of an option wins, and pytest reads PYTEST_ADDOPTS before its
+# command line, so the options after "$@" below override any, there or in "$@",
+# that would turn off the passes summary the scan reads; no option undoes
+# --no-summary.
+case " ${PYTEST_ADDOPTS-} $* " in
   *[[:space:]]--no-summary[[:space:]]*)
-    echo "check-canary: PYTEST_ADDOPTS holds --no-summary, which hides the output the check scans" >&2
+    echo "check-canary: PYTEST_ADDOPTS or an option holds --no-summary, which hides the output the check scans" >&2
     exit 1
     ;;
 esac
@@ -50,7 +51,7 @@ esac
 status=0
 echo "check-canary: running pytest -vv -rA; its output follows once scanned"
 # uv would add an env file's variables (UV_ENV_FILE) after the mask above.
-uv run --no-env-file env ${masked[@]+"${masked[@]}"} pytest -vv -rA --tb=auto --show-capture=all "$@" >"$log" 2>&1 || status=$?
+uv run --no-env-file env ${masked[@]+"${masked[@]}"} pytest -vv "$@" -rA --tb=auto --show-capture=all >"$log" 2>&1 || status=$?
 
 for canary in "${CANARIES[@]}"; do
   found=0

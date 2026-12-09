@@ -68,6 +68,7 @@ def _run_check(
     inherited: dict[str, str] | None = None,
     pytest_body: str | None = None,
     tools: dict[str, str] | None = None,
+    args: list[str] | None = None,
 ) -> tuple[int, str, bool]:
     """Run check-canary.sh with stubs (`uv`, a failing `grep`, `pytest`, `tools`) first on PATH.
 
@@ -99,7 +100,7 @@ def _run_check(
     bash = shutil.which("bash")
     assert bash is not None, "no bash on PATH"
     result = subprocess.run(  # noqa: S603  # a constant repo script, no shell
-        [bash, str(ROOT / "scripts" / "check-canary.sh")],
+        [bash, str(ROOT / "scripts" / "check-canary.sh"), *(args or [])],
         env=env,
         capture_output=True,
         text=True,
@@ -248,18 +249,27 @@ def test_a_failed_environment_listing_stops_the_check(tmp_path: Path) -> None:
 
 
 
+# As pytest does, the stub drops the passes summary when an option from
+# PYTEST_ADDOPTS or, after it, the command line turns it off; the last value wins.
+HIDING_STUB = (
+    'tb=auto; show=all; summary=1; r=fE; for a in $PYTEST_ADDOPTS "$@"; do case "$a" in '
+    "--tb=*) tb=${a#*=};; --show-capture=*) show=${a#*=};; --no-summary) summary=0;; "
+    '-r*) r=${a#-r};; esac; done; case "$r" in *[AP]*) ;; *) exit 0;; esac; '
+    '[ "$tb" = no ] || [ "$show" = no ] || [ "$summary" = 0 ] || '
+    'echo "PASSED captured[$SCRIBE_TEST_CANARY_API_KEY]"; exit 0'
+)
+
+
 def test_inherited_pytest_options_do_not_hide_a_passing_test_output(tmp_path: Path) -> None:
-    # As pytest does, the stub drops the passes summary when an option from
-    # PYTEST_ADDOPTS or, after it, the command line turns it off.
-    stub = (
-        'tb=auto; show=all; summary=1; for a in $PYTEST_ADDOPTS "$@"; do case "$a" in '
-        "--tb=*) tb=${a#*=};; --show-capture=*) show=${a#*=};; --no-summary) summary=0;; "
-        'esac; done; [ "$tb" = no ] || [ "$show" = no ] || [ "$summary" = 0 ] || '
-        'echo "PASSED captured[$SCRIBE_TEST_CANARY_API_KEY]"; exit 0'
-    )
     for i, opts in enumerate(("--tb=no", "--show-capture=no", "--no-summary")):
-        rc, _, _ = _run_check(tmp_path / str(i), stub, inherited={"PYTEST_ADDOPTS": opts})
+        rc, _, _ = _run_check(tmp_path / str(i), HIDING_STUB, inherited={"PYTEST_ADDOPTS": opts})
         assert rc == 1, f"PYTEST_ADDOPTS={opts} hid a passing test's printed canary"
+
+
+def test_options_to_the_check_do_not_hide_a_passing_test_output(tmp_path: Path) -> None:
+    for i, opt in enumerate(("--tb=no", "--show-capture=no", "-rN", "--no-summary")):
+        rc, _, _ = _run_check(tmp_path / str(i), HIDING_STUB, args=[opt])
+        assert rc == 1, f"the option {opt} hid a passing test's printed canary"
 
 
 def test_inherited_pytest_options_reach_pytest(tmp_path: Path) -> None:
