@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from scribe.cleanup import CleanupRequest
+from scribe.cleanup import DEFAULT_CHUNK_WORDS, CleanupRequest
 from scribe.fidelity import ContentSpan, MovedSpan, check_fidelity
 from scribe.schema import Turn
 
@@ -760,6 +760,220 @@ def test_a_restart_judged_after_moves_leaves_a_moved_run_a_move() -> None:
 
         assert result.moved_words == 3, specs
         assert result.content_edit_words == 0, specs
+
+
+def test_a_pair_written_backward_beside_the_same_pair_made_elsewhere_is_counted() -> None:
+    # A pair folds an output word only where the input words it replaced can hold the
+    # pair's left side, not wherever any input piece can: each case writes "code" as "coat".
+    glossary = {"cloud": "Claude", "Claude coat": "Claude Code"}
+    cases = [
+        (
+            [("Speaker 1", "we used cloud coat today"), ("Speaker 2", "we installed Claude Code")],
+            "Speaker 1: We used cloud coat today.\n\nSpeaker 2: We installed Claude coat.\n",
+        ),
+        (
+            [("Speaker 1", "we mentioned cloud coat then installed Claude Code")],
+            "Speaker 1: We mentioned Claude Code then installed Claude coat.\n",
+        ),
+        (
+            [("Speaker 1", "we used cloud coat today"), ("Speaker 2", "claude code is ready")],
+            "Speaker 1: We used cloud coat today.\n\nSpeaker 2: Claude coat is ready.\n",
+        ),
+    ]
+
+    edits = [
+        check_fidelity(_request(turns, glossary=glossary), text).content_edit_words
+        for turns, text in cases
+    ]
+
+    assert edits == [1, 1, 1]
+
+
+@pytest.mark.parametrize(
+    ("specs", "max_words"),
+    [
+        pytest.param(
+            [("Speaker 1", "we used cloud"), ("Speaker 1", "coat today")],
+            DEFAULT_CHUNK_WORDS,
+            id="two-turns",
+        ),
+        pytest.param([("Speaker 1", "we used cloud coat today")], 3, id="split-turn"),
+    ],
+)
+def test_a_left_side_across_two_sent_pieces_echoed_on_one_line_counts_no_edit(
+    specs: list[Spec], max_words: int
+) -> None:
+    # Each sent piece is folded alone, so words of two pieces never hold a pair's left side.
+    request = _request(specs, glossary={"cloud": "Claude", "Claude coat": "Claude Code"})
+
+    for output in ("cloud coat", "Claude coat"):
+        text = f"Speaker 1: We used {output} today.\n"
+        result = check_fidelity(request, text, max_words=max_words)
+
+        assert (output, result.content_edit_words) == (output, 0)
+
+
+def test_a_pair_written_backward_beside_the_same_word_of_the_turn_before_is_counted() -> None:
+    # The output "cloud" of Speaker 2 is read against Speaker 2's "Claude", not against the
+    # "cloud" Speaker 1 said one word earlier.
+    request = _request(
+        [("Speaker 1", "I said cloud"), ("Speaker 2", "Claude handles that")],
+        glossary={"cloud": "Claude"},
+    )
+
+    result = check_fidelity(
+        request, "Speaker 1: I said Claude.\n\nSpeaker 2: Cloud handles that.\n"
+    )
+
+    assert result.content_edit_words == 1
+    assert result.content_spans == [ContentSpan(turn=2, before="claude", after="cloud")]
+
+
+def test_a_pair_made_once_in_a_changed_run_holds_no_second_copy_of_its_right_side() -> None:
+    request = _request(
+        [("Speaker 1", "we compared post gress verses PostgreSQL today")],
+        glossary={"post gress": "Postgres", "Postgres": "PostgreSQL", "verses": "versus"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We compared Postgres versus Postgres today.\n")
+
+    assert result.content_edit_words == 1
+    assert result.content_spans == [ContentSpan(turn=1, before="postgresql", after="postgres")]
+
+
+def test_a_chain_made_only_at_its_first_pair_is_not_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we visited Acme Incorporated yesterday")],
+        glossary={"Acme Incorporated": "Acme Corp", "Corp": "Corporation"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We visited Acme Corp yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+def test_a_pair_with_no_right_side_is_not_counted_made_or_not() -> None:
+    request = _request([("Speaker 1", "we did it you see")], glossary={"you see": ""})
+
+    for output in ("We did it, you see.", "We did it."):
+        result = check_fidelity(request, f"Speaker 1: {output}\n")
+
+        assert (output, result.content_edit_words) == (output, 0)
+
+
+def test_a_left_side_two_sent_pieces_hold_only_together_counts_no_edit() -> None:
+    # Each piece holds a part of the left side and the pair across the join, but neither
+    # holds the whole: the input side, folded one piece at a time, never makes the pair.
+    request = _request(
+        [("Speaker 1", "we compared New York and New"), ("Speaker 1", "York State today")],
+        glossary={"New York and New York State": "New York City and New York State"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We compared New York and New York State today.\n")
+
+    assert result.content_edit_words == 0
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "output", "spans"),
+    [
+        pytest.param(
+            "I said cloud cloud",
+            "Claude handles that",
+            "Cloud handles that.",
+            [ContentSpan(turn=2, before="claude", after="cloud")],
+            id="backward",
+        ),
+        pytest.param(
+            "I said Claude Claude", "cloud handles that", "cloud handles that.", [], id="kept"
+        ),
+    ],
+)
+def test_a_stutter_removed_in_one_turn_lends_no_pair_to_the_next_speaker(
+    first: str, second: str, output: str, spans: list[ContentSpan]
+) -> None:
+    # Speaker 2's word is read against Speaker 2's copy, not the stutter Speaker 1 said.
+    request = _request([("Speaker 1", first), ("Speaker 2", second)], glossary={"cloud": "Claude"})
+
+    result = check_fidelity(request, f"Speaker 1: I said Claude.\n\nSpeaker 2: {output}\n")
+
+    assert result.content_spans == spans
+
+
+def test_a_phrase_two_speakers_said_is_read_against_its_own_speakers_copy() -> None:
+    def edits(first: str, second: str, written: str) -> int:
+        request = _request(
+            [("Speaker 1", first), ("Speaker 2", f"zzz {second}")],
+            glossary={"cloud": "Claude", "Claude coat": "Claude Code"},
+        )
+        text = f"Speaker 1: Qqq.\n\nSpeaker 2: {written}.\n"
+        return check_fidelity(request, text).content_edit_words
+
+    # Speaker 2 said "claude code": written "Claude coat" it is one edit more.
+    said = ("cloud coat", "claude code")
+    assert edits(*said, "Claude coat") == edits(*said, "Claude code") + 1
+    # Speaker 2 said "cloud coat": "Claude coat" is that pair made.
+    said = ("claude code", "cloud coat")
+    assert edits(*said, "Claude coat") == edits(*said, "Claude code")
+
+
+def test_a_word_replaced_beside_another_speakers_pair_is_shown_as_written() -> None:
+    # The output "Cloud" stands for Speaker 1's "Clyde" alone, not for the run around
+    # Speaker 2's "cloud", so it is reported as written.
+    request = _request(
+        [("Speaker 1", "Clyde"), ("Speaker 2", "cloud"), ("Speaker 1", "nice")],
+        glossary={"cloud": "Claude"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: Cloud.\n\nSpeaker 2: Claude.\n")
+
+    assert result.content_spans == [
+        ContentSpan(turn=1, before="clyde", after="cloud"),
+        ContentSpan(turn=3, before="nice", after=""),
+    ]
+
+
+def test_a_chain_made_across_a_word_a_pair_deletes_is_not_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we visited Acme uh Incorporated yesterday")],
+        glossary={"uh": "", "Acme Incorporated": "Acme Corp", "Corp": "Corporation"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We visited Acme Corp yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+def test_a_turn_of_only_words_a_pair_removes_is_not_counted_kept() -> None:
+    request = _request(
+        [("Speaker 1", "we did it"), ("Speaker 2", "you see")], glossary={"you see": ""}
+    )
+
+    result = check_fidelity(request, "Speaker 1: We did it.\n\nSpeaker 2: You see.\n")
+
+    assert result.content_edit_words == 0
+
+
+@pytest.mark.parametrize(
+    ("phrase", "said", "written"),
+    [
+        pytest.param("Johnson and Jonson", "Johnson and Jonson", "Jonson and Johnson", id="first"),
+        pytest.param("Jonson and Johnson", "Jonson and Johnson", "Johnson and Jonson", id="last"),
+    ],
+)
+def test_a_word_a_phrase_pair_keeps_holds_no_pair_written_backward_at_it(
+    phrase: str, said: str, written: str
+) -> None:
+    # The "Johnson" the phrase pair keeps, written "Jonson", is an edit, though the phrase
+    # holds "Jonson" at its other end.
+    request = _request(
+        [("Speaker 1", f"we called {said} yesterday")],
+        glossary={phrase: "Johnson and Johnson", "Jonson": "Johnson"},
+    )
+
+    result = check_fidelity(request, f"Speaker 1: We called {written} yesterday.\n")
+
+    assert result.content_spans == [ContentSpan(turn=1, before="johnson", after="jonson")]
 
 
 def test_a_glossary_pair_written_backward_as_a_respaced_compound_is_counted() -> None:
