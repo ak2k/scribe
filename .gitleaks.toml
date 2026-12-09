@@ -6,4 +6,8 @@ useDefault = true
 
 [allowlist]
 description = "scribe test canaries"
-regexes = ['''^scribe-canary-[0-9a-f]{12}$''']
+regexes = [
+  '''^scribe-canary-[0-9a-f]{12}$''',
+  # The fake provider keys tests/test_canary.py sets.
+  '''^xai-(inherited|env-file)-5150$''',
+]
