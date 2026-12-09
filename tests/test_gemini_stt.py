@@ -997,3 +997,40 @@ def test_retime_cuts_the_pair_at_the_first_anchor_both_chunks_matched() -> None:
         ("also", 599.2),
         ("it", 599.3),
     ]
+
+
+@pytest.mark.parametrize(
+    ("chunks", "replies", "said", "kept"),
+    [
+        pytest.param(
+            [Chunk(0.0, 600.0), Chunk(595.0, 20.0)],
+            [["Well. X. Ship it."], ["Well, ship it."]],
+            [("well", 10.0), ("x", 594.2), ("ship", 599.0), ("it", 599.3)],
+            [("well", 10.0), ("x", 594.2), ("well", 598.7), ("ship", 599.0), ("it", 599.3)],
+            id="earlier-chunk-said-it-long-before",
+        ),
+        pytest.param(
+            [Chunk(0.0, 600.0), Chunk(595.0, 600.0), Chunk(1190.0, 20.0)],
+            [["So, x."], ["So, x. Y. Ship it."], ["So, ship it."]],
+            [("x", 596.0), ("y", 1189.2), ("ship", 1194.0), ("it", 1194.3)],
+            [
+                ("so", 595.7),
+                ("x", 596.0),
+                ("y", 1189.2),
+                ("so", 1193.7),
+                ("ship", 1194.0),
+                ("it", 1194.3),
+            ],
+            id="middle-chunk-said-it-at-its-start",
+        ),
+    ],
+)
+def test_retime_keeps_a_seam_word_the_earlier_chunk_said_only_before_the_overlap(
+    chunks: list[Chunk],
+    replies: list[list[str]],
+    said: list[tuple[str, float]],
+    kept: list[tuple[str, float]],
+) -> None:
+    words = retime(chunks, replies, _anchor(*said).words)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == kept
