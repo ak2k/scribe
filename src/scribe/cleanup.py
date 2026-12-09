@@ -721,7 +721,18 @@ def _value_tokens(digits: str) -> list[str]:
             and tokens[-1] == token
             and _STUTTER_GAP.fullmatch(digits, previous_end, match.start()) is not None
         )
-        if not stutter:
+        # A false start of the value said next ("86, 86,400") is a stutter of
+        # its leading part: the longer value stands for both, but only when it
+        # adds two or more characters ("2, 25" is two values).
+        false_start = (
+            bool(tokens)
+            and len(token) >= len(tokens[-1]) + 2
+            and token.startswith(tokens[-1])
+            and _STUTTER_GAP.fullmatch(digits, previous_end, match.start()) is not None
+        )
+        if false_start:
+            tokens[-1] = token
+        elif not stutter:
             tokens.append(token)
         previous_end = match.end()
     return tokens
