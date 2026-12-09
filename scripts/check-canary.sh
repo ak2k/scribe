@@ -31,8 +31,12 @@ shopt -u nocasematch
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
+# PYTEST_ADDOPTS could turn off the passes summary the scan reads (--tb=no,
+# --show-capture=no, --no-summary); options to this script still apply.
+unset PYTEST_ADDOPTS
+
 status=0
-echo "check-canary: running pytest -vv -rA; its output follows once scanned"
+echo "check-canary: running pytest -vv -rA without PYTEST_ADDOPTS; its output follows once scanned"
 uv run env ${masked[@]+"${masked[@]}"} pytest -vv -rA "$@" >"$log" 2>&1 || status=$?
 
 for canary in "${CANARIES[@]}"; do

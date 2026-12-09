@@ -208,3 +208,17 @@ def test_the_check_lists_no_parameter_id_or_canary_of_a_report_header(tmp_path: 
     assert rc == 1, "a passing test's printed canary passed the check"
     assert err == "found", "the check did not name the canary it found"
     assert listed, "the check listed a header's parameter id or a canary in it"
+
+
+def test_inherited_pytest_options_do_not_hide_a_passing_test_output(tmp_path: Path) -> None:
+    # As pytest does, the stub drops the passes summary when an option from
+    # PYTEST_ADDOPTS or, after it, the command line turns it off.
+    stub = (
+        'tb=auto; show=all; summary=1; for a in $PYTEST_ADDOPTS "$@"; do case "$a" in '
+        "--tb=*) tb=${a#*=};; --show-capture=*) show=${a#*=};; --no-summary) summary=0;; "
+        'esac; done; [ "$tb" = no ] || [ "$show" = no ] || [ "$summary" = 0 ] || '
+        'echo "PASSED captured[$SCRIBE_TEST_CANARY_API_KEY]"; exit 0'
+    )
+    for i, opts in enumerate(("--tb=no", "--show-capture=no", "--no-summary")):
+        rc, _, _ = _run_check(tmp_path / str(i), stub, inherited={"PYTEST_ADDOPTS": opts})
+        assert rc == 1, f"PYTEST_ADDOPTS={opts} hid a passing test's printed canary"
