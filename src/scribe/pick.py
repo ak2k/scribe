@@ -120,6 +120,8 @@ _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh",
 _FALSE_START_LETTERS = 2
 # A run of up to this many tokens said twice running is a stutter wherever it is.
 _STUTTER_TOKENS = 2
+# A word written apart in this many tokens ("every day") said running with the word is a repeat.
+_SPLIT_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
@@ -188,6 +190,21 @@ def _stutter(
     return None if start is None else (start, 1)
 
 
+def _compound_repeat(kept: Sequence[str]) -> tuple[int, int] | None:
+    """Find a word said running with its split form: "everyday every day", "every day everyday".
+
+    Returns (start, length) of the split run, the copy to drop. A run holding "a", "an" or "the"
+    is no split of the word ("therapist", "the rapist"), as `_respaced` reads it.
+    """
+    size = _SPLIT_TOKENS
+    for index in range(len(kept) - size):
+        for word, run in ((index, index + 1), (index + size, index)):
+            split = kept[run : run + size]
+            if kept[word] == "".join(split) and not _ARTICLES.intersection(split):
+                return run, size
+    return None
+
+
 def _without_stutters(
     tokens: Sequence[str],
     own: range | None = None,
@@ -196,6 +213,9 @@ def _without_stutters(
     written: Collection[tuple[str, ...]] = (),
 ) -> list[str]:
     """Drop a word said twice running, a false start the next word begins, and a repeated run.
+
+    A word said running with its split form ("everyday every day") is said twice: the split
+    copy goes.
 
     Given `own`, a false start and the word it begins must both be among those
     tokens: "not" and "no" before a matched "note" would otherwise both drop,
@@ -206,7 +226,8 @@ def _without_stutters(
     mine = [own is None or index in own for index in range(len(kept))]
     whole = None if whole is None else list(whole)
     while (
-        found := _stutter(kept, mine, runs, whole and _as_contracted(kept, whole, written))
+        found := _compound_repeat(kept)
+        or _stutter(kept, mine, runs, whole and _as_contracted(kept, whole, written))
     ) is not None:
         start, length = found
         # Of a repeat the second copy goes: a false start before it began the first.
