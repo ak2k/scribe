@@ -59,28 +59,33 @@ def _run_check(
     grep_exit: int | None = None,
     marker: str | None = None,
     listed: list[str] | None = None,
+    inherited: dict[str, str] | None = None,
+    pytest_body: str | None = None,
 ) -> tuple[int, str, bool]:
-    """Run check-canary.sh with a stub `uv` (and optionally a failing `grep`) first on PATH.
+    """Run check-canary.sh with stubs (`uv`, a failing `grep`, `pytest`) first on PATH.
 
     The canaries are removed from the child's environment, as they are before pytest's
-    fixtures run, so only what the script itself sets can reach the stub. The last value
+    fixtures run, so only what the script itself sets can reach the stub; `inherited`
+    is added to it, as an operator's shell exports it. The last value
     says whether the script's stdout shows `marker`, or a canary when no marker is given,
     or, given `listed`, whether stderr holds exactly those lines after the check's message.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
-    uv = bin_dir / "uv"
-    _ = uv.write_text(f"#!/bin/sh\n{uv_body}\n")
-    uv.chmod(0o755)
+    stubs = {"uv": uv_body, "pytest": pytest_body}
     if grep_exit is not None:
-        grep = bin_dir / "grep"
-        _ = grep.write_text(f"#!/bin/sh\nexit {grep_exit}\n")
-        grep.chmod(0o755)
+        stubs["grep"] = f"exit {grep_exit}"
+    for name, body in stubs.items():
+        if body is not None:
+            stub = bin_dir / name
+            _ = stub.write_text(f"#!/bin/sh\n{body}\n")
+            stub.chmod(0o755)
     env = {
         k: v
         for k, v in os.environ.items()
         if k not in (CANARY_NAME, getattr(conftest, "PASSING_CANARY_NAME", ""))
     }
+    env.update(inherited or {})
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
     # Through bash found on PATH: the Nix build sandbox has no /usr/bin/env for
     # the script's shebang.
@@ -172,3 +177,19 @@ def test_the_check_names_only_the_report_sections_holding_a_canary(tmp_path: Pat
     assert rc == 1, "a passing test's printed canary passed the check"
     assert err == "found", "the check did not name the canary it found"
     assert listed, "the check did not list exactly the report sections that hold the canary"
+
+
+def test_a_passing_test_printing_an_inherited_key_fails_the_check(tmp_path: Path) -> None:
+    # A test that prints one provider key prints no canary unless the key reaches
+    # pytest as one. The stub uv runs its command, as `uv run` does.
+    key = "xai-inherited-5150"
+    rc, err, shown = _run_check(
+        tmp_path,
+        'shift; exec "$@"',
+        marker=key,
+        inherited={"XAI_API_KEY": key},
+        pytest_body='echo "PASSED captured[$XAI_API_KEY]"; exit 0',
+    )
+    assert rc == 1, "a passing test's printed provider key passed the check"
+    assert err == "found", "the check did not name the canary it found"
+    assert not shown, "the check showed an inherited provider key"

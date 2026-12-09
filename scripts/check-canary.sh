@@ -15,12 +15,25 @@ CANARIES=(scribe-canary-6c1e0f9b2d7a scribe-canary-3a8d5e2f1c94)
 export SCRIBE_TEST_CANARY_API_KEY="${CANARIES[0]}"
 export LC_SCRIBE_TEST_CANARY="${CANARIES[1]}"
 
+# pytest gets the canary in every inherited variable named as a secret (the words
+# src/scribe/parakeet.py withholds from children), so a test that prints one key
+# prints a canary, not the key; uv itself keeps the real values.
+masked=()
+shopt -s nocasematch
+for name in $(compgen -e); do
+  case "_${name}_" in
+    *_TOKEN_* | *_PASSWORD_* | *_SECRET_* | *_KEY_* | *_CREDENTIAL_* | *_CREDENTIALS_* | *_OIDC_*)
+      masked+=("$name=${CANARIES[0]}") ;;
+  esac
+done
+shopt -u nocasematch
+
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
 status=0
 echo "check-canary: running pytest -vv -rA; its output follows once scanned"
-uv run pytest -vv -rA "$@" >"$log" 2>&1 || status=$?
+uv run env ${masked[@]+"${masked[@]}"} pytest -vv -rA "$@" >"$log" 2>&1 || status=$?
 
 for canary in "${CANARIES[@]}"; do
   found=0
