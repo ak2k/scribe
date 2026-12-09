@@ -998,3 +998,20 @@ def test_an_acronym_against_its_letters_said_one_at_a_time_is_no_spot() -> None:
     back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
 
     assert (spots, back) == ([[], [], [], []], [[], [], [], []])
+
+
+def test_the_article_a_before_a_letter_against_the_word_they_spell_is_a_spot() -> None:
+    # "a D" can be the article and a grade, so it is not "ad" spelled out letter by letter.
+    rows = [
+        ("I got a D on it", "I got ad on it"),
+        ("it fits to a T now", "it fits to at now"),
+        ("she is a B student", "she is ab student"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert ([len(found) for found in spots], [len(found) for found in back]) == (
+        [1, 1, 1],
+        [1, 1, 1],
+    )
