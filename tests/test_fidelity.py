@@ -931,3 +931,24 @@ def test_a_word_replaced_beside_another_speakers_pair_is_shown_as_written() -> N
         ContentSpan(turn=1, before="clyde", after="cloud"),
         ContentSpan(turn=3, before="nice", after=""),
     ]
+
+
+def test_a_chain_made_across_a_word_a_pair_deletes_is_not_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we visited Acme uh Incorporated yesterday")],
+        glossary={"uh": "", "Acme Incorporated": "Acme Corp", "Corp": "Corporation"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We visited Acme Corp yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+def test_a_turn_of_only_words_a_pair_removes_is_not_counted_kept() -> None:
+    request = _request(
+        [("Speaker 1", "we did it"), ("Speaker 2", "you see")], glossary={"you see": ""}
+    )
+
+    result = check_fidelity(request, "Speaker 1: We did it.\n\nSpeaker 2: You see.\n")
+
+    assert result.content_edit_words == 0

@@ -323,8 +323,9 @@ def _traced(
 ) -> list[tuple[str, tuple[int, int]]]:
     """Each piece's words with the pairs made, each word with the range of words it came from.
 
-    The range counts words across all pieces. A pair with no right side is left unmade:
-    made, the words it removes would have no place in an alignment.
+    The range counts words across all pieces. The words a pair with no right side removes
+    join the range of each word beside them, so a pair they parted is traced to them and
+    an output that keeps them still meets them; with no word beside them they stay.
     """
     out: list[tuple[str, tuple[int, int]]] = []
     first = 0
@@ -332,18 +333,27 @@ def _traced(
         words = [(word, (first + at, first + at + 1)) for at, word in enumerate(piece)]
         first += len(piece)
         for wrong, right in glossary:
-            if not wrong or not right:
+            if not wrong:
                 continue
             made: list[tuple[str, tuple[int, int]]] = []
             index = 0
             while index < len(words):
                 end = index + len(wrong)
-                if [word for word, _ in words[index:end]] == wrong:
-                    made += [(word, (words[index][1][0], words[end - 1][1][1])) for word in right]
-                    index = end
-                else:
+                if [word for word, _ in words[index:end]] != wrong:
                     made.append(words[index])
                     index += 1
+                    continue
+                low, high = words[index][1][0], words[end - 1][1][1]
+                if right:
+                    made += [(word, (low, high)) for word in right]
+                elif not made and end == len(words):
+                    made += words[index:end]
+                else:
+                    if made:
+                        made[-1] = (made[-1][0], (made[-1][1][0], high))
+                    if end < len(words):
+                        words[end] = (words[end][0], (low, words[end][1][1]))
+                index = end
             words = made
         out += words
     return out
