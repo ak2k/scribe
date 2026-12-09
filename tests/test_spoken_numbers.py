@@ -576,3 +576,21 @@ def test_a_word_level_split_parts_a_false_start_from_a_value_that_fits() -> None
 
     assert pieces == ["eighty six,", "eighty six thousand four hundred seconds"]
     assert verify_numbers(text, "\n\n".join(pieces)) == NumberDiff(checked=1)
+
+
+def test_a_false_start_kept_through_cleanup_covers_no_other_number() -> None:
+    # A false start on both sides is no stand-in for a separate value of the
+    # same digits that cleanup drops or adds.
+    rows = [
+        ("we hired 86; a day is 86, 86,400 seconds", "we hired; a day is 86, 86,400 seconds"),
+        ("we hired; a day is 86, 86,400 seconds", "we hired 86; a day is 86, 86,400 seconds"),
+        ("We had 10. Then 10, 1000.", "Then 10, 1000."),
+        ("86. Later 86, 86400. Later 86.", "86, 86400"),
+    ]
+
+    assert [verify_numbers(before, after) for before, after in rows] == [
+        NumberDiff(missing=["86"], checked=2),
+        NumberDiff(added=["86"], checked=1),
+        NumberDiff(missing=["10"], checked=2),
+        NumberDiff(missing=["86", "86"], checked=3),
+    ]

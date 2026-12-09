@@ -763,14 +763,15 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     spoken = Counter(_numeric_tokens(before))
     written = Counter(_numeric_tokens(after))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
-    # cleaned to "86, 86,400"), so each side is checked against every value the
-    # other says, its false starts included.
+    # cleaned to "86, 86,400"), so a value is lost or new only when both sides
+    # read alike say so: every false start folded, and none folded.
     said = Counter(_numeric_tokens(before, false_starts=False))
     kept = Counter(_numeric_tokens(after, false_starts=False))
+    lost = (spoken - written) & (said - kept)
     return NumberDiff(
-        missing=[token for token in spoken.elements() if token not in kept],
-        reduced=[token for token in spoken if 0 < kept[token] < spoken[token]],
-        added=list((written - said).elements()),
+        missing=[token for token in spoken.elements() if token in lost and token not in written],
+        reduced=[token for token in spoken if token in lost and token in written],
+        added=list(((written - spoken) & (kept - said)).elements()),
         checked=sum(spoken.values()),
     )
 
