@@ -941,3 +941,59 @@ def test_norm_tokens_keeps_a_point_or_colon_between_digits() -> None:
         "at",
         "3:30",
     ]
+
+
+def test_retime_times_an_unanchored_word_in_the_overlap_once() -> None:
+    anchor = _anchor(("x", 594.2), ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["X. Well, ship it."], ["Well, ship it."]], anchor)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == [
+        ("x", 594.2),
+        ("well", 596.6),
+        ("ship", 599.0),
+        ("it", 599.3),
+    ]
+
+
+def test_retime_times_a_word_both_chunks_said_past_the_seam_by_the_earlier_chunk() -> None:
+    anchor = _anchor(("x", 596.0), ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["X. Well, ship it."], ["Well, ship it."]], anchor)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == [
+        ("x", 596.0),
+        ("well", 597.5),
+        ("ship", 599.0),
+        ("it", 599.3),
+    ]
+
+
+def test_retime_keeps_a_word_said_again_after_the_cut_once() -> None:
+    anchor = _anchor(("x", 594.2), ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["X. Well, ship it. Well"], ["Well, ship it."]], anchor)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == [
+        ("x", 594.2),
+        ("well", 596.6),
+        ("ship", 599.0),
+        ("it", 599.3),
+    ]
+
+
+def test_retime_cuts_the_pair_at_the_first_anchor_both_chunks_matched() -> None:
+    anchor = _anchor(("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Ship, well, it."], ["Ship, well, also, it."]], anchor)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == [
+        ("ship", 599.0),
+        ("well", 599.1),
+        ("also", 599.2),
+        ("it", 599.3),
+    ]
