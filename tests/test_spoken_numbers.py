@@ -4,7 +4,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from scribe.cleanup import NumberDiff, verify_numbers
+from scribe.cleanup import NumberDiff, chunk_turns, verify_numbers
+from scribe.schema import Turn
 
 _ONES = [
     "",
@@ -563,3 +564,15 @@ def test_a_false_start_folded_on_one_side_only_is_neither_lost_nor_new() -> None
         NumberDiff(checked=1),
         NumberDiff(missing=["86"], checked=2),
     ]
+
+
+def test_a_word_level_split_parts_a_false_start_from_a_value_that_fits() -> None:
+    # The false start and its value together run past the ceiling; the value
+    # alone fits, so the cut falls between them and not inside the value.
+    text = "eighty six, eighty six thousand four hundred seconds"
+    turn = Turn(speaker="A", start=0.0, end=1.0, text=text)
+
+    pieces = [piece.text for chunk in chunk_turns([turn], max_words=6) for piece in chunk]
+
+    assert pieces == ["eighty six,", "eighty six thousand four hundred seconds"]
+    assert verify_numbers(text, "\n\n".join(pieces)) == NumberDiff(checked=1)

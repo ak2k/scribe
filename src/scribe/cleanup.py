@@ -384,7 +384,13 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
             words[stop - 1].end(),
         )
         whole, before, after = text[first:last], text[first:left], text[right:last]
-        return _numeric_tokens(whole) == _numeric_tokens(before) + _numeric_tokens(after) and (
+        # A false start reads as a value of its own: the number check takes it
+        # as said on either side of a cut, and a cut after it lets the value it
+        # starts fit a piece whole.
+        spoken, head, tail = (
+            _numeric_tokens(part, false_starts=False) for part in (whole, before, after)
+        )
+        return spoken == head + tail and (
             digitize(whole) == digitize(before) + text[left:right] + digitize(after)
         )
 
