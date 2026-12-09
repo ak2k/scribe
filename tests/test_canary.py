@@ -171,7 +171,7 @@ def test_the_check_names_only_the_report_sections_holding_a_canary(tmp_path: Pat
     expected = [
         "(outside any report section)",
         "____ test_culprit ____",
-        "(a report section header that holds it)",
+        "____ test_param ____",
     ]
     rc, err, listed = _run_check(tmp_path, stub, listed=expected)
     assert rc == 1, "a passing test's printed canary passed the check"
@@ -193,3 +193,18 @@ def test_a_passing_test_printing_an_inherited_key_fails_the_check(tmp_path: Path
     assert rc == 1, "a passing test's printed provider key passed the check"
     assert err == "found", "the check did not name the canary it found"
     assert not shown, "the check showed an inherited provider key"
+
+
+def test_the_check_lists_no_parameter_id_or_canary_of_a_report_header(tmp_path: Path) -> None:
+    # A parameter id can be built from the environment: it may hold either canary,
+    # or a value no canary stands for, beside the one the scan matched.
+    stub = (
+        'k="$SCRIBE_TEST_CANARY_API_KEY"; l="$LC_SCRIBE_TEST_CANARY"; echo "==== PASSES ===="; '
+        'echo "____ test_param[$l-private] ____"; echo "env[$k]"; '
+        'echo "____ $l ____"; echo "env[$k]"; exit 0'
+    )
+    expected = ["____ test_param ____", "(a report section header that holds it)"]
+    rc, err, listed = _run_check(tmp_path, stub, listed=expected)
+    assert rc == 1, "a passing test's printed canary passed the check"
+    assert err == "found", "the check did not name the canary it found"
+    assert listed, "the check listed a header's parameter id or a canary in it"
