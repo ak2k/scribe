@@ -1015,3 +1015,13 @@ def test_the_article_a_before_a_letter_against_the_word_they_spell_is_a_spot() -
         [1, 1, 1],
         [1, 1, 1],
     )
+
+
+def test_an_acronym_against_its_letters_in_lower_case_is_no_spot() -> None:
+    # Case is folded, so "a" among lower-case letters is a letter, not the article.
+    rows = [("we say API here", "we say a p i here"), ("we add RAM now", "we add r a m now")]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], []], [[], []])
