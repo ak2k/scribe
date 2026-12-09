@@ -364,7 +364,9 @@ def _retime(
     """Move each mistimed run of `words` to where `heard` heard it.
 
     Words out of start order are returned as they are: a start held between
-    its neighbors' needs neighbors that are in order.
+    its neighbors' needs neighbors that are in order. A run every start of
+    which that hold would clamp stays where it was: moved, it would sit at
+    one instant.
 
     Returns:
         The words; the runs moved; and for each moved word `_alone` at the
@@ -386,8 +388,12 @@ def _retime(
         # theirs leaves every word where it was in start order.
         low = words[run[0] - 1].start if run[0] > 0 else -math.inf
         high = words[run[-1] + 1].start if run[-1] + 1 < len(words) else math.inf
+        places = _destinations(run, words, heard.words, pairs)
+        # A run every start of which is held would sit at one instant: it stays.
+        if all(not low <= start <= high for start, _ in places.values()):
+            continue
         clamps: list[float] = []
-        for index, (start, end) in _destinations(run, words, heard.words, pairs).items():
+        for index, (start, end) in places.items():
             held = min(max(start, low), high)
             if held != start:
                 clamps.append(abs(held - start))

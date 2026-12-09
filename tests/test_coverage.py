@@ -513,18 +513,26 @@ def test_a_moved_start_is_held_between_the_words_around_the_run() -> None:
     assert fill.retimed == (Retime(2.0, 6.5, 12.0, 16.5, 5, 2, 1.5),)
 
 
-def test_a_start_held_after_its_end_takes_the_start_as_its_end() -> None:
-    # The reference heard the run before "x", which stays: the run waits at x's start.
+def test_a_run_whose_every_start_is_held_stays_where_it_was() -> None:
+    # The reference heard the run before "x", which stays: every start would wait at x's start.
     own = _said(("x", 10.0), ("one", 15.0), ("two", 16.0), ("three", 17.0), ("omega", 30.0))
     heard = _heard(("one", 5.0), ("two", 6.0), ("three", 7.0), ("x", 10.0), ("omega", 30.0))
 
     filled, fill = fill_holes(_transcript(own, duration=31.0), _transcript(heard))
 
-    assert [(word.text, word.start, word.end) for word in filled.words] == [
-        *(("x", 10.0, 10.5), ("one", 10.0, 10.0), ("two", 10.0, 10.0)),
-        *(("three", 10.0, 10.0), ("omega", 30.0, 30.5)),
-    ]
-    assert fill.retimed == (Retime(15.0, 17.5, 10.0, 10.0, 3, 3, 5.0),)
+    assert (filled.words, fill.retimed) == (own, ())
+
+
+def test_a_run_heard_after_the_word_past_it_stays_where_it_was() -> None:
+    # The reference heard the run after "x", which stays: every start would wait at x's start.
+    own = _said(("alpha", 0.0), ("one", 5.0), ("two", 6.0), ("three", 7.0), ("x", 10.0))
+    own += _said(("omega", 30.0))
+    heard = _heard(("alpha", 0.0), ("x", 10.0), ("one", 15.0), ("two", 16.0), ("three", 17.0))
+    heard += _heard(("omega", 30.0))
+
+    filled, fill = fill_holes(_transcript(own, duration=31.0), _transcript(heard))
+
+    assert (filled.words, fill.retimed) == (own, ())
 
 
 def test_words_lined_up_by_one_shared_token_each_stay() -> None:
