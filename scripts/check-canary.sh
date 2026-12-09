@@ -18,15 +18,11 @@ export LC_SCRIBE_TEST_CANARY="${CANARIES[1]}"
 # pytest gets the canary in every inherited variable named as a secret (the words
 # src/scribe/parakeet.py withholds from children), so a test that prints one key
 # prints a canary, not the key; uv itself keeps the real values.
+# awk's ENVIRON, since bash built without completion (as Nix builds it) has no compgen.
 masked=()
-shopt -s nocasematch
-for name in $(compgen -e); do
-  case "_${name}_" in
-    *_TOKEN_* | *_PASSWORD_* | *_SECRET_* | *_KEY_* | *_CREDENTIAL_* | *_CREDENTIALS_* | *_OIDC_*)
-      masked+=("$name=${CANARIES[0]}") ;;
-  esac
-done
-shopt -u nocasematch
+while IFS= read -r name; do
+  masked+=("$name=${CANARIES[0]}")
+done < <(awk 'BEGIN { for (n in ENVIRON) if (toupper("_" n "_") ~ /_(TOKEN|PASSWORD|SECRET|KEY|CREDENTIALS?|OIDC)_/) print n }')
 
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
