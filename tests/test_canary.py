@@ -195,6 +195,23 @@ def test_a_passing_test_printing_an_inherited_url_password_fails_the_check(
     assert not shown, "the check showed a password from an inherited URL"
 
 
+def test_a_git_configuration_name_reaches_pytest_unmasked(tmp_path: Path) -> None:
+    # git rejects a GIT_CONFIG_KEY_<n> that is not a setting's name.
+    rc, _, shown = _run_check(
+        tmp_path,
+        UV_RUN,
+        marker="git[core.quotePath=false]",
+        inherited={
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.quotePath",
+            "GIT_CONFIG_VALUE_0": "false",
+        },
+        pytest_body='echo "git[$GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0]"; exit 0',
+    )
+    assert rc == 0, "a git setting's name failed the check"
+    assert shown, "a git setting's name did not reach pytest"
+
+
 def test_a_failed_environment_listing_stops_the_check(tmp_path: Path) -> None:
     key = "xai-inherited-5150"
     rc, _, shown = _run_check(

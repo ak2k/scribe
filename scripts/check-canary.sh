@@ -20,10 +20,11 @@ export LC_SCRIBE_TEST_CANARY="${CANARIES[1]}"
 # password of any URL (an index or proxy URL carries a password under another
 # name), so a test that prints one key prints a canary, not the key; uv itself
 # keeps the real values. A value with a line break becomes the canary whole, as
-# the list is read a line at a time.
+# the list is read a line at a time. GIT_CONFIG_KEY_<n> holds a git setting's
+# name, not a secret, and git rejects any other value there.
 # awk's ENVIRON, since bash built without completion (as Nix builds it) has no compgen.
 pairs=$(awk -v c="${CANARIES[0]}" 'BEGIN { for (n in ENVIRON) { v = ENVIRON[n]
-  if (toupper("_" n "_") ~ /_(TOKEN|PASSWORD|SECRET|KEY|CREDENTIALS?|OIDC)_/) print n "=" c
+  if (toupper("_" n "_") ~ /_(TOKEN|PASSWORD|SECRET|KEY|CREDENTIALS?|OIDC)_/ && n !~ /^GIT_CONFIG_KEY_[0-9]+$/) print n "=" c
   else if (gsub(/:\/\/[^\/ \t\n]+@/, "://" c "@", v)) print n "=" (index(v, "\n") ? c : v) } }') || {
   echo "check-canary: could not list the inherited keys to mask them; pytest is not run" >&2
   exit 1
