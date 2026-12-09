@@ -50,8 +50,9 @@ for canary in "${CANARIES[@]}"; do
     awk -v cs="${CANARIES[*]}" '
       function held(s,  i) { for (i in all) if (index(s, all[i])) return 1; return 0 }
       BEGIN { split(cs, all, " "); h = "(outside any report section)" }
-      /^===+ .* ===+$/ { h = "(outside any report section)" }
-      /^___+ .+ ___+$/ { h = $0; sub(/\[.*\] /, " ", h); if (held(h)) h = "(a report section header that holds it)" }
+      # pytest pads a title that fills the width with one character a side.
+      /^=+ .* =+$/ { h = "(outside any report section)" }
+      /^_+ .+ _+$/ { h = $0; sub(/\[.*\] /, " ", h); if (held(h)) h = "(a report section header that holds it)" }
       held($0) && !seen[h]++ { print h }
     ' "$log" | head -20 >&2 || true
     exit 1

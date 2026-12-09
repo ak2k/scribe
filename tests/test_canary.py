@@ -222,3 +222,18 @@ def test_inherited_pytest_options_do_not_hide_a_passing_test_output(tmp_path: Pa
     for i, opts in enumerate(("--tb=no", "--show-capture=no", "--no-summary")):
         rc, _, _ = _run_check(tmp_path / str(i), stub, inherited={"PYTEST_ADDOPTS": opts})
         assert rc == 1, f"PYTEST_ADDOPTS={opts} hid a passing test's printed canary"
+
+
+def test_the_check_reads_a_long_title_padded_with_one_separator(tmp_path: Path) -> None:
+    # pytest pads a section line or header that fills the width with one character a side.
+    stub = (
+        'k="$SCRIBE_TEST_CANARY_API_KEY"; echo "==== PASSES ===="; '
+        'echo "____ test_clean[a] ____"; echo clean; '
+        f'echo "_ test_long[{"x" * 90}] _"; echo "env[$k]"; '
+        'echo "= short test summary info ="; echo "PASSED env[$k]"; exit 0'
+    )
+    expected = ["_ test_long _", "(outside any report section)"]
+    rc, err, listed = _run_check(tmp_path, stub, listed=expected)
+    assert rc == 1, "a passing test's printed canary passed the check"
+    assert err == "found", "the check did not name the canary it found"
+    assert listed, "the check missed a title padded with one separator character"
