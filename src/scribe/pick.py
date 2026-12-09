@@ -433,12 +433,14 @@ def _spelled(whole: Sequence[str], letters: Sequence[str]) -> bool:
     """Whether `whole` is one token that the two or more one-letter tokens of `letters` join to.
 
     An acronym said letter by letter ("LLM", "L L M"; "API", "A P I"). It is checked before any
-    repeat folds or article splits, so a doubled letter is no stutter and "a" is no article. Only
-    letters count: "3 3 5" against "335" is no spelling.
+    repeat folds or article splits, so a doubled letter is no stutter and "A" is no article. Only
+    letters count: "3 3 5" against "335" is no spelling, and "a" as written is the article ("a
+    D" can be a grade, not "ad").
     """
     word, parts = _read(" ".join(whole)), _read(" ".join(letters))
     return (
         len(word) == 1
+        and "a" not in letters
         and len(parts) > 1
         and all(len(part) == 1 and part.isalpha() for part in parts)
         and "".join(parts) == word[0]
