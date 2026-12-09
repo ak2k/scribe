@@ -323,7 +323,9 @@ def _traced(
 ) -> list[tuple[str, tuple[int, int]]]:
     """Each piece's words with the pairs made, each word with the range of words it came from.
 
-    The range counts words across all pieces. The words a pair with no right side removes
+    The range counts words across all pieces. A word a pair keeps at either end of its
+    left side came from its own word; a word it changes, from the whole left side, which it
+    needs to be made. The words a pair with no right side removes
     join the range of each word beside them, so a pair they parted is traced to them and
     an output that keeps them still meets them; with no word beside them they stay.
     """
@@ -345,7 +347,8 @@ def _traced(
                     continue
                 low, high = words[index][1][0], words[end - 1][1][1]
                 if right:
-                    made += [(word, (low, high)) for word in right]
+                    spans = [span for _, span in words[index:end]]
+                    made += zip(right, _right_spans(wrong, right, spans), strict=True)
                 elif not made and end == len(words):
                     made += words[index:end]
                 else:
@@ -357,6 +360,16 @@ def _traced(
             words = made
         out += words
     return out
+
+
+def _right_spans(
+    wrong: Sequence[str], right: Sequence[str], spans: Sequence[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    size = min(len(wrong), len(right))
+    head = next((at for at in range(size) if wrong[at] != right[at]), size)
+    tail = next((at for at in range(size - head) if wrong[~at] != right[~at]), size - head)
+    whole = (spans[0][0], spans[-1][1])
+    return [*spans[:head], *[whole] * (len(right) - head - tail), *spans[len(spans) - tail :]]
 
 
 def _tidy(words: list[str]) -> list[str]:

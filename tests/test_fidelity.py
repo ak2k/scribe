@@ -952,3 +952,25 @@ def test_a_turn_of_only_words_a_pair_removes_is_not_counted_kept() -> None:
     result = check_fidelity(request, "Speaker 1: We did it.\n\nSpeaker 2: You see.\n")
 
     assert result.content_edit_words == 0
+
+
+@pytest.mark.parametrize(
+    ("phrase", "said", "written"),
+    [
+        pytest.param("Johnson and Jonson", "Johnson and Jonson", "Jonson and Johnson", id="first"),
+        pytest.param("Jonson and Johnson", "Jonson and Johnson", "Johnson and Jonson", id="last"),
+    ],
+)
+def test_a_word_a_phrase_pair_keeps_holds_no_pair_written_backward_at_it(
+    phrase: str, said: str, written: str
+) -> None:
+    # The "Johnson" the phrase pair keeps, written "Jonson", is an edit, though the phrase
+    # holds "Jonson" at its other end.
+    request = _request(
+        [("Speaker 1", f"we called {said} yesterday")],
+        glossary={phrase: "Johnson and Johnson", "Jonson": "Johnson"},
+    )
+
+    result = check_fidelity(request, f"Speaker 1: We called {written} yesterday.\n")
+
+    assert result.content_spans == [ContentSpan(turn=1, before="johnson", after="jonson")]
