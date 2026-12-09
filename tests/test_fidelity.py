@@ -872,3 +872,62 @@ def test_a_left_side_two_sent_pieces_hold_only_together_counts_no_edit() -> None
     result = check_fidelity(request, "Speaker 1: We compared New York and New York State today.\n")
 
     assert result.content_edit_words == 0
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "output", "spans"),
+    [
+        pytest.param(
+            "I said cloud cloud",
+            "Claude handles that",
+            "Cloud handles that.",
+            [ContentSpan(turn=2, before="claude", after="cloud")],
+            id="backward",
+        ),
+        pytest.param(
+            "I said Claude Claude", "cloud handles that", "cloud handles that.", [], id="kept"
+        ),
+    ],
+)
+def test_a_stutter_removed_in_one_turn_lends_no_pair_to_the_next_speaker(
+    first: str, second: str, output: str, spans: list[ContentSpan]
+) -> None:
+    # Speaker 2's word is read against Speaker 2's copy, not the stutter Speaker 1 said.
+    request = _request([("Speaker 1", first), ("Speaker 2", second)], glossary={"cloud": "Claude"})
+
+    result = check_fidelity(request, f"Speaker 1: I said Claude.\n\nSpeaker 2: {output}\n")
+
+    assert result.content_spans == spans
+
+
+def test_a_phrase_two_speakers_said_is_read_against_its_own_speakers_copy() -> None:
+    def edits(first: str, second: str, written: str) -> int:
+        request = _request(
+            [("Speaker 1", first), ("Speaker 2", f"zzz {second}")],
+            glossary={"cloud": "Claude", "Claude coat": "Claude Code"},
+        )
+        text = f"Speaker 1: Qqq.\n\nSpeaker 2: {written}.\n"
+        return check_fidelity(request, text).content_edit_words
+
+    # Speaker 2 said "claude code": written "Claude coat" it is one edit more.
+    said = ("cloud coat", "claude code")
+    assert edits(*said, "Claude coat") == edits(*said, "Claude code") + 1
+    # Speaker 2 said "cloud coat": "Claude coat" is that pair made.
+    said = ("claude code", "cloud coat")
+    assert edits(*said, "Claude coat") == edits(*said, "Claude code")
+
+
+def test_a_word_replaced_beside_another_speakers_pair_is_shown_as_written() -> None:
+    # The output "Cloud" stands for Speaker 1's "Clyde" alone, not for the run around
+    # Speaker 2's "cloud", so it is reported as written.
+    request = _request(
+        [("Speaker 1", "Clyde"), ("Speaker 2", "cloud"), ("Speaker 1", "nice")],
+        glossary={"cloud": "Claude"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: Cloud.\n\nSpeaker 2: Claude.\n")
+
+    assert result.content_spans == [
+        ContentSpan(turn=1, before="clyde", after="cloud"),
+        ContentSpan(turn=3, before="nice", after=""),
+    ]
