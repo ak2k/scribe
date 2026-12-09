@@ -120,6 +120,8 @@ _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh",
 _FALSE_START_LETTERS = 2
 # A run of up to this many tokens said twice running is a stutter wherever it is.
 _STUTTER_TOKENS = 2
+# A word written apart in this many tokens ("every day") said running with the word is a repeat.
+_SPLIT_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
@@ -147,18 +149,18 @@ def _filler_free(tokens: Sequence[str]) -> list[int]:
     return kept
 
 
-def _without_fillers(tokens: Sequence[str]) -> list[str]:
-    return [tokens[index] for index in _filler_free(tokens)]
-
-
 def _stutter(
-    kept: Sequence[str], foldable: Sequence[bool], runs: Collection[tuple[str, ...]] = ()
+    kept: Sequence[str],
+    foldable: Sequence[bool],
+    runs: Collection[tuple[str, ...]] = (),
+    whole: Sequence[bool] | None = None,
 ) -> tuple[int, int] | None:
     """Find the shortest run said twice running, else a false start the next word begins.
 
     Returns (start, length). A run longer than a pair is one of `runs`. A false start folds only
     where both tokens are `foldable`, and only once no repeat is left: "can" in "we can we can
-    cancel" is the pair's.
+    cancel" is the pair's. Given `whole`, a false start is also a token it marks whole: "not" of
+    "don't" is no false start of "note".
     """
     longer = (len(run) for run in runs if len(run) > _STUTTER_TOKENS)
     for length in sorted({*range(1, _STUTTER_TOKENS + 1), *longer}):
@@ -179,6 +181,7 @@ def _stutter(
             for index in range(len(kept) - 1)
             if foldable[index]
             and foldable[index + 1]
+            and (whole is None or whole[index])
             and len(kept[index]) >= _FALSE_START_LETTERS
             and kept[index + 1].startswith(kept[index])
         ),
@@ -187,23 +190,52 @@ def _stutter(
     return None if start is None else (start, 1)
 
 
+def _compound_repeat(kept: Sequence[str]) -> tuple[int, int] | None:
+    """Find a word said running with its split form: "everyday every day", "every day everyday".
+
+    Returns (start, length) of the split run, the copy to drop. A run holding "a", "an" or "the"
+    is no split of the word ("therapist", "the rapist"), as `_respaced` reads it.
+    """
+    size = _SPLIT_TOKENS
+    for index in range(len(kept) - size):
+        for word, run in ((index, index + 1), (index + size, index)):
+            split = kept[run : run + size]
+            if kept[word] == "".join(split) and not _ARTICLES.intersection(split):
+                return run, size
+    return None
+
+
 def _without_stutters(
-    tokens: Sequence[str], own: range | None = None, runs: Collection[tuple[str, ...]] = ()
+    tokens: Sequence[str],
+    own: range | None = None,
+    runs: Collection[tuple[str, ...]] = (),
+    whole: Sequence[bool] | None = None,
+    written: Collection[tuple[str, ...]] = (),
 ) -> list[str]:
     """Drop a word said twice running, a false start the next word begins, and a repeated run.
 
+    A word said running with its split form ("everyday every day") is said twice: the split
+    copy goes.
+
     Given `own`, a false start and the word it begins must both be among those
     tokens: "not" and "no" before a matched "note" would otherwise both drop,
-    and two different readings compare the same.
+    and two different readings compare the same. Given `whole`, a run of `written` is held as a
+    contraction's parts once the repeats in it fold: "do not not know" reads as "dunno".
     """
     kept = list(tokens)
     mine = [own is None or index in own for index in range(len(kept))]
-    while (found := _stutter(kept, mine, runs)) is not None:
+    whole = None if whole is None else list(whole)
+    while (
+        found := _compound_repeat(kept)
+        or _stutter(kept, mine, runs, whole and _as_contracted(kept, whole, written))
+    ) is not None:
         start, length = found
         # Of a repeat the second copy goes: a false start before it began the first.
         if kept[start : start + length] == kept[start + length : start + 2 * length]:
             start += length
         del kept[start : start + length], mine[start : start + length]
+        if whole is not None:
+            del whole[start : start + length]
     return kept
 
 
@@ -242,8 +274,20 @@ def _parts(token: str) -> list[str]:
     return _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
 
 
+def _spoken_whole(text: str) -> tuple[list[str], list[bool]]:
+    """Return `_spoken`'s tokens, and for each whether its written word gave no other token."""
+    tokens: list[str] = []
+    whole: list[bool] = []
+    for token in _read(text):
+        parts = _parts(token)
+        tokens += parts
+        whole += [len(parts) == 1] * len(parts)
+    free = _filler_free(tokens)
+    return [tokens[index] for index in free], [whole[index] for index in free]
+
+
 def _spoken(text: str) -> list[str]:
-    return _without_fillers([part for token in _read(text) for part in _parts(token)])
+    return _spoken_whole(text)[0]
 
 
 def _zeros(text: str) -> str:
@@ -308,9 +352,35 @@ def normalized(text: str) -> list[str]:
     return [_folded(token) for token in _without_stutters(_spoken(text))]
 
 
-def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]) -> list[str]:
-    """Normalize a reading with the matched tokens around it, so a number can span its edge."""
-    tokens = _spoken(" ".join([*before, *said, *after]))
+def _contracted(said: Sequence[str]) -> set[tuple[str, ...]]:
+    """Return the runs of words the contractions in `said` read as: "do not" of "don't"."""
+    return {tuple(parts) for token in _read(" ".join(said)) if len(parts := _parts(token)) > 1}
+
+
+def _as_contracted(
+    tokens: Sequence[str], whole: Sequence[bool], written: Collection[tuple[str, ...]]
+) -> list[bool]:
+    """Return `whole` with every run of `written` in `tokens` marked as a contraction's parts."""
+    flags = list(whole)
+    for start in range(len(tokens)):
+        for parts in written:
+            if tuple(tokens[start : start + len(parts)]) == parts:
+                flags[start : start + len(parts)] = [False] * len(parts)
+    return flags
+
+
+def _in_context(
+    said: Sequence[str],
+    before: Sequence[str],
+    after: Sequence[str],
+    written: Collection[tuple[str, ...]],
+) -> list[str]:
+    """Normalize a reading with the matched tokens around it, so a number can span its edge.
+
+    A run of `written` ("do not") is held as the parts of its contraction, which are no false
+    start.
+    """
+    tokens, whole = _spoken_whole(" ".join([*before, *said, *after]))
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
     # apart: off only where a number or a filler pair sits at an edge.
     own = range(len(_spoken(" ".join(before))), len(tokens) - len(_spoken(" ".join(after))))
@@ -323,7 +393,8 @@ def _in_context(said: Sequence[str], before: Sequence[str], after: Sequence[str]
         for size in (1, 2)
         for index in range(len(pieces))
     }
-    return _without_stutters([_folded(token) for token in tokens], own, runs)
+    folded = [_folded(token) for token in tokens]
+    return _without_stutters(folded, own, runs, whole, written)
 
 
 def _fillers_only(said: Sequence[str]) -> bool:
@@ -344,7 +415,13 @@ def alike(
     first: Sequence[str], second: Sequence[str], before: Sequence[str], after: Sequence[str]
 ) -> bool:
     """Whether two readings between the same matched tokens say the same, as spots compare them."""
-    return _same(_in_context(first, before, after), _in_context(second, before, after))
+    # Words written out are a contraction's parts only where a contraction of either reading
+    # reads as them: "do not note" keeps "not" against "don't note" and folds it against "do
+    # note", and "to" of "have to-today" folds beside "did not" against "didn't".
+    written = _contracted([*first, *second])
+    return _same(
+        _in_context(first, before, after, written), _in_context(second, before, after, written)
+    )
 
 
 _ARTICLES = frozenset({"a", "an", "the"})

@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from itertools import groupby, pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -207,6 +207,172 @@ def _fold(text: str, glossary: Sequence[tuple[list[str], list[str]]]) -> list[st
     words = _spoken_words(text)
     for wrong, right in glossary:
         words = _replace(words, wrong, right)
+    return _tidy(words)
+
+
+type _Said = tuple[str | None, list[str]]
+"""A sent piece or an output line: the label it is read under and its words."""
+
+
+def _fold_where_held(
+    lines: Sequence[_Said], pieces: Sequence[_Said], glossary: Sequence[tuple[list[str], list[str]]]
+) -> list[list[str]]:
+    """Each output line with a pair made only where the input words it replaced can hold it.
+
+    The output words are aligned to the input words, each side with every pair made, and
+    an occurrence of a left side folds when `_reachable` over the input words its own
+    words were aligned to, each sent piece read alone as the input side is folded, holds
+    that pair, so the same pair written backward beside one made elsewhere stays. Words
+    aligned to no input word (added in the output) fold no pair.
+    """
+    said = [word for _, piece in pieces for word in piece]
+    owner = [number for number, (_, piece) in enumerate(pieces) for _ in piece]
+    anchors = _anchors(lines, pieces, glossary)
+    held: dict[tuple[int, int], list[tuple[list[str], list[str]]]] = {}
+    out: list[list[str]] = []
+    start = 0
+    for _, line in lines:
+        words = list(line)
+        places = anchors[start : start + len(line)]
+        start += len(line)
+        for wrong, right in glossary:
+            index = 0
+            while wrong and index < len(words):
+                end = index + len(wrong)
+                if words[index:end] != wrong:
+                    index += 1
+                    continue
+                spans = [place for place in places[index:end] if place]
+                if not spans:
+                    index += 1
+                    continue
+                span = (min(p[0] for p in spans), max(p[1] for p in spans))
+                if span not in held:
+                    # One piece at a time: grams of two pieces together can hold a left
+                    # side neither piece holds.
+                    held[span] = [
+                        pair
+                        for _, group in groupby(range(*span), key=lambda at: owner[at])
+                        for pair in _reachable([[said[at] for at in group]], glossary)
+                    ]
+                if (wrong, right) not in held[span]:
+                    index += 1
+                    continue
+                words[index:end] = right
+                places[index:end] = [span] * len(right)
+                index += len(right)
+        out.append(words)
+    return out
+
+
+def _anchors(
+    lines: Sequence[_Said], pieces: Sequence[_Said], glossary: Sequence[tuple[list[str], list[str]]]
+) -> list[tuple[int, int] | None]:
+    """The range of input words each output word was aligned to, or None for an added word.
+
+    Both sides are aligned with every pair made, so an output word meets the input words
+    it was made from or stands for, not a pair made elsewhere. Words are matched with
+    their speaker first, as the folded words are, so a word another speaker also said
+    meets its own speaker's copy; what is left is matched on words alone, where a moved
+    word still meets its input and a replaced run its whole input range.
+    """
+    said_by = [label for label, piece in pieces for _ in piece]
+    shown_by = [label for label, line in lines for _ in line]
+    source = [
+        (said_by[span[0]], word, span) for word, span in _traced([w for _, w in pieces], glossary)
+    ]
+    target = [
+        (shown_by[span[0]], word, span) for word, span in _traced([w for _, w in lines], glossary)
+    ]
+    anchors: list[tuple[int, int] | None] = [None] * len(shown_by)
+    left = (list(range(len(source))), list(range(len(target))))
+    for keyed in (True, False):
+        old, new = left
+        left = (list[int](), list[int]())
+        matcher = SequenceMatcher(
+            None,
+            [(source[at][0] if keyed else None, source[at][1]) for at in old],
+            [(target[at][0] if keyed else None, target[at][1]) for at in new],
+            autojunk=False,
+        )
+        for tag, low, high, out_low, out_high in matcher.get_opcodes():
+            match tag:
+                case "equal":
+                    spans = [source[at][2] for at in old[low:high]]
+                case "replace" | "insert" | "delete" if keyed:
+                    left[0].extend(old[low:high])
+                    left[1].extend(new[out_low:out_high])
+                    continue
+                # A run whose input words are not adjacent has no one range to stand for.
+                case "replace" if old[high - 1] - old[low] == high - low - 1:
+                    whole = (source[old[low]][2][0], source[old[high - 1]][2][1])
+                    spans = [whole] * (out_high - out_low)
+                case "replace" | "insert" | "delete":
+                    continue
+                case _:
+                    assert_never(tag)
+            for (first, end), at in zip(spans, new[out_low:out_high], strict=True):
+                for index in range(*target[at][2]):
+                    prior = anchors[index] or (first, end)
+                    anchors[index] = (min(prior[0], first), max(prior[1], end))
+    return anchors
+
+
+def _traced(
+    pieces: Sequence[list[str]], glossary: Sequence[tuple[list[str], list[str]]]
+) -> list[tuple[str, tuple[int, int]]]:
+    """Each piece's words with the pairs made, each word with the range of words it came from.
+
+    The range counts words across all pieces. A word a pair keeps at either end of its
+    left side came from its own word; a word it changes, from the whole left side, which it
+    needs to be made. The words a pair with no right side removes
+    join the range of each word beside them, so a pair they parted is traced to them and
+    an output that keeps them still meets them; with no word beside them they stay.
+    """
+    out: list[tuple[str, tuple[int, int]]] = []
+    first = 0
+    for piece in pieces:
+        words = [(word, (first + at, first + at + 1)) for at, word in enumerate(piece)]
+        first += len(piece)
+        for wrong, right in glossary:
+            if not wrong:
+                continue
+            made: list[tuple[str, tuple[int, int]]] = []
+            index = 0
+            while index < len(words):
+                end = index + len(wrong)
+                if [word for word, _ in words[index:end]] != wrong:
+                    made.append(words[index])
+                    index += 1
+                    continue
+                low, high = words[index][1][0], words[end - 1][1][1]
+                if right:
+                    spans = [span for _, span in words[index:end]]
+                    made += zip(right, _right_spans(wrong, right, spans), strict=True)
+                elif not made and end == len(words):
+                    made += words[index:end]
+                else:
+                    if made:
+                        made[-1] = (made[-1][0], (made[-1][1][0], high))
+                    if end < len(words):
+                        words[end] = (words[end][0], (low, words[end][1][1]))
+                index = end
+            words = made
+        out += words
+    return out
+
+
+def _right_spans(
+    wrong: Sequence[str], right: Sequence[str], spans: Sequence[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    size = min(len(wrong), len(right))
+    head = next((at for at in range(size) if wrong[at] != right[at]), size)
+    tail = next((at for at in range(size - head) if wrong[~at] != right[~at]), size - head)
+    whole = (spans[0][0], spans[-1][1])
+    return [*spans[:head], *[whole] * (len(right) - head - tail), *spans[len(spans) - tail :]]
+
+
+def _tidy(words: list[str]) -> list[str]:
     for filler, allowed in _FILLERS:
         words = _drop_filler(words, list(filler), allowed)
     return _collapse_repeats(words)
@@ -360,14 +526,37 @@ def _unmatched_by_speaker(
     return [opcode[1:] for opcode in matcher.get_opcodes() if opcode[0] != "equal"]
 
 
+def _has_run(words: Sequence[str], run: Sequence[str]) -> bool:
+    return bool(run) and any(
+        list(words[start : start + len(run)]) == list(run)
+        for start in range(len(words) - len(run) + 1)
+    )
+
+
+def _written_backward(
+    old: Sequence[_Word], new: Sequence[_Word], glossary: Sequence[tuple[list[str], list[str]]]
+) -> bool:
+    """Whether some pair's right side is a run of `old` and its left side a run of `new`."""
+    removed = [word for _, word, _ in old]
+    added = [word for _, word, _ in new]
+    return any(_has_run(removed, right) and _has_run(added, wrong) for wrong, right in glossary)
+
+
 def _compare_words(
-    removed: list[_Word], added: list[_Word], turn: int, findings: _Findings, offset: int
+    removed: list[_Word],
+    added: list[_Word],
+    turn: int,
+    findings: _Findings,
+    offset: int,
+    glossary: Sequence[tuple[list[str], list[str]]],
 ) -> list[_Leftover]:
     """Match what speaker-aware alignment left over on the words alone.
 
     `turn` is the turn of the input word before `removed`, where an insertion
     with no input word of its own before it is reported; `offset` is the index
-    in the input words of `removed[0]`.
+    in the input words of `removed[0]`. A region that only respaces a compound is
+    not counted, unless a glossary pair reads backward across it: the pair's right
+    side a run of the removed words and its left side a run of the added words.
 
     Returns:
         What still matched nothing.
@@ -382,7 +571,9 @@ def _compare_words(
         if tag == "equal":
             _record_moves(zip(old, new, strict=True), findings)
         # A compound joined or split ("follow up", "follow-up") is punctuation.
-        elif "".join(word for _, word, _ in old) != "".join(word for _, word, _ in new):
+        elif "".join(word for _, word, _ in old) != "".join(
+            word for _, word, _ in new
+        ) or _written_backward(old, new, glossary):
             where = old[0][2] if old else removed[low - 1][2] if low else turn
             leftovers.append(_Leftover(where, old, new, offset + low))
     return leftovers
@@ -546,15 +737,24 @@ def check_fidelity(
         for turn_id, (_, turn) in enumerate(sent, start=1)
         for word in _fold(turn.text, glossary)
     ]
-    # A pair folds the output only when some piece of the input can hold its left side,
-    # as said or once other pairs are made, since the output may make each pair or not:
-    # an output that writes the left side over an input that read the right side is a
-    # pair written backward, an edit to count.
-    applied = _reachable([_spoken_words(turn.text) for _, turn in sent], glossary)
+    # A pair folds an output word only where the input words it replaced can hold its
+    # left side, as said or once other pairs are made, since the output may make each
+    # pair or not: an output that writes the left side over input words that read the
+    # right side is a pair written backward, an edit to count, even where another place
+    # in the request can hold that left side.
+    lines = list(_output_lines(text, final_speakers(request)))
+    made = _fold_where_held(
+        [(label, _spoken_words(line)) for label, line in lines],
+        [
+            (request.speaker_key.get(turn.speaker, turn.speaker), _spoken_words(turn.text))
+            for _, turn in sent
+        ],
+        glossary,
+    )
     after: list[_Word] = [
         (label, word, index)
-        for index, (label, line) in enumerate(_output_lines(text, final_speakers(request)))
-        for word in _fold(line, applied)
+        for index, ((label, _), words) in enumerate(zip(lines, made, strict=True))
+        for word in _tidy(words)
     ]
     findings = _Findings()
     leftovers: list[_Leftover] = []
@@ -578,7 +778,7 @@ def check_fidelity(
         for start, end, out_start, out_end in regions:
             turn = before[max(start - 1, 0)][2] if before else 1
             leftovers += _compare_words(
-                before[start:end], after[out_start:out_end], turn, findings, start
+                before[start:end], after[out_start:out_end], turn, findings, start, glossary
             )
     _settle(leftovers, findings, origin, before)
     return Fidelity(
