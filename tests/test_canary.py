@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
+from typing import cast
 
 from scribe.parakeet import child_env
 from tests import conftest
@@ -294,3 +297,22 @@ def test_the_check_shows_no_line_of_the_output_it_withholds(tmp_path: Path) -> N
     assert rc == 1, "a passing test's printed canary passed the check"
     assert err == "found", "the check did not name the canary it found"
     assert listed, "the check printed a line of the output it withholds"
+
+
+def test_the_fake_provider_keys_are_on_the_secret_scan_allowlist() -> None:
+    # The secret scan reads every commit of a branch, so the values the tests above
+    # assign to `key` stay in its history whatever later edits them.
+    config = cast(
+        "dict[str, dict[str, list[str]]]",
+        tomllib.loads((ROOT / ".gitleaks.toml").read_text()),
+    )
+    rules = [re.compile(rule) for rule in config["allowlist"]["regexes"]]
+
+    def allowed(value: str) -> bool:
+        return any(rule.search(value) for rule in rules)
+
+    assert allowed("xai-inherited-5150"), "the secret scan flags a fake inherited key"
+    assert allowed("xai-env-file-5150"), "the secret scan flags a fake env file key"
+    # A real xAI key is "xai-" and 80 letters and digits.
+    near = ("xai-inherited-51500", "xai-env-file-5150x", "xai-" + "a1B2" * 20)
+    assert not any(map(allowed, near)), "the secret scan allowlist passes a real key"
