@@ -4,7 +4,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from scribe.cleanup import NumberDiff, verify_numbers
+from scribe.cleanup import NumberDiff, chunk_turns, verify_numbers
+from scribe.schema import Turn
 
 _ONES = [
     "",
@@ -132,8 +133,9 @@ def test_a_spoken_number_changed_in_cleanup_is_missing_and_added() -> None:
         # A word that only opens with a scale or unit is neither.
         ("2 thousandths", ["2"]),
         ("5 percentage points", ["5"]),
-        # A scale word after the second half makes it a count, not a year.
-        ("twenty twenty thousand", ["20", "20000"]),
+        # A scale word after the second half makes it a count, not a year; the
+        # first twenty, a leading part of it across a stutter gap, is its false start.
+        ("twenty twenty thousand", ["20000"]),
         ("twenty oh", ["20"]),
         # Sixty is no minute.
         ("six sixty", ["6", "60"]),
@@ -508,3 +510,87 @@ def test_negative_after_a_number_is_a_sign_whose_loss_is_reported() -> None:
     assert verify_numbers("five negative three", "5, 3") == NumberDiff(
         missing=["-3"], added=["3"], checked=2
     )
+
+
+def test_a_false_start_on_a_longer_value_is_one_number() -> None:
+    # A value begun and then said in full ("86, 86,400") is one value, as a
+    # stutter is; a following value only one digit longer, or that does not
+    # begin with it, is a value of its own.
+    rows = [
+        ("that's like, 86, 86,400 seconds", "that's 86,400 seconds"),
+        ("eighty six, eighty six thousand four hundred", "86,400"),
+        ("out of 12000, or 12, 1200, right?", "out of 12000, or 1200, right?"),
+        ("a 2, 25 split", "a 25 split"),
+        ("42, 43", "42"),
+    ]
+
+    assert [verify_numbers(before, after) for before, after in rows] == [
+        NumberDiff(checked=1),
+        NumberDiff(checked=1),
+        NumberDiff(checked=2),
+        NumberDiff(missing=["2"], checked=2),
+        NumberDiff(missing=["43"], checked=2),
+    ]
+
+
+def test_a_leading_part_across_a_line_break_or_a_word_is_its_own_number() -> None:
+    # Only a stutter gap makes a leading part a false start: turns are joined
+    # by a blank line, and a word between them makes two values.
+    rows = [
+        ("it came to 86\n\n86,400 seconds is a day", "it came to\n\n86,400 seconds is a day"),
+        ("it came to 86\n86,400 seconds", "it came to\n86,400 seconds"),
+        ("86 or 86,400", "86,400"),
+        ("eighty six or eighty six thousand four hundred", "86,400"),
+    ]
+
+    assert [verify_numbers(before, after) for before, after in rows] == [
+        NumberDiff(missing=["86"], checked=2)
+    ] * len(rows)
+
+
+def test_a_false_start_folded_on_one_side_only_is_neither_lost_nor_new() -> None:
+    # Cleanup dropping the word between a value and a longer one, or parting a
+    # false start from its value, keeps every value said.
+    rows = [
+        ("that's 86, um, 86,400 seconds", "that's 86, 86,400 seconds"),
+        ("eighty six, um, eighty six thousand four hundred", "86, 86,400"),
+        ("so 86, 86,400 seconds", "so 86,\n\n86,400 seconds"),
+        ("86, um, 86,400", "86,400"),
+    ]
+
+    assert [verify_numbers(before, after) for before, after in rows] == [
+        NumberDiff(checked=2),
+        NumberDiff(checked=2),
+        NumberDiff(checked=1),
+        NumberDiff(missing=["86"], checked=2),
+    ]
+
+
+def test_a_word_level_split_parts_a_false_start_from_a_value_that_fits() -> None:
+    # The false start and its value together run past the ceiling; the value
+    # alone fits, so the cut falls between them and not inside the value.
+    text = "eighty six, eighty six thousand four hundred seconds"
+    turn = Turn(speaker="A", start=0.0, end=1.0, text=text)
+
+    pieces = [piece.text for chunk in chunk_turns([turn], max_words=6) for piece in chunk]
+
+    assert pieces == ["eighty six,", "eighty six thousand four hundred seconds"]
+    assert verify_numbers(text, "\n\n".join(pieces)) == NumberDiff(checked=1)
+
+
+def test_a_false_start_kept_through_cleanup_covers_no_other_number() -> None:
+    # A false start on both sides is no stand-in for a separate value of the
+    # same digits that cleanup drops or adds.
+    rows = [
+        ("we hired 86; a day is 86, 86,400 seconds", "we hired; a day is 86, 86,400 seconds"),
+        ("we hired; a day is 86, 86,400 seconds", "we hired 86; a day is 86, 86,400 seconds"),
+        ("We had 10. Then 10, 1000.", "Then 10, 1000."),
+        ("86. Later 86, 86400. Later 86.", "86, 86400"),
+    ]
+
+    assert [verify_numbers(before, after) for before, after in rows] == [
+        NumberDiff(missing=["86"], checked=2),
+        NumberDiff(added=["86"], checked=1),
+        NumberDiff(missing=["10"], checked=2),
+        NumberDiff(missing=["86", "86"], checked=3),
+    ]
