@@ -855,3 +855,130 @@ def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() 
         "counted as said (a spelled-out number word by word), fillers and repeats aside"
         in " ".join(readme.split())
     )
+
+
+def test_a_contraction_beside_a_repeated_word_is_no_spot() -> None:
+    # "not" of "don't" is no false start of "note": it is a part of one written word, so only
+    # the repeat of "note" differs, and a word said twice is no spot.
+    transcript = _said("dunno", "John", "mat", "do", "not", "note", "dunno", "it", "today")
+    reference = _said("dunno", "John", "mat", "don't", "note", "note", "dunno", "it", "today")
+
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+    # Once the repeat folds, "pl" is still a whole written word and a false start of "please".
+    assert alike(["don't", "don't", "pl", "please"], ["don't", "please"], ["so"], ["go"])
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("so", "don't", "note", "go", "go"), _said("so", "do", "not", "note", "go")),
+        (_said("so", "isn't", "note", "fine", "fine"), _said("so", "is", "not", "note", "fine")),
+        (_said("so", "kinda", "often", "then", "then"), _said("so", "kind", "of", "often", "then")),
+        (_said("so", "gonna", "tomorrow", "a", "a"), _said("so", "going", "to", "tomorrow", "a")),
+    ],
+    ids=["not", "is-not", "of", "to"],
+)
+def test_a_contraction_before_a_word_it_begins_then_a_repeat_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    # Both spots hold the repeat's first copy, so "not" folding into "note" on one side only
+    # would make the same words differ.
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (
+            _said("dunno", "John", "mat", "do", "not", "note", "note", "dunno", "it", "today"),
+            _said("dunno", "John", "mat", "don't", "note", "dunno", "it", "today"),
+        ),
+        (_said("so", "kind", "of", "often", "often", "go"), _said("so", "kinda", "often", "go")),
+    ],
+    ids=["not", "of"],
+)
+def test_the_spelled_out_side_saying_the_next_word_twice_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    # Only the spelled-out spot holds the repeat's first copy, so "not" folding into "note" there
+    # would make the same words differ.
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (_said("so", "to-today", "go"), _said("so", "tod-today", "go")),
+        (_said("so", "me-meeting", "go"), _said("so", "mee-meeting", "go")),
+        (_said("I", "have", "to-today", "go"), _said("I", "have", "tod-today", "go")),
+        (
+            _said("so", "don't", "note", "to-today", "go", "go"),
+            _said("so", "do", "not", "note", "tod-today", "go"),
+        ),
+    ],
+    ids=["to", "me", "have-to", "beside-dont"],
+)
+def test_a_false_start_of_a_word_a_contraction_ends_with_is_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    # "to" ends "gonna" and "hafta" read out, yet before "today" it is a false start as "tod" is,
+    # and beside it "do not" and "don't" still fold alike.
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (
+            _said("I", "didn't", "notice", "we", "have", "to-tomatoes"),
+            _said("I", "did", "not", "notice", "we've", "tom-tomatoes"),
+        ),
+        (
+            _said("so", "don't", "note", "we", "have", "to-today", "ok"),
+            _said("so", "do", "not", "note", "we've", "tod-today", "ok"),
+        ),
+    ],
+    ids=["didnt-weve", "dont-weve"],
+)
+def test_contractions_written_out_on_the_other_side_beside_a_false_start_are_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    # "did not" reads as "didn't" and "we have" as "we've", yet "to" after "have" is a false start
+    # of "tomatoes" as "tom" is: neither side holds "hafta".
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+def test_a_word_said_twice_inside_a_written_out_contraction_is_no_spot() -> None:
+    # Once "not not" folds, "do not know" reads as "dunno", so "know" is no false start of
+    # "Knowles" on either side.
+    transcript = _said("I", "dunno", "Knowles", "personally", "personally")
+    reference = _said("I", "do", "not", "not", "know", "Knowles", "personally")
+
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
+
+
+def test_a_compound_repeated_beside_its_split_form_is_no_spot() -> None:
+    # "every day" said running with "everyday" is the word said twice, one copy written apart.
+    rows = [
+        (
+            "day after day everyday everyday every week",
+            "day after day every day everyday every week",
+        ),
+        ("I go everyday everyday now", "I go every day everyday now"),
+        ("I go everyday everyday now", "I go everyday every day now"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+
+    assert spots == [[], [], []]
+
+
+def test_a_word_beside_its_article_split_form_is_not_said_twice() -> None:
+    # "the rapist" is not "therapist" written apart, so saying it beside "therapist" is no repeat.
+    assert not alike(["therapist", "the", "rapist"], ["therapist"], ["saw"], ["now"])

@@ -974,3 +974,37 @@ def test_a_word_a_phrase_pair_keeps_holds_no_pair_written_backward_at_it(
     result = check_fidelity(request, f"Speaker 1: We called {written} yesterday.\n")
 
     assert result.content_spans == [ContentSpan(turn=1, before="johnson", after="jonson")]
+
+
+def test_a_glossary_pair_written_backward_as_a_respaced_compound_is_counted() -> None:
+    # Both sides join to "superbowl", so only the pair tells a reversal from a respacing.
+    request = _request(
+        [("Speaker 1", "we watched the Super Bowl yesterday")],
+        glossary={"superb owl": "Super Bowl"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We watched the superb owl yesterday.\n")
+
+    assert result.content_edit_words > 0
+
+
+def test_a_respaced_compound_no_glossary_pair_reverses_is_not_counted() -> None:
+    request = _request(
+        [("Speaker 1", "we watched the Super Bowl yesterday")],
+        glossary={"kubernetes": "Kubernetes"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We watched the Superbowl yesterday.\n")
+
+    assert result.content_edit_words == 0
+
+
+def test_a_glossary_pair_with_an_empty_side_does_not_count_a_respaced_compound() -> None:
+    request = _request(
+        [("Speaker 1", "we watched the Super Bowl yesterday")],
+        glossary={"superb owl": "", "": "Super Bowl"},
+    )
+
+    result = check_fidelity(request, "Speaker 1: We watched the superb owl yesterday.\n")
+
+    assert result.content_edit_words == 0
