@@ -159,26 +159,6 @@ def test_a_passing_test_printing_a_canary_fails_the_check(tmp_path: Path) -> Non
     assert err == "found", "the check did not name the canary it found"
 
 
-def test_the_check_names_only_the_report_sections_holding_a_canary(tmp_path: Path) -> None:
-    # Under -rA every passing test that captured output has a section header, so the
-    # first headers in the log need not include the test that printed the canary.
-    stub = (
-        'k="$SCRIBE_TEST_CANARY_API_KEY"; echo "id[$k] PASSED"; echo "==== PASSES ===="; '
-        'i=0; while [ "$i" -lt 25 ]; do echo "____ test_innocent[$i] ____"; '
-        'echo "innocent $i"; i=$((i + 1)); done; '
-        'echo "____ test_culprit ____"; echo "---- Captured stdout call ----"; '
-        'echo "env[$k]"; echo "____ test_param[$k] ____"; '
-        'echo "==== short test summary info ===="; echo "PASSED test_param[$k]"; exit 0'
-    )
-    expected = [
-        "(outside any report section)",
-        "____ test_culprit ____",
-        "____ test_param ____",
-    ]
-    rc, err, listed = _run_check(tmp_path, stub, listed=expected)
-    assert rc == 1, "a passing test's printed canary passed the check"
-    assert err == "found", "the check did not name the canary it found"
-    assert listed, "the check did not list exactly the report sections that hold the canary"
 
 
 def test_a_passing_test_printing_an_inherited_key_fails_the_check(tmp_path: Path) -> None:
@@ -214,19 +194,6 @@ def test_a_passing_test_printing_an_inherited_url_password_fails_the_check(
     assert not shown, "the check showed a password from an inherited URL"
 
 
-def test_the_check_lists_no_parameter_id_or_canary_of_a_report_header(tmp_path: Path) -> None:
-    # A parameter id can be built from the environment: it may hold either canary,
-    # or a value no canary stands for, beside the one the scan matched.
-    stub = (
-        'k="$SCRIBE_TEST_CANARY_API_KEY"; l="$LC_SCRIBE_TEST_CANARY"; echo "==== PASSES ===="; '
-        'echo "____ test_param[$l-private] ____"; echo "env[$k]"; '
-        'echo "____ $l ____"; echo "env[$k]"; exit 0'
-    )
-    expected = ["____ test_param ____", "(a report section header that holds it)"]
-    rc, err, listed = _run_check(tmp_path, stub, listed=expected)
-    assert rc == 1, "a passing test's printed canary passed the check"
-    assert err == "found", "the check did not name the canary it found"
-    assert listed, "the check listed a header's parameter id or a canary in it"
 
 
 def test_inherited_pytest_options_do_not_hide_a_passing_test_output(tmp_path: Path) -> None:
@@ -243,16 +210,15 @@ def test_inherited_pytest_options_do_not_hide_a_passing_test_output(tmp_path: Pa
         assert rc == 1, f"PYTEST_ADDOPTS={opts} hid a passing test's printed canary"
 
 
-def test_the_check_reads_a_long_title_padded_with_one_separator(tmp_path: Path) -> None:
-    # pytest pads a section line or header that fills the width with one character a side.
+def test_the_check_shows_no_line_of_the_output_it_withholds(tmp_path: Path) -> None:
+    # Any line may be a test's own print, one shaped as a report section header
+    # included, and a parameter id may be built from the environment.
     stub = (
         'k="$SCRIBE_TEST_CANARY_API_KEY"; echo "==== PASSES ===="; '
-        'echo "____ test_clean[a] ____"; echo clean; '
-        f'echo "_ test_long[{"x" * 90}] _"; echo "env[$k]"; '
-        'echo "= short test summary info ="; echo "PASSED env[$k]"; exit 0'
+        'echo "____ banner-private-7 ____"; echo "env[$k]"; '
+        'echo "____ test_param[private-8] ____"; echo "env[$k]"; exit 0'
     )
-    expected = ["_ test_long _", "(outside any report section)"]
-    rc, err, listed = _run_check(tmp_path, stub, listed=expected)
+    rc, err, listed = _run_check(tmp_path, stub, listed=[])
     assert rc == 1, "a passing test's printed canary passed the check"
     assert err == "found", "the check did not name the canary it found"
-    assert listed, "the check missed a title padded with one separator character"
+    assert listed, "the check printed a line of the output it withholds"

@@ -44,18 +44,8 @@ for canary in "${CANARIES[@]}"; do
   found=0
   grep -qF "$canary" "$log" || found=$?
   if [ "$found" -eq 0 ]; then
-    echo "check-canary: canary $canary (tests/conftest.py) appears in pytest's output ($(grep -cF "$canary" "$log") lines); a test prints an environment or a secret. The output is withheld; the report sections that hold a canary:" >&2
-    # Only the sections that hold one: under -rA most headers belong to clean passing
-    # tests. A header loses its parameter id, which may be built from the environment,
-    # and is not printed at all if it still holds a canary.
-    awk -v cs="${CANARIES[*]}" '
-      function held(s,  i) { for (i in all) if (index(s, all[i])) return 1; return 0 }
-      BEGIN { split(cs, all, " "); h = "(outside any report section)" }
-      # pytest pads a title that fills the width with one character a side.
-      /^=+ .* =+$/ { h = "(outside any report section)" }
-      /^_+ .+ _+$/ { h = $0; sub(/\[.*\] /, " ", h); if (held(h)) h = "(a report section header that holds it)" }
-      held($0) && !seen[h]++ { print h }
-    ' "$log" | head -20 >&2 || true
+    # No line of the output, a section header included: a test can print any line.
+    echo "check-canary: canary $canary (tests/conftest.py) appears in pytest's output ($(grep -cF "$canary" "$log") lines); a test prints an environment or a secret. The output is withheld." >&2
     exit 1
   elif [ "$found" -gt 1 ]; then
     echo "check-canary: could not read pytest's output to scan it (grep exit $found)" >&2
