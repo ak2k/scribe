@@ -330,6 +330,55 @@ def _token_time(
     return fallback
 
 
+def _seam_cut(
+    mine: Sequence[tuple[float, str, int]],
+    theirs: Sequence[tuple[float, str, int]],
+    seam: float,
+    anchor_starts: Sequence[float],
+) -> tuple[int, int, set[str]] | None:
+    # The first anchor, in anchor order, that a token of each chunk is timed by and that starts
+    # at or after the seam cuts the pair in reply order. The words both chunks said before the
+    # cut are the earlier chunk's to time, whichever side of the seam they fall on.
+    own: dict[int, int] = {}
+    other: dict[int, int] = {}
+    for rows, seen in ((mine, own), (theirs, other)):
+        for position, (_, _, anchor) in enumerate(rows):
+            if anchor >= 0 and anchor_starts[anchor] >= seam:
+                seen.setdefault(anchor, position)
+    shared = own.keys() & other.keys()
+    if not shared:
+        return None
+    anchor = min(shared)
+    said = {token for _, token, _ in mine[: own[anchor]]}
+    said &= {token for _, token, _ in theirs[: other[anchor]]}
+    return own[anchor], other[anchor], said
+
+
+def _kept(
+    rows: Sequence[Sequence[tuple[float, str, int]]],
+    bounds: Sequence[tuple[float, float]],
+    anchor_starts: Sequence[float],
+) -> list[tuple[float, str]]:
+    cuts = [
+        _seam_cut(rows[at], rows[at + 1], bounds[at + 1][0], anchor_starts)
+        for at in range(len(rows) - 1)
+    ]
+    timed: list[tuple[float, str]] = []
+    for at, chunk_rows in enumerate(rows):
+        first, last = bounds[at]
+        into = cuts[at - 1] if at else None
+        out = cuts[at] if at < len(cuts) else None
+        for position, (start, token, _) in enumerate(chunk_rows):
+            if out is not None and position >= out[0]:
+                continue
+            if into is not None and position < into[1] and token in into[2]:
+                continue
+            handed_on = out is not None and token in out[2]
+            if first <= start and (handed_on or start < last):
+                timed.append((start, token))
+    return timed
+
+
 def retime(
     chunks: Sequence[Chunk], replies: Sequence[Sequence[str]], anchor: Sequence[Word]
 ) -> list[Word]:
@@ -340,8 +389,10 @@ def retime(
     the last is spaced 0.3 s per token outward; in a chunk with nothing aligned they
     all take the start of the chunk's kept span (the chunk's offset for the first
     chunk, else half an overlap past it), in reply order. Each chunk keeps the
-    tokens timed inside its own half of the overlaps with its neighbors. Gemini's own
-    segment times are not used.
+    tokens timed inside its own half of the overlaps with its neighbors, except at a seam
+    where both chunks time a token by the same anchor word at or after it: the first such
+    anchor cuts the pair in reply order, and a word both chunks said before the cut is timed
+    by the earlier chunk alone. Gemini's own segment times are not used.
 
     Args:
         chunks: The windows the replies answer, in order.
@@ -359,7 +410,8 @@ def retime(
         for token in norm_tokens(word.text):
             anchor_tokens.append(token)
             anchor_starts.append(word.start)
-    timed: list[tuple[float, str]] = []
+    rows: list[list[tuple[float, str, int]]] = []
+    bounds: list[tuple[float, float]] = []
     overlap = CHUNK_SECONDS - STEP_SECONDS
     for index, (chunk, texts) in enumerate(zip(chunks, replies, strict=True)):
         low = bisect.bisect_left(anchor_starts, chunk.offset - 1)
@@ -370,8 +422,10 @@ def retime(
         first = keep_start if index else -math.inf
         # The last chunk has no neighbor to hand its tail to.
         last = chunk.offset + STEP_SECONDS + overlap / 2 if index < len(chunks) - 1 else math.inf
+        bounds.append((first, last))
         pairs, moved = _matched_pairs(tokens, anchor_tokens[low:high], starts, first, last)
         aligned = sorted(pairs)
+        rows.append([])
         for position, token in enumerate(tokens):
             # A word moves with the matched word before it when that one moved later, or with
             # the one after it when that one moved earlier. A word a move left between its run
@@ -382,8 +436,8 @@ def retime(
             earlier = after < len(aligned) and moved[aligned[after]] < pairs[aligned[after]]
             use = moved if later or earlier else pairs
             start = _token_time(position, use, aligned, starts, keep_start)
-            if first <= start < last:
-                timed.append((start, token))
+            rows[-1].append((start, token, low + use[position] if position in use else -1))
+    timed = _kept(rows, bounds, anchor_starts)
     timed.sort(key=lambda item: item[0])
     return [Word(text=token, start=start, end=start) for start, token in timed]
 
