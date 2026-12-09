@@ -421,6 +421,8 @@ def alike(
     # reads as them: "do not note" keeps "not" against "don't note" and folds it against "do
     # note", and "to" of "have to-today" folds beside "did not" against "didn't".
     written = _contracted([*first, *second])
+    if _spelled(first, second) or _spelled(second, first):
+        return True
     return _same(
         _in_context(first, before, after, written), _in_context(second, before, after, written)
     ) or _respaced(
@@ -432,6 +434,25 @@ def alike(
 
 
 _ARTICLES = frozenset({"a", "an", "the"})
+
+
+def _spelled(whole: Sequence[str], letters: Sequence[str]) -> bool:
+    """Whether `whole` is one token that the two or more one-letter tokens of `letters` join to.
+
+    An acronym said letter by letter ("LLM", "L L M"; "API", "A P I"). It is checked before any
+    repeat folds or article splits, so a doubled letter is no stutter and "a" before two or more
+    letters is no article. Only letters count: "3 3 5" against "335" is no spelling. Written in
+    lower case, "a" before one letter is the article ("a D" can be a grade, not "ad"); a capital
+    "A" there is a letter ("A I", "AI").
+    """
+    word, parts = _read(" ".join(whole)), _read(" ".join(letters))
+    return (
+        len(word) == 1
+        and (parts[:-1] != ["a"] or letters[0] != "a")
+        and len(parts) > 1
+        and all(len(part) == 1 and part.isalpha() for part in parts)
+        and "".join(parts) == word[0]
+    )
 
 
 def _respaced(first: Sequence[str], second: Sequence[str]) -> bool:
@@ -573,9 +594,10 @@ def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Sp
     Returns:
         The spots, disjoint and in order on both sides, each holding words of
         both. Readings the same once normalized, with up to CONTEXT_TOKENS
-        matched tokens on each side, are left out: equal, or words written
-        apart on the other side (never split off as "a", "an" or "the"). So is a
-        spot where either side holds only fillers other than "like".
+        matched tokens on each side, are left out: equal, or words written apart
+        on the other side (never split off as "a", "an" or "the"), or an acronym
+        against its letters said one at a time ("LLM", "L L M"). So is a spot
+        where either side holds only fillers other than "like".
 
     """
     return list(spot_contexts(transcript, reference))

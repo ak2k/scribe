@@ -984,6 +984,59 @@ def test_a_word_beside_its_article_split_form_is_not_said_twice() -> None:
     assert not alike(["therapist", "the", "rapist"], ["therapist"], ["saw"], ["now"])
 
 
+def test_an_acronym_against_its_letters_said_one_at_a_time_is_no_spot() -> None:
+    # Spelled out, "LLM" repeats a letter and "API" starts with the letter "a"; neither is a
+    # word said twice or split off as an article.
+    rows = [
+        ("we run the LLM here", "we run the L L M here"),
+        ("we call the API here", "we call the A P I here"),
+        ("we host on AWS now", "we host on A W S now"),
+        ("we write the SSS file", "we write the S S S file"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], [], [], []], [[], [], [], []])
+
+
+def test_the_article_a_before_a_letter_against_the_word_they_spell_is_a_spot() -> None:
+    # "a D" can be the article and a grade, so it is not "ad" spelled out letter by letter.
+    rows = [
+        ("I got a D on it", "I got ad on it"),
+        ("it fits to a T now", "it fits to at now"),
+        ("she is a B student", "she is ab student"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert ([len(found) for found in spots], [len(found) for found in back]) == (
+        [1, 1, 1],
+        [1, 1, 1],
+    )
+
+
+def test_an_acronym_against_its_letters_in_lower_case_is_no_spot() -> None:
+    # Case is folded, so "a" among lower-case letters is a letter, not the article.
+    rows = [("we say API here", "we say a p i here"), ("we add RAM now", "we add r a m now")]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], []], [[], []])
+
+
+def test_a_capital_a_before_one_letter_against_the_acronym_they_spell_is_no_spot() -> None:
+    # Only a lower-case "a" before one letter is the article; "A I" is two letters of "AI".
+    rows = [("we use AI here", "we use A I here"), ("buy AA cells now", "buy A A cells now")]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], []], [[], []])
+
+
 def test_two_words_each_written_apart_one_matched_word_apart_are_no_spot() -> None:
     # Each respacing alone is no spot; merged into one spot, they are still no disagreement.
     rows = [
