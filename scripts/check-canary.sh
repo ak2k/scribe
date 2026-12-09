@@ -42,10 +42,10 @@ trap 'rm -f "$log"' EXIT
 # that would turn off the passes summary the scan reads; no option undoes
 # --no-summary.
 case " ${PYTEST_ADDOPTS-} $* " in
-  *[[:space:]]--no-summary[[:space:]]*)
-    echo "check-canary: PYTEST_ADDOPTS or an option holds --no-summary, which hides the output the check scans" >&2
-    exit 1
-    ;;
+*[[:space:]]--no-summary[[:space:]]*)
+  echo "check-canary: PYTEST_ADDOPTS or an option holds --no-summary, which hides the output the check scans" >&2
+  exit 1
+  ;;
 esac
 
 status=0
