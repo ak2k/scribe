@@ -12,8 +12,12 @@ from tests import conftest
 
 ROOT = Path(__file__).resolve().parent.parent
 CANARY_NAME = "SCRIBE_TEST_CANARY_API_KEY"
-# A stub `uv` that runs its command, as `uv run` does.
-UV_RUN = 'shift; exec "$@"'
+# A stub `uv` that runs its command as `uv run` does, with UV_ENV_FILE's variables
+# added unless --no-env-file is given.
+UV_RUN = (
+    'shift; if [ "$1" = --no-env-file ]; then shift; elif [ -n "${UV_ENV_FILE-}" ]; then '
+    'set -a; . "$UV_ENV_FILE"; set +a; fi; exec "$@"'
+)
 
 
 def _canary() -> str | None:
@@ -210,6 +214,22 @@ def test_a_git_configuration_name_reaches_pytest_unmasked(tmp_path: Path) -> Non
     )
     assert rc == 0, "a git setting's name failed the check"
     assert shown, "a git setting's name did not reach pytest"
+
+
+def test_a_key_in_uvs_env_file_does_not_reach_pytest(tmp_path: Path) -> None:
+    # uv adds the file's variables after the check has masked the environment.
+    key = "xai-env-file-5150"
+    env_file = tmp_path / "keys.env"
+    _ = env_file.write_text(f"XAI_API_KEY={key}\n")
+    rc, _, shown = _run_check(
+        tmp_path / "run",
+        UV_RUN,
+        marker=key,
+        inherited={"UV_ENV_FILE": str(env_file)},
+        pytest_body='echo "PASSED captured[${XAI_API_KEY-}]"; exit 0',
+    )
+    assert rc == 0, "the check failed a clean run"
+    assert not shown, "the check showed a key from uv's env file"
 
 
 def test_a_failed_environment_listing_stops_the_check(tmp_path: Path) -> None:

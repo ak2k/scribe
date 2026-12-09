@@ -49,7 +49,8 @@ esac
 
 status=0
 echo "check-canary: running pytest -vv -rA; its output follows once scanned"
-uv run env ${masked[@]+"${masked[@]}"} pytest -vv -rA --tb=auto --show-capture=all "$@" >"$log" 2>&1 || status=$?
+# uv would add an env file's variables (UV_ENV_FILE) after the mask above.
+uv run --no-env-file env ${masked[@]+"${masked[@]}"} pytest -vv -rA --tb=auto --show-capture=all "$@" >"$log" 2>&1 || status=$?
 
 for canary in "${CANARIES[@]}"; do
   found=0
