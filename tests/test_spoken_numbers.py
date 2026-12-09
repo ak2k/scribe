@@ -530,3 +530,18 @@ def test_a_false_start_on_a_longer_value_is_one_number() -> None:
         NumberDiff(missing=["2"], checked=2),
         NumberDiff(missing=["43"], checked=2),
     ]
+
+
+def test_a_leading_part_across_a_line_break_or_a_word_is_its_own_number() -> None:
+    # Only a stutter gap makes a leading part a false start: turns are joined
+    # by a blank line, and a word between them makes two values.
+    rows = [
+        ("it came to 86\n\n86,400 seconds is a day", "it came to\n\n86,400 seconds is a day"),
+        ("it came to 86\n86,400 seconds", "it came to\n86,400 seconds"),
+        ("86 or 86,400", "86,400"),
+        ("eighty six or eighty six thousand four hundred", "86,400"),
+    ]
+
+    assert [verify_numbers(before, after) for before, after in rows] == [
+        NumberDiff(missing=["86"], checked=2)
+    ] * len(rows)
