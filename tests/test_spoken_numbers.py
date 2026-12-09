@@ -548,6 +548,16 @@ def test_a_leading_part_across_a_line_break_or_a_word_is_its_own_number() -> Non
     ] * len(rows)
 
 
+def test_a_range_or_fraction_whose_lower_part_is_dropped_is_a_lost_number() -> None:
+    # A hyphen or slash joins the two ends of a range or fraction; it is no
+    # false-start gap, so a dropped lower part is a lost number.
+    rows = [("pages 1-100", "pages 100"), ("1/100 of it", "100 of it")]
+
+    assert [verify_numbers(before, after) for before, after in rows] == [
+        NumberDiff(missing=["1"], checked=2)
+    ] * len(rows)
+
+
 def test_a_false_start_folded_on_one_side_only_is_neither_lost_nor_new() -> None:
     # Cleanup dropping the word between a value and a longer one, or parting a
     # false start from its value, keeps every value said.
