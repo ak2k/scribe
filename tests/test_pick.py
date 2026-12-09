@@ -1035,3 +1035,17 @@ def test_a_capital_a_before_one_letter_against_the_acronym_they_spell_is_no_spot
     back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
 
     assert (spots, back) == ([[], []], [[], []])
+
+
+def test_two_words_each_written_apart_one_matched_word_apart_are_no_spot() -> None:
+    # Each respacing alone is no spot; merged into one spot, they are still no disagreement.
+    rows = [
+        ("we weigh overweight underweight now", "we weigh over-weight under-weight now"),
+        ("we meet everyday weekend too", "we meet every day week end too"),
+        ("use the Nixflake, the Nixflake here", "use the Nix flake, the Nix flake here"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], [], []], [[], [], []])
