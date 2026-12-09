@@ -928,3 +928,26 @@ def test_a_false_start_of_a_word_a_contraction_ends_with_is_no_spot(
     # and beside it "do not" and "don't" still fold alike.
     assert find_spots(transcript, reference) == []
     assert find_spots(reference, transcript) == []
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference"),
+    [
+        (
+            _said("I", "didn't", "notice", "we", "have", "to-tomatoes"),
+            _said("I", "did", "not", "notice", "we've", "tom-tomatoes"),
+        ),
+        (
+            _said("so", "don't", "note", "we", "have", "to-today", "ok"),
+            _said("so", "do", "not", "note", "we've", "tod-today", "ok"),
+        ),
+    ],
+    ids=["didnt-weve", "dont-weve"],
+)
+def test_contractions_written_out_on_the_other_side_beside_a_false_start_are_no_spot(
+    transcript: list[Word], reference: list[Word]
+) -> None:
+    # "did not" reads as "didn't" and "we have" as "we've", yet "to" after "have" is a false start
+    # of "tomatoes" as "tom" is: neither side holds "hafta".
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []

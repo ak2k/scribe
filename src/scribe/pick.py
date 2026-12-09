@@ -118,10 +118,6 @@ _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "o
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
 # A one-letter token ("a" before "about") is a word too often to be a false start.
 _FALSE_START_LETTERS = 2
-# The words a contraction reads as ("do not"), which a reading can also write out.
-_EXPANSIONS = frozenset(
-    tuple(parts) for parts in map(str.split, _CONTRACTIONS.values()) if len(parts) > 1
-)
 # A run of up to this many tokens said twice running is a stutter wherever it is.
 _STUTTER_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
@@ -331,23 +327,33 @@ def normalized(text: str) -> list[str]:
     return [_folded(token) for token in _without_stutters(_spoken(text))]
 
 
-def _as_contracted(tokens: Sequence[str], whole: Sequence[bool]) -> list[bool]:
-    """Return `whole` with every run of the words a contraction reads as marked as its parts."""
+def _contracted(said: Sequence[str]) -> set[tuple[str, ...]]:
+    """Return the runs of words the contractions in `said` read as: "do not" of "don't"."""
+    return {tuple(parts) for token in _read(" ".join(said)) if len(parts := _parts(token)) > 1}
+
+
+def _as_contracted(
+    tokens: Sequence[str], whole: Sequence[bool], written: Collection[tuple[str, ...]]
+) -> list[bool]:
+    """Return `whole` with every run of `written` in `tokens` marked as a contraction's parts."""
     flags = list(whole)
     for start in range(len(tokens)):
-        for parts in _EXPANSIONS:
+        for parts in written:
             if tuple(tokens[start : start + len(parts)]) == parts:
                 flags[start : start + len(parts)] = [False] * len(parts)
     return flags
 
 
 def _in_context(
-    said: Sequence[str], before: Sequence[str], after: Sequence[str]
-) -> tuple[list[str], list[str]]:
+    said: Sequence[str],
+    before: Sequence[str],
+    after: Sequence[str],
+    written: Collection[tuple[str, ...]],
+) -> list[str]:
     """Normalize a reading with the matched tokens around it, so a number can span its edge.
 
-    Returns it as written, then with written-out words a contraction reads as ("do not") held as
-    the contraction's parts, which are no false start.
+    A run of `written` ("do not") is held as the parts of its contraction, which are no false
+    start.
     """
     tokens, whole = _spoken_whole(" ".join([*before, *said, *after]))
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
@@ -363,10 +369,7 @@ def _in_context(
         for index in range(len(pieces))
     }
     folded = [_folded(token) for token in tokens]
-    return (
-        _without_stutters(folded, own, runs, whole),
-        _without_stutters(folded, own, runs, _as_contracted(folded, whole)),
-    )
+    return _without_stutters(folded, own, runs, _as_contracted(folded, whole, written))
 
 
 def _fillers_only(said: Sequence[str]) -> bool:
@@ -387,10 +390,13 @@ def alike(
     first: Sequence[str], second: Sequence[str], before: Sequence[str], after: Sequence[str]
 ) -> bool:
     """Whether two readings between the same matched tokens say the same, as spots compare them."""
-    # Either form alone makes the same words differ: as written, "do not note" folds "not" where
-    # "don't note" cannot; held as contractions, "have to-today" keeps "to" where "have tod-today"
-    # drops "tod".
-    return any(map(_same, _in_context(first, before, after), _in_context(second, before, after)))
+    # Words written out are a contraction's parts only where a contraction of either reading
+    # reads as them: "do not note" keeps "not" against "don't note" and folds it against "do
+    # note", and "to" of "have to-today" folds beside "did not" against "didn't".
+    written = _contracted([*first, *second])
+    return _same(
+        _in_context(first, before, after, written), _in_context(second, before, after, written)
+    )
 
 
 _ARTICLES = frozenset({"a", "an", "the"})
