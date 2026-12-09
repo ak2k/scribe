@@ -982,3 +982,19 @@ def test_a_compound_repeated_beside_its_split_form_is_no_spot() -> None:
 def test_a_word_beside_its_article_split_form_is_not_said_twice() -> None:
     # "the rapist" is not "therapist" written apart, so saying it beside "therapist" is no repeat.
     assert not alike(["therapist", "the", "rapist"], ["therapist"], ["saw"], ["now"])
+
+
+def test_an_acronym_against_its_letters_said_one_at_a_time_is_no_spot() -> None:
+    # Spelled out, "LLM" repeats a letter and "API" starts with the letter "a"; neither is a
+    # word said twice or split off as an article.
+    rows = [
+        ("we run the LLM here", "we run the L L M here"),
+        ("we call the API here", "we call the A P I here"),
+        ("we host on AWS now", "we host on A W S now"),
+        ("we write the SSS file", "we write the S S S file"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], [], [], []], [[], [], [], []])
