@@ -165,8 +165,6 @@ def test_a_passing_test_printing_a_canary_fails_the_check(tmp_path: Path) -> Non
     assert err == "found", "the check did not name the canary it found"
 
 
-
-
 def test_a_passing_test_printing_an_inherited_key_fails_the_check(tmp_path: Path) -> None:
     # A test that prints one provider key prints no canary unless the key reaches
     # pytest as one.
@@ -187,12 +185,12 @@ def test_a_passing_test_printing_an_inherited_url_password_fails_the_check(
     tmp_path: Path,
 ) -> None:
     # An index or proxy URL carries its password under a name no secret's word marks.
-    secret = "index-pass-5150"
+    word = "index-pass-5150"
     rc, err, shown = _run_check(
         tmp_path,
         UV_RUN,
-        marker=secret,
-        inherited={"UV_INDEX_URL": f"https://user:{secret}@index.invalid/simple"},
+        marker=word,
+        inherited={"UV_INDEX_URL": f"https://user:{word}@index.invalid/simple"},
         pytest_body='echo "PASSED captured[$UV_INDEX_URL]"; exit 0',
     )
     assert rc == 1, "a passing test's printed URL password passed the check"
@@ -245,8 +243,6 @@ def test_a_failed_environment_listing_stops_the_check(tmp_path: Path) -> None:
     )
     assert rc == 1, "the check ran pytest on keys it could not list to mask"
     assert not shown, "the check showed an inherited provider key"
-
-
 
 
 # As pytest does, the stub drops the passes summary when an option from
