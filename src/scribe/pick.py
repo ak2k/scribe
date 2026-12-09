@@ -434,13 +434,14 @@ def _spelled(whole: Sequence[str], letters: Sequence[str]) -> bool:
 
     An acronym said letter by letter ("LLM", "L L M"; "API", "A P I"). It is checked before any
     repeat folds or article splits, so a doubled letter is no stutter and "a" before two or more
-    letters is no article. Only letters count: "3 3 5" against "335" is no spelling. In either
-    case, "a" before one letter is the article ("a D" can be a grade, not "ad").
+    letters is no article. Only letters count: "3 3 5" against "335" is no spelling. Written in
+    lower case, "a" before one letter is the article ("a D" can be a grade, not "ad"); a capital
+    "A" there is a letter ("A I", "AI").
     """
     word, parts = _read(" ".join(whole)), _read(" ".join(letters))
     return (
         len(word) == 1
-        and parts[:-1] != ["a"]
+        and (parts[:-1] != ["a"] or letters[0] != "a")
         and len(parts) > 1
         and all(len(part) == 1 and part.isalpha() for part in parts)
         and "".join(parts) == word[0]

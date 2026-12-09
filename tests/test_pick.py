@@ -1025,3 +1025,13 @@ def test_an_acronym_against_its_letters_in_lower_case_is_no_spot() -> None:
     back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
 
     assert (spots, back) == ([[], []], [[], []])
+
+
+def test_a_capital_a_before_one_letter_against_the_acronym_they_spell_is_no_spot() -> None:
+    # Only a lower-case "a" before one letter is the article; "A I" is two letters of "AI".
+    rows = [("we use AI here", "we use A I here"), ("buy AA cells now", "buy A A cells now")]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], []], [[], []])
