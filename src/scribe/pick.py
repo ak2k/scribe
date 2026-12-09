@@ -193,17 +193,21 @@ def _without_stutters(
     own: range | None = None,
     runs: Collection[tuple[str, ...]] = (),
     whole: Sequence[bool] | None = None,
+    written: Collection[tuple[str, ...]] = (),
 ) -> list[str]:
     """Drop a word said twice running, a false start the next word begins, and a repeated run.
 
     Given `own`, a false start and the word it begins must both be among those
     tokens: "not" and "no" before a matched "note" would otherwise both drop,
-    and two different readings compare the same.
+    and two different readings compare the same. Given `whole`, a run of `written` is held as a
+    contraction's parts once the repeats in it fold: "do not not know" reads as "dunno".
     """
     kept = list(tokens)
     mine = [own is None or index in own for index in range(len(kept))]
     whole = None if whole is None else list(whole)
-    while (found := _stutter(kept, mine, runs, whole)) is not None:
+    while (
+        found := _stutter(kept, mine, runs, whole and _as_contracted(kept, whole, written))
+    ) is not None:
         start, length = found
         # Of a repeat the second copy goes: a false start before it began the first.
         if kept[start : start + length] == kept[start + length : start + 2 * length]:
@@ -369,7 +373,7 @@ def _in_context(
         for index in range(len(pieces))
     }
     folded = [_folded(token) for token in tokens]
-    return _without_stutters(folded, own, runs, _as_contracted(folded, whole, written))
+    return _without_stutters(folded, own, runs, whole, written)
 
 
 def _fillers_only(said: Sequence[str]) -> bool:

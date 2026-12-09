@@ -951,3 +951,13 @@ def test_contractions_written_out_on_the_other_side_beside_a_false_start_are_no_
     # of "tomatoes" as "tom" is: neither side holds "hafta".
     assert find_spots(transcript, reference) == []
     assert find_spots(reference, transcript) == []
+
+
+def test_a_word_said_twice_inside_a_written_out_contraction_is_no_spot() -> None:
+    # Once "not not" folds, "do not know" reads as "dunno", so "know" is no false start of
+    # "Knowles" on either side.
+    transcript = _said("I", "dunno", "Knowles", "personally", "personally")
+    reference = _said("I", "do", "not", "not", "know", "Knowles", "personally")
+
+    assert find_spots(transcript, reference) == []
+    assert find_spots(reference, transcript) == []
