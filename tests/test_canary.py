@@ -63,8 +63,9 @@ def _run_check(
     listed: list[str] | None = None,
     inherited: dict[str, str] | None = None,
     pytest_body: str | None = None,
+    tools: dict[str, str] | None = None,
 ) -> tuple[int, str, bool]:
-    """Run check-canary.sh with stubs (`uv`, a failing `grep`, `pytest`) first on PATH.
+    """Run check-canary.sh with stubs (`uv`, a failing `grep`, `pytest`, `tools`) first on PATH.
 
     The canaries are removed from the child's environment, as they are before pytest's
     fixtures run, so only what the script itself sets can reach the stub; `inherited`
@@ -74,7 +75,7 @@ def _run_check(
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True)
-    stubs = {"uv": uv_body, "pytest": pytest_body}
+    stubs = {"uv": uv_body, "pytest": pytest_body, **(tools or {})}
     if grep_exit is not None:
         stubs["grep"] = f"exit {grep_exit}"
     for name, body in stubs.items():
@@ -192,6 +193,20 @@ def test_a_passing_test_printing_an_inherited_url_password_fails_the_check(
     assert rc == 1, "a passing test's printed URL password passed the check"
     assert err == "found", "the check did not name the canary it found"
     assert not shown, "the check showed a password from an inherited URL"
+
+
+def test_a_failed_environment_listing_stops_the_check(tmp_path: Path) -> None:
+    key = "xai-inherited-5150"
+    rc, _, shown = _run_check(
+        tmp_path,
+        UV_RUN,
+        marker=key,
+        inherited={"XAI_API_KEY": key},
+        pytest_body='echo "PASSED captured[$XAI_API_KEY]"; exit 0',
+        tools={"awk": "exit 2"},
+    )
+    assert rc == 1, "the check ran pytest on keys it could not list to mask"
+    assert not shown, "the check showed an inherited provider key"
 
 
 

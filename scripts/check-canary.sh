@@ -22,12 +22,16 @@ export LC_SCRIBE_TEST_CANARY="${CANARIES[1]}"
 # keeps the real values. A value with a line break becomes the canary whole, as
 # the list is read a line at a time.
 # awk's ENVIRON, since bash built without completion (as Nix builds it) has no compgen.
+pairs=$(awk -v c="${CANARIES[0]}" 'BEGIN { for (n in ENVIRON) { v = ENVIRON[n]
+  if (toupper("_" n "_") ~ /_(TOKEN|PASSWORD|SECRET|KEY|CREDENTIALS?|OIDC)_/) print n "=" c
+  else if (gsub(/:\/\/[^\/ \t\n]+@/, "://" c "@", v)) print n "=" (index(v, "\n") ? c : v) } }') || {
+  echo "check-canary: could not list the inherited keys to mask them; pytest is not run" >&2
+  exit 1
+}
 masked=()
 while IFS= read -r pair; do
-  masked+=("$pair")
-done < <(awk -v c="${CANARIES[0]}" 'BEGIN { for (n in ENVIRON) { v = ENVIRON[n]
-  if (toupper("_" n "_") ~ /_(TOKEN|PASSWORD|SECRET|KEY|CREDENTIALS?|OIDC)_/) print n "=" c
-  else if (gsub(/:\/\/[^\/ \t\n]+@/, "://" c "@", v)) print n "=" (index(v, "\n") ? c : v) } }')
+  [ -z "$pair" ] || masked+=("$pair")
+done <<<"$pairs"
 
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
