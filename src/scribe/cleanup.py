@@ -143,6 +143,9 @@ _NUMERIC_TOKEN = re.compile(
 # and a repeat across it is two values, not a stutter. A hyphen or slash is
 # how cleanup writes a spoken "fifty fifty", which collapses the same way.
 _STUTTER_GAP = re.compile(r"[ \t,/-]*")
+# A false start folds only across blanks and commas: a hyphen or slash joins
+# the two ends of a range or fraction ("1-100", "1/100"), each its own value.
+_FALSE_START_GAP = re.compile(r"[ \t,]*")
 _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # A spoken "negative" always signs the number after it, also right after a number
 # ("five negative three" is 5 and -3). A spoken "minus" signs it too ("minus five"
@@ -735,7 +738,7 @@ def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
             and bool(tokens)
             and len(token) >= len(tokens[-1]) + 2
             and token.startswith(tokens[-1])
-            and _STUTTER_GAP.fullmatch(digits, previous_end, match.start()) is not None
+            and _FALSE_START_GAP.fullmatch(digits, previous_end, match.start()) is not None
         )
         if false_start:
             tokens[-1] = token
