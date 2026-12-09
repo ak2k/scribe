@@ -36,13 +36,19 @@ done <<<"$pairs"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
-# PYTEST_ADDOPTS could turn off the passes summary the scan reads (--tb=no,
-# --show-capture=no, --no-summary); options to this script still apply.
-unset PYTEST_ADDOPTS
+# pytest reads PYTEST_ADDOPTS before its command line, so the options below win
+# over any there that would turn off the passes summary the scan reads; no option
+# undoes --no-summary.
+case " ${PYTEST_ADDOPTS-} " in
+  *[[:space:]]--no-summary[[:space:]]*)
+    echo "check-canary: PYTEST_ADDOPTS holds --no-summary, which hides the output the check scans" >&2
+    exit 1
+    ;;
+esac
 
 status=0
-echo "check-canary: running pytest -vv -rA without PYTEST_ADDOPTS; its output follows once scanned"
-uv run env ${masked[@]+"${masked[@]}"} pytest -vv -rA "$@" >"$log" 2>&1 || status=$?
+echo "check-canary: running pytest -vv -rA; its output follows once scanned"
+uv run env ${masked[@]+"${masked[@]}"} pytest -vv -rA --tb=auto --show-capture=all "$@" >"$log" 2>&1 || status=$?
 
 for canary in "${CANARIES[@]}"; do
   found=0

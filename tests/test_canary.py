@@ -225,6 +225,20 @@ def test_inherited_pytest_options_do_not_hide_a_passing_test_output(tmp_path: Pa
         assert rc == 1, f"PYTEST_ADDOPTS={opts} hid a passing test's printed canary"
 
 
+def test_inherited_pytest_options_reach_pytest(tmp_path: Path) -> None:
+    # Such as a plugin the caller requires, without which pytest fails the run.
+    opts = "-o required_plugins=caller-plugin"
+    rc, _, shown = _run_check(
+        tmp_path,
+        UV_RUN,
+        marker=f"opts[{opts}]",
+        inherited={"PYTEST_ADDOPTS": opts},
+        pytest_body='echo "opts[${PYTEST_ADDOPTS-}]"; exit 0',
+    )
+    assert rc == 0, "the check failed a clean run"
+    assert shown, "PYTEST_ADDOPTS did not reach pytest"
+
+
 def test_the_check_shows_no_line_of_the_output_it_withholds(tmp_path: Path) -> None:
     # Any line may be a test's own print, one shaped as a report section header
     # included, and a parameter id may be built from the environment.
