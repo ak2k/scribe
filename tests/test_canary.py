@@ -131,3 +131,15 @@ def test_clean_output_is_shown_with_pytest_status(tmp_path: Path) -> None:
     rc, _, shown = _run_check(tmp_path, "echo replay-marker; exit 3", marker="replay-marker")
     assert rc == 3, "the check did not return pytest's exit status"
     assert shown, "the check did not show pytest's output"
+
+
+def test_a_passing_test_printing_a_canary_fails_the_check(tmp_path: Path) -> None:
+    # The stub prints a passing test's captured output only when the report chars ask
+    # for it (A or P), as pytest does; addopts' -ra alone never shows it.
+    stub = (
+        'for a in "$@"; do case "$a" in -r*[AP]*) '
+        'echo "PASSED captured[$SCRIBE_TEST_CANARY_API_KEY]";; esac; done; exit 0'
+    )
+    rc, err, _ = _run_check(tmp_path, stub)
+    assert rc == 1, "a passing test's printed canary passed the check"
+    assert err == "found", "the check did not name the canary it found"
