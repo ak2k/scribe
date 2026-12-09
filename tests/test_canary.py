@@ -12,6 +12,8 @@ from tests import conftest
 
 ROOT = Path(__file__).resolve().parent.parent
 CANARY_NAME = "SCRIBE_TEST_CANARY_API_KEY"
+# A stub `uv` that runs its command, as `uv run` does.
+UV_RUN = 'shift; exec "$@"'
 
 
 def _canary() -> str | None:
@@ -181,11 +183,11 @@ def test_the_check_names_only_the_report_sections_holding_a_canary(tmp_path: Pat
 
 def test_a_passing_test_printing_an_inherited_key_fails_the_check(tmp_path: Path) -> None:
     # A test that prints one provider key prints no canary unless the key reaches
-    # pytest as one. The stub uv runs its command, as `uv run` does.
+    # pytest as one.
     key = "xai-inherited-5150"
     rc, err, shown = _run_check(
         tmp_path,
-        'shift; exec "$@"',
+        UV_RUN,
         marker=key,
         inherited={"XAI_API_KEY": key},
         pytest_body='echo "PASSED captured[$XAI_API_KEY]"; exit 0',
@@ -193,6 +195,23 @@ def test_a_passing_test_printing_an_inherited_key_fails_the_check(tmp_path: Path
     assert rc == 1, "a passing test's printed provider key passed the check"
     assert err == "found", "the check did not name the canary it found"
     assert not shown, "the check showed an inherited provider key"
+
+
+def test_a_passing_test_printing_an_inherited_url_password_fails_the_check(
+    tmp_path: Path,
+) -> None:
+    # An index or proxy URL carries its password under a name no secret's word marks.
+    secret = "index-pass-5150"
+    rc, err, shown = _run_check(
+        tmp_path,
+        UV_RUN,
+        marker=secret,
+        inherited={"UV_INDEX_URL": f"https://user:{secret}@index.invalid/simple"},
+        pytest_body='echo "PASSED captured[$UV_INDEX_URL]"; exit 0',
+    )
+    assert rc == 1, "a passing test's printed URL password passed the check"
+    assert err == "found", "the check did not name the canary it found"
+    assert not shown, "the check showed a password from an inherited URL"
 
 
 def test_the_check_lists_no_parameter_id_or_canary_of_a_report_header(tmp_path: Path) -> None:

@@ -16,13 +16,18 @@ export SCRIBE_TEST_CANARY_API_KEY="${CANARIES[0]}"
 export LC_SCRIBE_TEST_CANARY="${CANARIES[1]}"
 
 # pytest gets the canary in every inherited variable named as a secret (the words
-# src/scribe/parakeet.py withholds from children), so a test that prints one key
-# prints a canary, not the key; uv itself keeps the real values.
+# src/scribe/parakeet.py withholds from children) and in place of the user and
+# password of any URL (an index or proxy URL carries a password under another
+# name), so a test that prints one key prints a canary, not the key; uv itself
+# keeps the real values. A value with a line break becomes the canary whole, as
+# the list is read a line at a time.
 # awk's ENVIRON, since bash built without completion (as Nix builds it) has no compgen.
 masked=()
-while IFS= read -r name; do
-  masked+=("$name=${CANARIES[0]}")
-done < <(awk 'BEGIN { for (n in ENVIRON) if (toupper("_" n "_") ~ /_(TOKEN|PASSWORD|SECRET|KEY|CREDENTIALS?|OIDC)_/) print n }')
+while IFS= read -r pair; do
+  masked+=("$pair")
+done < <(awk -v c="${CANARIES[0]}" 'BEGIN { for (n in ENVIRON) { v = ENVIRON[n]
+  if (toupper("_" n "_") ~ /_(TOKEN|PASSWORD|SECRET|KEY|CREDENTIALS?|OIDC)_/) print n "=" c
+  else if (gsub(/:\/\/[^\/ \t\n]+@/, "://" c "@", v)) print n "=" (index(v, "\n") ? c : v) } }')
 
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
