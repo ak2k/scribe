@@ -312,22 +312,31 @@ def test_a_slot_is_judged_with_the_words_matched_around_its_spot() -> None:
 
 
 @pytest.mark.parametrize(
-    ("said", "heard", "side", "background", "delivered"),
+    ("said", "heard", "side", "names", "delivered"),
     [
-        # The pick took the reference's "Dmitri", a background name; both ears heard "Demitri".
-        ("Demitri", "Dmitri", "reference", "People at this meeting: Alice, Dmitri.", "reference"),
+        # The pick took the reference's "Dmitri", a listed name; both ears heard "Demitri".
+        ("Demitri", "Dmitri", "reference", "Alice, Dmitri", "reference"),
+        ("Demitri", "Dmitri", "reference", "Alice,Dmitri", "reference"),
         ("Demitri", "Dmitri", "reference", None, "transcript"),
-        # Toward a word of the background is not away from one.
-        ("Demitri", "Dmitri", "reference", "Present: Demitri", "transcript"),
+        # Toward a listed name is not away from one.
+        ("Demitri", "Dmitri", "reference", "Demitri", "transcript"),
         # Unsure keeps the transcript's reading.
-        ("Dmitri,", "Demitri", "unsure", "With Dmitri", "unsure"),
-        # Only a capitalized word counts, and only as written.
-        ("these", "this", "reference", "People at this meeting: Dmitri", "transcript"),
-        ("Demitri", "dmitri", "reference", "People at this meeting: Dmitri", "transcript"),
+        ("Dmitri,", "Demitri", "unsure", "Dmitri", "unsure"),
+        # Only a listed name counts, and only as written.
+        ("these", "this", "reference", "Dmitri", "transcript"),
+        ("Demitri", "dmitri", "reference", "Dmitri", "transcript"),
+        # A name that is also a function word, or reads like a contraction, guards when listed.
+        ("Ann", "An", "reference", "An", "reference"),
+        ("Orr", "Or", "reference", "Or, Are", "reference"),
+        ("Ara", "Are", "reference", "Or, Are", "reference"),
+        ("Ell", "Ill", "reference", "Ill", "reference"),
+        ("Ill", "Ell", "reference", "Ill", "transcript"),
+        ("O'Brian", "O'Brien", "reference", "Siobhan O\u2019Brien", "reference"),
+        ("Ed", "IT", "reference", "IT", "reference"),
     ],
 )
-def test_no_flip_goes_away_from_a_reading_holding_a_capitalized_background_word_the_other_lacks(
-    said: str, heard: str, side: Side, background: str | None, delivered: Side
+def test_no_flip_goes_away_from_a_reading_holding_a_listed_name_the_other_lacks(
+    said: str, heard: str, side: Side, names: str | None, delivered: Side
 ) -> None:
     words, other = _timed(f"we met {said} today"), _timed(f"we met {heard} today")
     aside = heard if side != "reference" else said
@@ -339,7 +348,7 @@ def test_no_flip_goes_away_from_a_reading_holding_a_capitalized_background_word_
         find_spots(words, other),
         [side],
         _heard(text, text),
-        background=background,
+        names=names,
     )
 
     kept = delivered == side
@@ -349,61 +358,8 @@ def test_no_flip_goes_away_from_a_reading_holding_a_capitalized_background_word_
     assert flips == ((0, 0) if kept else (0, 1))
 
 
-@pytest.mark.parametrize(
-    ("said", "heard", "background", "delivered"),
-    [
-        # "I", and a function word opening a sentence, are capitalized but name nothing.
-        ("so we agreed today", "so I agreed today", "I think Alice is leading.", "transcript"),
-        ("that plan works", "The plan works", "The attendees were Alice and Bob.", "transcript"),
-        ("so were done today", "so We're done today", "We're meeting Alice.", "transcript"),
-        ("we dont know yet", "we Don't know yet", "Don't wait for Alice.", "transcript"),
-        ("Can come today", "Can't come today", "Can't make it today.", "transcript"),
-        ("so want to go", "so Won't go", "Won't be recorded. Alice leads.", "transcript"),
-        ("Anvil we wait", "Until we wait", "Until Alice arrives, we wait.", "transcript"),
-        ("Everybody joined", "Everyone joined", "Everyone here: Alice, Bob.", "transcript"),
-        # Negatives typed without the apostrophe, "Let's" and "Here's".
-        ("Can ship today", "Cannot ship today", "Cannot ship Friday. Alice decides.", "transcript"),
-        ("Can ship today", "Cant ship today", "Cant ship Friday. Alice decides.", "transcript"),
-        ("Wont ship today", "Dont ship today", "Dont ship Friday. Alice decides.", "transcript"),
-        ("Lets ask Alice today", "Let's ask Bob today", "Let's ask Alice about it.", "transcript"),
-        ("Let's go today", "Lets go today", "Lets go, Alice.", "transcript"),
-        ("Heres the plan", "Here's the plan", "Here's the plan, Alice.", "transcript"),
-        ("Here's the plan", "Heres the plan", "Heres the plan, Alice.", "transcript"),
-        # A curly apostrophe is a straight one, in a reading as in the background.
-        ("so were done", "so We\u2019re done", "We\u2019re meeting Alice.", "transcript"),
-        # A name keeps its guard opening a sentence or pasted with a curly apostrophe,
-        # and so do an acronym and a function word that is also a name.
-        ("we met Alise today", "we met Alice today", "Alice leads the call.", "reference"),
-        ("we called Ed today", "we called IT today", "IT owns the servers.", "reference"),
-        ("so Ed's queue grew", "so IT's queue grew", "IT's queue is long.", "reference"),
-        ("we asked Mae today", "we asked May today", "May joins the call.", "reference"),
-        ("we met O'Brian today", "we met O'Brien today", "With Siobhan O\u2019Brien.", "reference"),
-        # A possessive in the background guards its name.
-        ("we met Kago today", "we met Keigo today", "Keigo's team leads.", "reference"),
-    ],
-)
-def test_only_a_name_or_term_of_the_background_holds_a_flip_wherever_it_sits(
-    said: str, heard: str, background: str, delivered: Side
-) -> None:
-    words, other = _timed(said), _timed(heard)
-    text = (said,)
-
-    sides, params = vote(
-        transcript(words),
-        transcript(other),
-        find_spots(words, other),
-        ["reference"],
-        _heard(text, text),
-        background=background,
-    )
-
-    assert sides == (delivered,)
-    held = ["context"] if delivered == "reference" else []
-    assert json.loads(str(params["ear_record"]))[0][3:] == held
-
-
-def test_a_possessive_of_a_background_name_holds_a_flip() -> None:
-    # Both ears heard "Kago's"; the pick's "Keigo's" is the background's "Keigo" with 's.
+def test_a_possessive_of_a_listed_name_holds_a_flip() -> None:
+    # Both ears heard "Kago's"; the pick's "Keigo's" is the listed "Keigo" with 's.
     flipped: list[str] = []
     for apostrophe in ("'", "\u2019"):
         said = _timed(f"we met Kago{apostrophe}s team today")
@@ -416,7 +372,7 @@ def test_a_possessive_of_a_background_name_holds_a_flip() -> None:
             find_spots(said, heard),
             ["reference"],
             _heard(text, text),
-            background="People: Keigo",
+            names="Keigo",
         )
 
         if sides != ("reference",) or json.loads(str(params["ear_record"]))[0][3:] != ["context"]:
@@ -426,10 +382,10 @@ def test_a_possessive_of_a_background_name_holds_a_flip() -> None:
 
 
 @pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
-def test_a_possessive_of_a_background_name_ending_in_a_period_holds_a_flip(
+def test_a_possessive_of_a_listed_name_ending_in_a_period_holds_a_flip(
     apostrophe: str,
 ) -> None:
-    # Both ears heard "J.D.'s"; the pick's "J.R.'s" is the background's "J.R." with 's.
+    # Both ears heard "J.D.'s"; the pick's "J.R.'s" is the listed "J.R." with 's.
     said, heard = _timed(f"we met J.D.{apostrophe}s team"), _timed(f"we met J.R.{apostrophe}s team")
     text = (f"we met J.D.{apostrophe}s team",)
 
@@ -439,7 +395,7 @@ def test_a_possessive_of_a_background_name_ending_in_a_period_holds_a_flip(
         find_spots(said, heard),
         ["reference"],
         _heard(text, text),
-        background="People: J.R.",
+        names="J.R.",
     )
 
     assert sides == ("reference",)
@@ -447,16 +403,16 @@ def test_a_possessive_of_a_background_name_ending_in_a_period_holds_a_flip(
 
 
 @pytest.mark.parametrize(
-    ("said", "heard", "background"),
+    ("said", "heard", "names"),
     [
-        ("so Keigo's going now", "so Keigo is going now", "People: Keigo"),
-        ("so IT's queue grew", "so IT queue grew", "IT owns the servers."),
-        ("we met Keigo team today", "we met Keigo's team today", "Keigo's team leads"),
+        ("so Keigo's going now", "so Keigo is going now", "Keigo"),
+        ("so IT's queue grew", "so IT queue grew", "IT"),
+        ("we met Keigo team today", "we met Keigo's team today", "Keigo's"),
     ],
-    ids=["possessive-heard", "acronym-possessive-heard", "possessive-in-background"],
+    ids=["possessive-heard", "acronym-possessive-heard", "possessive-in-names"],
 )
 def test_a_flip_between_a_name_as_written_and_its_possessive_still_holds(
-    said: str, heard: str, background: str
+    said: str, heard: str, names: str
 ) -> None:
     # Both readings hold the name once "'s" is dropped; as written, only the pick's does.
     words, other = _timed(said), _timed(heard)
@@ -468,7 +424,7 @@ def test_a_flip_between_a_name_as_written_and_its_possessive_still_holds(
         find_spots(words, other),
         ["reference"],
         _heard(text, text),
-        background=background,
+        names=names,
     )
 
     assert sides == ("reference",)
@@ -476,8 +432,8 @@ def test_a_flip_between_a_name_as_written_and_its_possessive_still_holds(
 
 
 @pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
-def test_a_background_possessive_holds_no_flip_to_itself(apostrophe: str) -> None:
-    # Both ears heard the background's own "Trader Joe's" over the pick's "Trader Joe".
+def test_a_listed_possessive_holds_no_flip_to_itself(apostrophe: str) -> None:
+    # Both ears heard the listed name's own "Trader Joe's" over the pick's "Trader Joe".
     said, heard = _timed("we shop at Trader Joe's today"), _timed("we shop at Trader Joe today")
     text = ("we shop at Trader Joe's today",)
 
@@ -487,66 +443,8 @@ def test_a_background_possessive_holds_no_flip_to_itself(apostrophe: str) -> Non
         find_spots(said, heard),
         ["reference"],
         _heard(text, text),
-        background=f"Shops: Trader Joe{apostrophe}s",
+        names=f"Trader Joe{apostrophe}s",
     )
 
     assert sides == ("transcript",)
     assert json.loads(str(params["ear_record"]))[0][3:] == []
-
-
-@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
-@pytest.mark.parametrize("stacked", ["I'd've", "We'd've", "Shouldn't've"])
-def test_no_stacked_contraction_of_the_background_holds_a_flip(
-    stacked: str, apostrophe: str
-) -> None:
-    said, heard = _timed("so we agreed today"), _timed(f"so {stacked} agreed today")
-    text = ("so we agreed today",)
-
-    sides, params = vote(
-        transcript(said),
-        transcript(heard),
-        find_spots(said, heard),
-        ["reference"],
-        _heard(text, text),
-        background=stacked.replace("'", apostrophe) + " agreed today.",
-    )
-
-    assert sides == ("transcript",)
-    assert json.loads(str(params["ear_record"]))[0][3:] == []
-
-
-@pytest.mark.parametrize(
-    "background",
-    [
-        "I think the plan works. The rest is with us. This was it, and We're done.",
-        "I, We, The, This, We're, A, An, And",
-    ],
-)
-def test_a_background_holding_no_name_delivers_what_no_background_does(background: str) -> None:
-    said = _timed(
-        "so we agreed on the plan and later that plan works well "
-        "and then his one ships soon so were done today"
-    )
-    heard = _timed(
-        "so I agreed on the plan and later The plan works well "
-        "and then This one ships soon so We're done today"
-    )
-    spots = find_spots(said, heard)
-    picked: list[Side] = ["reference"] * len(spots)
-    texts = (" ".join(word.text for word in said),) * len(spots)
-
-    def run(background: str | None) -> tuple[tuple[Side, ...], object]:
-        sides, params = vote(
-            transcript(said),
-            transcript(heard),
-            spots,
-            picked,
-            _heard(texts, texts),
-            background=background,
-        )
-        return sides, params["ear_record"]
-
-    unguarded = run(None)
-
-    assert unguarded[0] == ("transcript",) * 4
-    assert run(background) == unguarded

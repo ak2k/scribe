@@ -939,7 +939,7 @@ def test_the_pick_help_names_the_guard_and_the_rehear_that_needs_its_names() -> 
     help_text = " ".join(runner.invoke(app, ["pick", "--help"], terminal_width=200).stdout.split())
     unused = "--model and --context are then unused, and --names is read only by --audio."
     assert unused in help_text
-    kept ="Where PICKED's ears kept a spot for a name of --names, --audio needs --names."
+    kept = "Where PICKED's ears kept a spot for a name of --names, --audio needs --names."
     assert kept in help_text
     assert "reheard by --audio with no --names" in help_text
     assert "a name listed in --names, matched as written" in help_text

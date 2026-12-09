@@ -2075,7 +2075,7 @@ def _report_pick(
 
 
 def _replayed(
-    path: Path, recording: str | None, *, hearing_without_context: bool = False
+    path: Path, recording: str | None, *, hearing_without_names: bool = False
 ) -> tuple[list[tuple[float, float, str, str, Side]], str, str, int]:
     """Read the spots and sides PICKED records, and the model, prompt and background behind them.
 
@@ -2096,11 +2096,11 @@ def _replayed(
                 f"--sides-from {path}: its ear_record holds {len(own)} spots "
                 f"where its pick_record holds {len(record)}"
             )
-        # The ears never see the context: without it they flip such a spot again.
-        if hearing_without_context and third_ear.context_kept(picked, path):
+        # The ears never see the names: without them they flip such a spot again.
+        if hearing_without_names and third_ear.context_kept(picked, path):
             raise InputValidationError(
-                f"--sides-from {path}: its ears kept a spot for a --context; "
-                "give that --context with --audio"
+                f"--sides-from {path}: its ears kept a spot for a name of --names; "
+                "give those --names with --audio"
             )
         record = [(*row[:4], side) for row, side in zip(record, own, strict=True)]
     try:
@@ -2121,7 +2121,7 @@ def _hear(
     reference: Transcript,
     picking: Picking,
     audio: Path,
-    context: str | None,
+    names: str | None,
 ) -> tuple[Picking, str, Sequence[Side]]:
     """Deliver the sides rule ear-1 makes of the pick's, or on any failure its own; say which."""
     windows = third_ear.clips(transcript, reference, picking.spots, picking.picked)
@@ -2137,12 +2137,12 @@ def _hear(
     except (EarError, OSError) as exc:
         return picking, f"scribe: no third ear, the pick's readings stand: {exc}", picking.picked
     sides, params = third_ear.vote(
-        transcript, reference, picking.spots, picking.picked, heard, background=context
+        transcript, reference, picking.spots, picking.picked, heard, names=names
     )
     delivered = assemble(transcript, reference, picking.spots, sides, {**picking.params, **params})
-    names, seconds = ", ".join(ear.recognizer.name for ear in heard), params["ear_seconds"]
+    ears, seconds = ", ".join(ear.recognizer.name for ear in heard), params["ear_seconds"]
     line = (
-        f"scribe: third ear heard {len(windows)} spots with {names} in {seconds:g} s; "
+        f"scribe: third ear heard {len(windows)} spots with {ears} in {seconds:g} s; "
         f"{params['ear_to_reference']} flipped to the reference, "
         f"{params['ear_to_transcript']} to the transcript"
     )
@@ -2165,6 +2165,12 @@ def pick_command(
     model: str = typer.Option(DEFAULT_PICK_MODEL, "--model", help="Model the pick is asked for."),
     context: str | None = typer.Option(
         None, "--context", help="Background on the recording. Never added to the transcript."
+    ),
+    names: str | None = typer.Option(
+        None,
+        "--names",
+        help="Comma-separated names, each matched as written, that --audio's ears never flip "
+        "a reading away from. Not sent to the model.",
     ),
     sides_from: Path | None = typer.Option(
         None,
@@ -2209,21 +2215,21 @@ def pick_command(
 
     --sides-from replays the sides the pick chose in PICKED, as they stand,
     with no call; where its ears flipped a spot, only --audio flips it again.
-    --model is then unused, and --context is read only by --audio.
-    Where PICKED's ears kept a spot for a --context, --audio needs a --context.
+    --model and --context are then unused, and --names is read only by --audio.
+    Where PICKED's ears kept a spot for a name of --names, --audio needs --names.
 
     --audio has two recognizers, run on this machine, hear each spot in its
     own clip of AUDIO. A spot takes the reading the pick set aside only where
     both heard that one; never against the guard or the restore, nor away
-    from a reading holding a capitalized word of --context, a name or other
-    term matched as written, that the other lacks, as the recognizers never
-    see it. A spot guarded or restored is not heard.
+    from a reading holding a name listed in --names, matched as written,
+    that the other lacks, as the recognizers never see it. --context guards
+    nothing. A spot guarded or restored is not heard.
     Should they fail, one line says so and the pick's readings stand.
 
     Both inputs' word starts must not decrease. Exit 2 is a bad input, inputs
     that record different audio sha256, a TRANSCRIPT picked before, a PICKED
     whose spots are not these inputs', a PICKED whose ears kept a spot for a
-    --context reheard by --audio with no --context, an AUDIO not TRANSCRIPT's
+    --names name reheard by --audio with no --names, an AUDIO not TRANSCRIPT's
     recording, an unwritable output, or no usable claude CLI, found before any call. Exit 4
     means every call failed; the result is written anyway, with TRANSCRIPT's
     words save where --audio flipped a spot.
@@ -2268,7 +2274,7 @@ def pick_command(
             record, model, version, chars = _replayed(
                 sides_from,
                 recording,
-                hearing_without_context=audio is not None and not (context or "").strip(),
+                hearing_without_names=audio is not None and not (names or "").strip(),
             )
             try:
                 picking = replay_readings(
@@ -2284,7 +2290,7 @@ def pick_command(
                 raise InputValidationError(f"--sides-from {sides_from}: {exc}") from exc
         hearing, delivered = None, picking.picked
         if audio is not None:
-            picking, hearing, delivered = _hear(transcript, reference, picking, audio, context)
+            picking, hearing, delivered = _hear(transcript, reference, picking, audio, names)
         try:
             picking.transcript.dump(plan["--out"])
         except (OSError, ValueError) as exc:
