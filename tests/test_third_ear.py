@@ -333,6 +333,8 @@ def test_a_slot_is_judged_with_the_words_matched_around_its_spot() -> None:
         ("Ill", "Ell", "reference", "Ill", "transcript"),
         ("O'Brian", "O'Brien", "reference", "Siobhan O\u2019Brien", "reference"),
         ("Ed", "IT", "reference", "IT", "reference"),
+        # A listed name guards whatever its case.
+        ("iFone", "iPhone", "reference", "iPhone", "reference"),
     ],
 )
 def test_no_flip_goes_away_from_a_reading_holding_a_listed_name_the_other_lacks(
