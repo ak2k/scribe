@@ -374,11 +374,13 @@ def _in_context(
     before: Sequence[str],
     after: Sequence[str],
     written: Collection[tuple[str, ...]],
+    *,
+    fold: bool = True,
 ) -> list[str]:
     """Normalize a reading with the matched tokens around it, so a number can span its edge.
 
     A run of `written` ("do not") is held as the parts of its contraction, which are no false
-    start.
+    start. With `fold` off, a repeat stays: two readings written apart are compared as said.
     """
     tokens, whole = _spoken_whole(" ".join([*before, *said, *after]))
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
@@ -394,7 +396,7 @@ def _in_context(
         for index in range(len(pieces))
     }
     folded = [_folded(token) for token in tokens]
-    return _without_stutters(folded, own, runs, whole, written)
+    return _without_stutters(folded, own, runs, whole, written) if fold else folded
 
 
 def _fillers_only(said: Sequence[str]) -> bool:
@@ -421,6 +423,11 @@ def alike(
     written = _contracted([*first, *second])
     return _same(
         _in_context(first, before, after, written), _in_context(second, before, after, written)
+    ) or _respaced(
+        # A repeat folds on one side only where the other side's copy is split ("the Nixflake,
+        # the Nixflake" against "the Nix flake, the Nix flake"): as said, they differ in spacing.
+        _in_context(first, before, after, written, fold=False),
+        _in_context(second, before, after, written, fold=False),
     )
 
 
@@ -428,20 +435,29 @@ _ARTICLES = frozenset({"a", "an", "the"})
 
 
 def _respaced(first: Sequence[str], second: Sequence[str]) -> bool:
-    """Whether two readings differ only in one word written apart ("everyday", "every day").
+    """Whether two readings differ only in words written apart ("everyday", "every day").
 
-    The same letters split at another boundary ("an ice", "a nice") can be other words,
-    and so can a word split off as an article ("therapist", "the rapist"): a split side
-    holding "a", "an" or "the" is no respacing.
+    Each place they differ is one token on one side against tokens that join to it on the
+    other, matched words between places allowed: MERGE_GAP joins two places one matched
+    word apart into one spot. The same letters split at another boundary ("an ice",
+    "a nice") can be other words, and so can a word split off as an article ("therapist",
+    "the rapist"): a split side holding "a", "an" or "the" is no respacing.
     """
     one, other = list(first), list(second)
-    while one and other and one[0] == other[0]:
-        del one[0], other[0]
-    while one and other and one[-1] == other[-1]:
-        del one[-1], other[-1]
-    if "".join(one) != "".join(other) or min(len(one), len(other)) > 1:
-        return False
-    return not _ARTICLES.intersection(max(one, other, key=len))
+    i = j = 0
+    while i < len(one) and j < len(other):
+        if one[i] == other[j]:
+            i, j = i + 1, j + 1
+            continue
+        # One token against the tokens that join to it, whichever side is split.
+        places = [(one[i : i + n], other[j : j + 1]) for n in range(2, len(one) - i + 1)] + [
+            (one[i : i + 1], other[j : j + n]) for n in range(2, len(other) - j + 1)
+        ]
+        place = next((p for p in places if "".join(p[0]) == "".join(p[1])), None)
+        if place is None or _ARTICLES.intersection(max(place, key=len)):
+            return False
+        i, j = i + len(place[0]), j + len(place[1])
+    return i == len(one) and j == len(other)
 
 
 @dataclass(frozen=True)
@@ -557,7 +573,7 @@ def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Sp
     Returns:
         The spots, disjoint and in order on both sides, each holding words of
         both. Readings the same once normalized, with up to CONTEXT_TOKENS
-        matched tokens on each side, are left out: equal, or one word written
+        matched tokens on each side, are left out: equal, or words written
         apart on the other side (never split off as "a", "an" or "the"). So is a
         spot where either side holds only fillers other than "like".
 
