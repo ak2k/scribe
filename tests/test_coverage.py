@@ -523,6 +523,18 @@ def test_a_run_whose_every_start_is_held_stays_where_it_was() -> None:
     assert (filled.words, fill.retimed) == (own, ())
 
 
+def test_a_run_heard_after_the_word_past_it_stays_where_it_was() -> None:
+    # The reference heard the run after "x", which stays: every start would wait at x's start.
+    own = _said(("alpha", 0.0), ("one", 5.0), ("two", 6.0), ("three", 7.0), ("x", 10.0))
+    own += _said(("omega", 30.0))
+    heard = _heard(("alpha", 0.0), ("x", 10.0), ("one", 15.0), ("two", 16.0), ("three", 17.0))
+    heard += _heard(("omega", 30.0))
+
+    filled, fill = fill_holes(_transcript(own, duration=31.0), _transcript(heard))
+
+    assert (filled.words, fill.retimed) == (own, ())
+
+
 def test_words_lined_up_by_one_shared_token_each_stay() -> None:
     # Each of "one", "two", "three" matches alone, between words the reference does not have.
     own = _said(("alpha", 0.0), ("u", 1.0), ("one", 2.0), ("x", 3.0), ("two", 4.0))
