@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the test suite at -vv, where pytest prints mappings whole, and fails if
+# Runs the test suite at -vv -rA, where pytest prints mappings whole and shows a
+# passing test's captured output (addopts' -ra alone hides it), and fails if
 # a canary secret tests/conftest.py sets for every test appears anywhere in
 # the output: whatever printed it would print a real key the same way. The
 # output is shown only once the scan finds no canary, since output that holds
@@ -18,8 +19,8 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
 status=0
-echo "check-canary: running pytest -vv; its output follows once scanned"
-uv run pytest -vv "$@" >"$log" 2>&1 || status=$?
+echo "check-canary: running pytest -vv -rA; its output follows once scanned"
+uv run pytest -vv -rA "$@" >"$log" 2>&1 || status=$?
 
 for canary in "${CANARIES[@]}"; do
   found=0
