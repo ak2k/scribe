@@ -353,11 +353,12 @@ def _seam_cut(
     seam: float,
     heard: float,
     anchor_starts: Sequence[float],
-) -> tuple[int, set[int], set[int]] | None:
+) -> tuple[int, set[int], set[int], set[int]] | None:
     # The first anchor, in anchor order, that a token of each chunk is timed by and that starts
     # at or after the seam cuts the pair in reply order. The words both chunks said before the
     # cut are the earlier chunk's to time, whichever side of the seam they fall on: returned are
-    # the earlier chunk's cut and the positions of those words in each chunk.
+    # the earlier chunk's cut, the positions of those words in each chunk, and the positions
+    # before the cut, timed by an anchor word, of words the later chunk did not say before its cut.
     own: dict[int, int] = {}
     other: dict[int, int] = {}
     for rows, seen in ((mine, own), (theirs, other)):
@@ -384,7 +385,12 @@ def _seam_cut(
         for at in copies.get(mine[position][1], [])
         if early[position][0] < later[at][1] and later[at][0] < early[position][1]
     ]
-    return cut, {position for position, _ in pairs}, {at for _, at in pairs}
+    unsaid = {
+        position
+        for position in range(cut)
+        if mine[position][2] >= 0 and mine[position][1] not in copies
+    }
+    return cut, {position for position, _ in pairs}, {at for _, at in pairs}, unsaid
 
 
 def _kept(
@@ -414,8 +420,10 @@ def _kept(
                 continue
             if into is not None and position in into[2]:
                 continue
+            # A word only this chunk said, before its cut, is this chunk's to time at any time.
+            alone = out is not None and position in out[3]
             handed_on = out is not None and position in out[1]
-            if first <= start and (handed_on or start < last):
+            if first <= start and (handed_on or alone or start < last):
                 timed.append((start, token))
     return timed
 
@@ -433,7 +441,9 @@ def retime(
     tokens timed inside its own half of the overlaps with its neighbors, except at a seam
     where both chunks time a token by the same anchor word at or after it: the first such
     anchor cuts the pair in reply order, and a word both chunks said between the later chunk's
-    start and the cut is timed by the earlier chunk alone. Gemini's own segment times are not used.
+    start and the cut is timed by the earlier chunk alone, and so is a word before the cut that
+    the later chunk did not say before its cut and an anchor word times, even past the earlier
+    chunk's own half of the overlap. Gemini's own segment times are not used.
 
     Args:
         chunks: The windows the replies answer, in order.
