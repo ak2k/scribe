@@ -252,8 +252,8 @@ class Merged:
     """The keyterms of one dictation, and how many and which each source gave.
 
     `names` lists each source's terms in the order they are sent, less any that
-    holds, ignoring case and between non-word characters, a merged session's id,
-    cwd or title.
+    holds, ignoring case and between non-word characters, the id, cwd or title of
+    a merged or `known` session.
     """
 
     terms: tuple[str, ...]
@@ -294,6 +294,7 @@ def merge(
     static: Sequence[str],
     sources: Sequence[tuple[str, Sequence[SessionBlock]]],
     focused: tuple[str, SessionBlock] | None = None,
+    known: Sequence[SessionBlock] = (),
 ) -> Merged:
     """Static terms whole, then the focused block's, then terms the blocks take by turns.
 
@@ -301,7 +302,7 @@ def merge(
     blocks are its live ones; `focused`, a source's name and the block of the
     session being dictated into, may have expired. The turns' terms are listed
     newest rank first. Repeats and terms xAI would refuse are skipped; the list
-    ends at `MAX_KEYTERMS`.
+    ends at `MAX_KEYTERMS`. `known` are the other blocks of the same read.
     """
     taken = dict.fromkeys(static)
     owners: dict[str, str] = {}
@@ -343,8 +344,8 @@ def merge(
     for _, block in live:
         listed.update((term, None) for term in block.terms if term in chosen)
     # A kept record must hold no session's id, cwd or tab title, not even inside a term.
-    blocks = [*live, *([focused] if focused is not None else [])]
-    hidden = {v.casefold() for _, b in blocks for v in (b.session_id, b.cwd, *b.titles) if v}
+    blocks = [*(b for _, b in live), *([focused[1]] if focused is not None else []), *known]
+    hidden = {v.casefold() for b in blocks for v in (b.session_id, b.cwd, *b.titles) if v}
     names: dict[str, list[str]] = {name: [] for name in counts}
     for term in listed:
         if term in owners and not _holds(term, hidden):
@@ -382,7 +383,9 @@ class SessionTerms:
             picked = await self.focus.pick(recent)
             focused = None if picked.block is None else (LOCAL_NAME, picked.block)
         live = [(source.name, blocks) for source, (blocks, _) in reads]
-        merged = merge(static.terms, live, focused)
+        # An expired block still names a session whose title a live block's term can repeat.
+        known = [block for _, (_, recent) in reads for block in recent]
+        merged = merge(static.terms, live, focused, known)
         use = (
             FocusUse("off", merged.focused, "off")
             if picked is None

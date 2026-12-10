@@ -180,6 +180,17 @@ def test_merge_names_no_term_holding_a_sessions_cwd_or_id_as_a_path_part() -> No
     assert merged.names == {"box-a": ["/work/ProjectAtlas2/notes.py", "a.py"]}
 
 
+def test_names_keep_no_term_that_is_an_expired_sessions_title_in_the_same_read() -> None:
+    live = _titled("live", NOW - timedelta(minutes=1), ["ArchiveDesk", "kept_l"], "A tab")
+    gone = _titled("gone", NOW - timedelta(hours=2), ["old_g"], "ArchiveDesk")
+    sessions = SessionTerms([_local(live, gone)], clock=lambda: NOW)
+
+    _, merged, _ = anyio.run(sessions.merged_vocab, Vocab(terms=(), aliases=()))
+
+    assert merged.terms == ("ArchiveDesk", "kept_l")
+    assert merged.names == {LOCAL_NAME: ["kept_l"]}
+
+
 def test_merge_cuts_at_100_keeping_every_static_term() -> None:
     static = [f"static_{n}" for n in range(90)]
     sources = [("local", [_block("a", NOW, [f"session_{n}" for n in range(60)])])]
