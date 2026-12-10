@@ -174,10 +174,15 @@ def test_merge_names_no_term_holding_a_sessions_cwd_or_id_as_a_path_part() -> No
     atlas = SessionBlock(
         "s-atlas", NOW, NOW + timedelta(minutes=30), terms, "/work/ProjectAtlas", ("A tab",)
     )
+    # A blank cwd or title is in every term, yet names nothing.
+    blank = SessionBlock("s-blank", NOW, NOW + timedelta(minutes=30), ("./run.sh",), "", ("",))
 
-    merged = merge([], [("box-a", [atlas])])
+    merged = merge([], [("box-a", [atlas]), ("box-b", [blank])])
 
-    assert merged.names == {"box-a": ["/work/ProjectAtlas2/notes.py", "a.py"]}
+    assert merged.names == {
+        "box-a": ["/work/ProjectAtlas2/notes.py", "a.py"],
+        "box-b": ["./run.sh"],
+    }
 
 
 def test_names_keep_no_term_that_is_an_expired_sessions_title_in_the_same_read() -> None:
