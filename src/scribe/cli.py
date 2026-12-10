@@ -2794,13 +2794,21 @@ def call_finish_command(
         metavar="DIR",
         help="The folder to move both stems into. Default: leave them where they are.",
     ),
+    receipt: Path | None = typer.Option(
+        None,
+        "--receipt",
+        metavar="FILE",
+        hidden=True,
+        help="The call's published receipt, which call-sweep passes.",
+    ),
 ) -> None:
     """Finish a call: publish its stems, transcribe both, merge them and write the turns.
 
     Publishes the pair as call-publish does, then transcribes the mic stem with
     --no-diarize and the app stem with the defaults, merges the two transcripts
     and runs turns on the merged file. Exits 0 when every step succeeds, or at
-    once when "<mic stem>.merged.json" is a file newer than the mic stem. Exits 3,
+    once when "<mic stem>.merged.json" is a file newer than the mic stem or, for a
+    call call-sweep finishes, newer than its "*.published.json" receipt. Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
     step when a transcript or the merged file it would write is a directory, a
     stem, or the other's path. A publish that fails
@@ -2812,7 +2820,7 @@ def call_finish_command(
     wordless pair whose publish failed.
     """
     # Imported here so no other command pays for what it loads.
-    from scribe import call_publish  # noqa: PLC0415  # see above
+    from scribe import call_publish, call_sweep  # noqa: PLC0415  # see above
 
     configure()
     try:
@@ -2825,10 +2833,8 @@ def call_finish_command(
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
     try:
-        merged = mic_path.with_suffix(".merged.json")
-        found = merged.stat()
         # Only a file is a merge's output; anything else there is refused below.
-        skip = stat.S_ISREG(found.st_mode) and found.st_mtime_ns > mic_path.stat().st_mtime_ns
+        skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
     # A stem with no name, or a missing file, is not merged: the mic transcribe
     # reports what is wrong with it.
     except (OSError, ValueError):
@@ -2944,10 +2950,10 @@ def call_sweep_command(
     A pair of "Call * mic.mp4" and "... app.mp4" stems whose mic stem was last
     modified at least 10 min ago is finished with --to, unless the call-watch marker of
     --session says its recording is on. A "*.published.json" receipt at most 7 days
-    old whose published mic stem has no "<mic stem>.merged.md" newer than it is
-    finished with its published paths. When the mic stem call-finish leaves has
-    a merged.json newer than it and no merged.md newer than it, turns runs on
-    that merged.json. After a stranded pair publishes and its call-finish
+    old whose published mic stem has no "<mic stem>.merged.md" newer than it or the
+    receipt is finished with its published paths. When the mic stem call-finish
+    leaves has a merged.json newer than it or the receipt and no merged.md newer
+    than either, turns runs on that merged.json. After a stranded pair publishes and its call-finish
     succeeds, the transcripts, merged.json and merged.md a failed publish left
     beside it are removed. One call's failure is logged, keeps those files, and
     the sweep goes on. Exits 0, or 2 when FOLDER cannot be listed.
@@ -2993,6 +2999,7 @@ def call_sweep_command(
                 mic_path=job.mic,
                 app_path=job.app,
                 to=to if job.stranded else None,
+                receipt=job.receipt,
             )
             # call-finish skips a call whose merge is done, so turns it left undone are run here.
             if call_sweep.unrendered(job):
