@@ -32,6 +32,7 @@ from scribe.errors import (
     InputValidationError,
     PublishBusyError,
 )
+from scribe.schema import Engine, Source, Transcript
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -1814,3 +1815,53 @@ def test_call_sweep_exits_2_on_a_folder_under_an_unknown_user(tmp_path: Path) ->
 
     assert result.exit_code == 2, result.output
     assert f"cannot list {folder}" in result.stderr
+
+
+def test_call_sweep_does_not_finish_again_a_call_neither_of_whose_transcripts_has_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    recorded(rec)
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    transcribed: list[Path] = []
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        transcribed.append(audio_path)
+        Transcript(
+            source=Source(kind="audio", ref=audio_path.name),
+            engine=Engine(name="xai-stt", params={"diarize": diarize}),
+            duration=20.0,
+            text="",
+            words=[],
+        ).dump(audio_path.with_suffix(".transcript.json"))
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe)
+    _steps(monkeypatch, "turns")
+
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert "neither has words" in first.output
+    assert transcribed == [out / MIC, out / APP]
+
+    second = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert second.exit_code == 0, second.output
+    assert transcribed == [out / MIC, out / APP]
+
+
+def test_call_finish_says_in_its_help_and_the_readme_that_a_wordless_call_leaves_a_merged_md() -> (
+    None
+):
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    doc = inspect.getdoc(scribe_cli.call_finish_command) or ""
+
+    assert (
+        "A call whose two transcripts both have no words exits 2 at its merge, but `call-finish` "
+        "first writes a one-line `.merged.md` saying so, which ends its retries."
+    ) in " ".join(readme.split())
+    assert (
+        'When neither transcript has words, "<mic stem>.merged.md" is written first, holding one '
+        "line that says so, and merge then refuses with exit 2 as before"
+    ) in " ".join(doc.split())
