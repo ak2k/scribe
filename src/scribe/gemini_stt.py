@@ -435,10 +435,14 @@ def retime(
     """
     anchor_tokens: list[str] = []
     anchor_starts: list[float] = []
+    # A seam knows an anchor word by its first token, whichever of its tokens a chunk matched.
+    anchor_heads: list[int] = []
     for word in anchor:
+        head = len(anchor_tokens)
         for token in norm_tokens(word.text):
             anchor_tokens.append(token)
             anchor_starts.append(word.start)
+            anchor_heads.append(head)
     rows: list[list[tuple[float, str, int]]] = []
     bounds: list[tuple[float, float]] = []
     overlap = CHUNK_SECONDS - STEP_SECONDS
@@ -465,7 +469,8 @@ def retime(
             earlier = after < len(aligned) and moved[aligned[after]] < pairs[aligned[after]]
             use = moved if later or earlier else pairs
             start = _token_time(position, use, aligned, starts, keep_start)
-            rows[-1].append((start, token, low + use[position] if position in use else -1))
+            tied = anchor_heads[low + use[position]] if position in use else -1
+            rows[-1].append((start, token, tied))
     timed = _kept(rows, chunks, bounds, anchor_starts)
     timed.sort(key=lambda item: item[0])
     return [Word(text=token, start=start, end=start) for start, token in timed]

@@ -1060,6 +1060,12 @@ def test_retime_keeps_a_seam_word_each_chunk_matched_to_another_anchor_word() ->
             ],
             id="earlier-chunk-interpolated-it-before-the-later-chunk",
         ),
+        pytest.param(
+            [["Ready. Well, bye."], ["Well, bye now."]],
+            [("ready", 594.2), ("bye-bye", 599.0), ("now", 599.3)],
+            [("ready", 594.2), ("well", 596.6), ("bye", 599.0), ("now", 599.3)],
+            id="each-chunk-tied-another-part-of-a-hyphenated-anchor-word",
+        ),
     ],
 )
 def test_retime_times_a_word_both_chunks_said_before_the_cut_once(
