@@ -17,6 +17,8 @@ from itertools import groupby
 from typing import TYPE_CHECKING
 
 from scribe.curated import fill_ranges
+from scribe.errors import InputValidationError
+from scribe.pick import recorded_diarized
 from scribe.schema import Engine, Source, Track, Transcript, Word
 from scribe.vote import word_key
 
@@ -36,6 +38,8 @@ MIC, APP = 0, 1
 # Each track's fill ranges, apart, so a recovered-speech note marks only that track's turns.
 MIC_FILL, APP_FILL = "merge_mic_fill_ranges", "merge_app_fill_ranges"
 _UNRESOLVED = "fill_unresolved_ranges"
+# The key `pick` records on a transcript whose speakers it restored.
+_DIARIZED = "pick_diarized"
 
 
 @dataclass(frozen=True)
@@ -153,7 +157,8 @@ def merge_tracks(
     `offset`, how much later the mic runs than the app, is taken off.
 
     Raises:
-        InputValidationError: a side's fill record is malformed.
+        InputValidationError: a side's fill record is malformed, or the app side's
+            pick_diarized is not true or false.
 
     """
     mic_words, mic_order, mic_moved = _sorted(mic.transcript.words)
@@ -196,6 +201,13 @@ def merge_tracks(
     for key, side, held in ((MIC_FILL, mic, kept), (APP_FILL, app, placed)):
         if (recovered := _recovered(side, held)) is not None:
             params[key] = recovered
+    # A pick that restored every app word leaves none with a speaker; turns reads this
+    # to call that side unattributed, not one known speaker.
+    try:
+        if recorded_diarized(app.transcript.engine.params):
+            params[_DIARIZED] = True
+    except InputValidationError as exc:
+        raise InputValidationError(f"{app.path}: {exc}") from exc
     if (unresolved := _union(mic, app, _UNRESOLVED)) is not None:
         params[_UNRESOLVED] = unresolved
     durations = [
