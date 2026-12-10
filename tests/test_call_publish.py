@@ -1923,3 +1923,39 @@ def test_call_finish_writes_no_wordless_note_over_a_stem_at_its_path(
     assert result.exit_code == 2, result.output
     assert "neither has words" in result.output
     assert {path: path.read_bytes() for path in (mic, far)} == kept
+
+
+def test_call_sweep_runs_turns_on_a_call_a_rerun_heard_words_in_after_its_wordless_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    said: dict[str, str] = {}
+    _transcribes(monkeypatch, said)
+    _steps(monkeypatch, "turns")
+
+    wordless = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert wordless.exit_code == 2, wordless.output
+    assert mic.with_suffix(".merged.md").exists()
+
+    said[MIC] = "hello"
+
+    def turns_fails(input_path: Path) -> None:
+        raise typer.Exit(2)
+
+    monkeypatch.setattr(scribe_cli, "turns", turns_fails)
+
+    heard = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert heard.exit_code == 2, heard.output
+    calls = _steps(monkeypatch, "turns")
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert [(name, args["input_path"]) for name, args in calls] == [
+        ("turns", mic.with_suffix(".merged.json"))
+    ]

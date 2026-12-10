@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
@@ -2850,6 +2850,9 @@ def call_finish_command(
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
 
 
+_WORDLESS_NOTE = b"Neither side of this call has words, so there is nothing to merge.\n"
+
+
 def _mark_wordless_call(
     mic_path: Path, app_path: Path, mic_transcript: Path, app_transcript: Path
 ) -> None:
@@ -2857,8 +2860,8 @@ def _mark_wordless_call(
 
     A call with no words never gets a merged.json or turns, so without this file call-sweep
     would finish it again at every stop for the length of a receipt. Either transcript
-    unreadable, either holding a word, or the note's path being a file the call reads or
-    writes leaves it to merge to report.
+    unreadable, or the note's path being a file the call reads or writes, leaves it to merge
+    to report. When either transcript holds a word, a note an earlier run left is removed.
     """
     marker = mic_path.with_suffix(".merged.md")
     try:
@@ -2879,15 +2882,29 @@ def _mark_wordless_call(
     except AppError:
         return
     if not wordless:
+        # Left in place, it would tell call-sweep that the turns of this call are written.
+        if _holds_wordless_note(marker):
+            with suppress(OSError):
+                marker.unlink()
         return
     try:
-        marker.write_text(
-            "Neither side of this call has words, so there is nothing to merge.\n",
-            encoding="utf-8",
-        )
+        marker.write_bytes(_WORDLESS_NOTE)
     # An unwritable marker costs only a later retry; merge reports the call's own failure.
     except OSError:
         return
+
+
+def _holds_wordless_note(path: Path) -> bool:
+    try:
+        found = path.stat()
+        # Sized first, so a recording or a FIFO at the path is never read.
+        return (
+            stat.S_ISREG(found.st_mode)
+            and found.st_size == len(_WORDLESS_NOTE)
+            and path.read_bytes() == _WORDLESS_NOTE
+        )
+    except OSError:
+        return False
 
 
 @app.command(name="call-sweep")
