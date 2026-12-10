@@ -41,33 +41,6 @@ _EDGES = re.compile(r"^[\W_]+|[\W_]+$")
 # A possessive names what its stem names, punctuation at the stem's end aside
 # as at a word's: "Keigo's" is the name "Keigo", and "J.R.'s" the name "J.R.".
 _POSSESSIVE = re.compile(r"(?<=\w)[\W_]*'s$", re.IGNORECASE)
-# Capitalized only as "I", opening a sentence or in a title, these name nothing.
-# Where one could be a name or term instead, the guard stays: a word whose stem
-# is two or more capitals (US, IT's) is never one of them, and a word that is
-# also a common given name, month or product (Will, May, Can, Per, Till, One) is
-# left out.
-_FUNCTION = frozenset(
-    {"a", "an", "the", "this", "that", "these", "those", "my", "our", "your", "his", "her"}
-    | {"its", "their", "some", "any", "each", "every", "all", "both", "no"}
-    | {"other", "another", "either", "neither", "such", "many", "most", "several"}
-    | {"i", "me", "we", "us", "you", "he", "him", "she", "it", "they", "them", "there"}
-    | {"who", "whom", "whose", "what", "which", "everyone", "someone", "nobody"}
-    | {"myself", "yourself", "himself", "herself", "itself", "ourselves", "yourselves"}
-    | {"themselves"}
-    | {"and", "or", "but", "nor", "so", "yet", "if", "as", "because", "while", "when", "where"}
-    | {"how", "why", "though", "although", "since", "until", "unless", "whether", "than", "once"}
-    | {"at", "by", "for", "from", "in", "of", "on", "to", "with", "about", "after", "before"}
-    | {"during", "into", "over", "under", "through", "between", "without"}
-    | {"among", "within", "upon", "across", "against", "around"}
-    | {"am", "is", "are", "was", "were", "be", "been", "do", "does", "did", "has", "have", "had"}
-    | {"would", "should", "could", "must", "shall", "might", "not"}
-    | {"let", "lets", "here", "heres"}
-    # Negatives typed without the apostrophe; an "nt" ending alone would take Grant.
-    | {"cannot", "cant", "dont", "wont", "didnt", "doesnt", "isnt", "arent", "wasnt", "werent"}
-    | {"havent", "hasnt", "hadnt", "wouldnt", "couldnt", "shouldnt", "aint"}
-)
-# A clitic makes neither a function word ("We're") nor an acronym ("IT's") a name.
-_CLITIC = re.compile(r"(?:n't|'(?:s|m|re|ll|ve|d))$", re.IGNORECASE)
 
 Verdict = Literal["transcript", "reference", "third"]
 
@@ -194,15 +167,13 @@ def deliver(side: Side, verdicts: Sequence[Verdict | None], *, guard: bool, rest
     return side if (guard if aside == "reference" else restore) else aside
 
 
-def guard_words(background: str | None) -> frozenset[str]:
-    """Return the names and terms of `background`, each as written, punctuation aside.
+def guard_words(names: str | None) -> frozenset[str]:
+    """Return the words of `names`, a comma-separated list, each as written, punctuation aside.
 
-    They are the words the recognizers cannot know, which both engines
-    capitalize: its capitalized words, function words aside.
+    They are the names the operator lists, which the recognizers cannot know;
+    no other word guards a reading.
     """
-    return frozenset(
-        word for word in _written(background or "") if word[0].isupper() and not _function(word)
-    )
+    return frozenset(word for name in (names or "").split(",") for word in _written(name))
 
 
 def vote(
@@ -212,12 +183,12 @@ def vote(
     picked: Sequence[Side],
     heard: Sequence[Heard],
     *,
-    background: str | None = None,
+    names: str | None = None,
 ) -> tuple[tuple[Side, ...], dict[str, float | int | bool | str]]:
     """Apply rule ear-1 at `spots`, `heard` holding each recognizer's text of every `clips` clip.
 
-    The recognizers never see `background`, the pick's: no spot is flipped
-    away from a reading holding a name or term of it (`guard_words`) that the
+    The recognizers never see `names`, a comma-separated list: no spot is
+    flipped away from a reading holding a word of it (`guard_words`) that the
     other reading does not hold, each word compared as written and again with
     a possessive "'s" dropped, punctuation aside and a curly apostrophe a
     straight one.
@@ -227,12 +198,12 @@ def vote(
         rule, the recognizers, what they ran on, the pad, their seconds, the
         flips each way, and ear_record, each spot as [the pick's side, each
         recognizer's slot or null, each one's verdict or null], then
-        "context" where the background kept the pick's side.
+        "context" where `names` kept the pick's side.
 
     """
     said, other = transcript.words, reference.words
     contexts = spot_contexts(said, other)
-    named = guard_words(background)
+    named = guard_words(names)
     # Each recognizer's texts are of the spots heard, in order.
     at = 0
     sides: list[Side] = []
@@ -306,7 +277,7 @@ def own_sides(transcript: Transcript, path: Path) -> list[Side] | None:
 
 
 def context_kept(transcript: Transcript, path: Path) -> bool:
-    """Whether `transcript`'s ear_record, read from `path`, has a spot a --context kept."""
+    """Whether `transcript`'s ear_record, read from `path`, has a spot a --names kept."""
     return any(row[-1] == "context" for row in _rows(transcript, path) or [])
 
 
@@ -314,23 +285,10 @@ def _holds(reading: Sequence[str], other: Sequence[str], words: frozenset[str]) 
     """Whether `reading` holds one of `words` that `other` lacks, as written or all stemmed."""
     mine, theirs = _written(" ".join(reading)), _written(" ".join(other))
     # Stemming only the readings loses a hold between "Keigo" and "Keigo's";
-    # stemming only `words` holds "Joe" against the background's own "Joe's".
+    # stemming only `words` holds "Joe" against a listed name's own "Joe's".
     return not words.isdisjoint(mine - theirs) or not _stems(words).isdisjoint(
         _stems(mine) - _stems(theirs)
     )
-
-
-def _function(word: str) -> bool:
-    """Whether `word`, capitalized, is a function word rather than a name or term."""
-    stem, negative = word, False
-    # Clitics stack ("Shouldn't've").
-    while clitic := _CLITIC.search(stem):
-        negative = negative or clitic[0].lower() == "n't"
-        stem = stem[: clitic.start()]
-    if len(stem) > 1 and stem.isupper():
-        return False
-    # Every n't contraction is an auxiliary and "not", whatever its stem ("Can't").
-    return negative or stem.lower() in _FUNCTION
 
 
 def _written(text: str) -> set[str]:
@@ -338,7 +296,7 @@ def _written(text: str) -> set[str]:
 
     A curly apostrophe is taken for the straight one.
     """
-    # A pasted background may carry the curly one where the engines write it straight.
+    # A pasted list of names may carry the curly one where the engines write it straight.
     folded = text.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
     return {bare for word in folded.split() if (bare := _EDGES.sub("", word))}
 
