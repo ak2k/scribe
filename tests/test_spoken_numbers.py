@@ -207,6 +207,28 @@ def test_a_written_zero_or_decimal_before_a_bare_hundred_matches_its_spoken_form
     assert verify_numbers(before, after) == NumberDiff(checked=1)
 
 
+def test_a_written_whole_number_before_hundred_matches_its_spoken_form() -> None:
+    # "2 thousand" already reads as "two thousand"; "2 hundred" must too.
+    pairs = [
+        ("two hundred people", "2 hundred people"),
+        ("five hundred dollars", "5 hundred dollars"),
+        ("twelve hundred", "12 hundred"),
+    ]
+
+    assert [verify_numbers(before, after) for before, after in pairs] == [NumberDiff(checked=1)] * 3
+
+
+def test_a_unicode_space_before_hundred_reads_as_a_space() -> None:
+    # Every blank digitize reads a bare "hundred" across, not only a no-break space.
+    pairs = [
+        (spoken, f"{written}{blank}hundred")
+        for spoken, written in [("two hundred", "2"), ("one point five hundred", "1.5")]
+        for blank in ["\u2009", "\u202f", "\u3000"]
+    ]
+
+    assert [verify_numbers(before, after) for before, after in pairs] == [NumberDiff(checked=1)] * 6
+
+
 def test_a_hundred_hyphenated_to_the_next_word_after_a_quantifier_is_checked() -> None:
     assert verify_numbers(
         "I brought a few hundred-dollar bills", "I brought a few bills"
