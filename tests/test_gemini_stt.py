@@ -1042,6 +1042,12 @@ def test_retime_does_not_double_a_word_the_later_chunk_also_said_past_the_seam()
             [("please", 594.4), ("follow", 599.4), ("up", 599.4)],
             id="at-its-cut-tied-to-another-token-of-the-cut-anchor-word-is-not-doubled",
         ),
+        pytest.param(
+            [["X. Well, ship it. Well."], ["Ship it. Well."]],
+            [("x", 594.2), ("well", 598.5), ("ship", 599.0), ("it", 599.3)],
+            [("x", 594.2), ("well", 598.5), ("ship", 599.0), ("it", 599.3), ("well", 599.6)],
+            id="also-said-after-the-earlier-chunk-cut-keeps-the-earlier-copy",
+        ),
     ],
 )
 def test_retime_with_a_word_the_later_chunk_said_after_its_cut(
