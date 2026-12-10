@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Literal, assert_never, cast
 
 import pytest
 import typer
+from structlog.testing import capture_logs
 from typer.models import ParameterInfo
 from typer.testing import CliRunner
 
@@ -163,6 +164,19 @@ def test_without_a_folder_the_stems_stay_and_the_sidecar_lands_beside_them(tmp_p
     }
     assert datetime.fromisoformat(str(car["end"])) == stamp(APP_MTIME_NS // 10**9)
     assert datetime.fromisoformat(str(car["end"])).utcoffset() is not None
+
+
+def test_the_sidecar_log_line_names_a_numbered_call_with_its_number(tmp_path: Path) -> None:
+    # Two recordings of one minute differ only by the number, so the log names that one.
+    mic, far = recorded(
+        tmp_path / "rec", "Call 20261118 0958 mic 2.mp4", "Call 20261118 0958 app 2.mp4"
+    )
+
+    with capture_logs() as logs:
+        publish(mic, far, None, run=ffprobe())
+
+    written = [e for e in logs if e["event"] == "call sidecar written"]
+    assert [e["call"] for e in written] == ["Call 20261118 0958 2"]
 
 
 def test_a_folder_naming_the_stems_own_moves_nothing(tmp_path: Path) -> None:
