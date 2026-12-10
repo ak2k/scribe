@@ -412,6 +412,28 @@ def test_a_fifo_given_as_the_audio_exits_two_not_a_hang(
     assert seen == []
 
 
+def test_a_character_device_given_as_the_audio_exits_two_and_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport, seen = _serve(_reply())
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    monkeypatch.setattr(
+        gemini_stt, "transcribe", partial(gemini_stt.transcribe, run=_runner(), transport=transport)
+    )
+    _anchor(("Hello,", 1.0), ("there.", 1.5)).dump(tmp_path / "anchor.json")
+    out = tmp_path / "out.json"
+
+    # --out: the default destination beside /dev/null is unwritable, a second reason to exit 2.
+    result = cli.invoke(
+        app, ["gemini", "/dev/null", "--anchor", str(tmp_path / "anchor.json"), "--out", str(out)]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert result.output == "scribe: not an audio file: /dev/null\n"
+    assert seen == []
+    assert not out.exists()
+
+
 def test_a_reply_off_its_schema_twice_exits_two_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
