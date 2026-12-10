@@ -158,15 +158,19 @@ _SPOKEN_SIGN = re.compile(
     r"|(?i:negative))"
     rf"(?:[ \t]+|-)(?=(?:{_CURRENCY})?\d)"
 )
+# The blanks digitize reads a bare "hundred" across (spoken_numbers' _BLANK).
+_SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
 # rewrite compares equal and a changed value still differs.
 _AMOUNT = re.compile(
     rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?)"
-    r"(?:(?P<suffix>[kK]|M|B|bn)(?![A-Za-z])|[ \t]+(?P<scale>(?i:thousand|million|billion))\b)?"
+    r"(?:(?P<suffix>[kK]|M|B|bn)(?![A-Za-z])"
+    rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion))\b)?"
     r"(?:[ \t]+(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)?"
 )
 _MULTIPLIERS = {
+    "hundred": 100,
     "k": 1_000,
     "thousand": 1_000,
     "m": 1_000_000,
