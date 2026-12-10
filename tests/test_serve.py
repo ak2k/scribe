@@ -9,10 +9,12 @@ import threading
 import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, cast, override
 
 import anyio
 import anyio.to_thread
+import httpcore
 import httpx
 import pytest
 import stamina
@@ -32,8 +34,16 @@ from tests.voiceink_fixtures import add_words, closed_store, open_store
 from tests.xai_fixtures import xai_payload
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-    from pathlib import Path
+    import ssl
+    from collections.abc import (
+        AsyncIterator,
+        Callable,
+        Container,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
 
     from starlette.types import ASGIApp, Message
 
@@ -94,9 +104,10 @@ def _client(
     host: str = "127.0.0.1:8765",
     sessions: SessionTerms = NO_SESSIONS,
     dictionary: Dictionary | None = None,
+    stt: XaiStt | None = None,
 ) -> httpx.AsyncClient:
     app = create_app(
-        dictation_client(KEY, transport=httpx.MockTransport(xai)),
+        stt or dictation_client(KEY, transport=httpx.MockTransport(xai)),
         _terms(tmp_path, terms),
         session_terms=sessions,
         dictionary=dictionary,
@@ -203,7 +214,7 @@ async def test_session_terms_follow_the_static_terms_newest_session_first(
     assert "A tab" not in (kept / "result.json").read_text(encoding="utf-8")
 
 
-async def test_the_keep_record_holds_no_session_term_only_its_count(tmp_path: Path) -> None:
+async def test_the_keep_record_holds_no_session_id_or_tab_title(tmp_path: Path) -> None:
     heard = ["ordinary", "dictation"]
     payload = {
         "text": " ".join(heard),
@@ -221,11 +232,36 @@ async def test_the_keep_record_holds_no_session_term_only_its_count(tmp_path: Pa
     assert b"unspoken_project" in keyterms
     (kept,) = _kept(tmp_path)
     written = (kept / "result.json").read_text(encoding="utf-8")
-    for secret in ("unspoken_project", "kbx25", "b_term", "local_a", "a-s", "local-s", "A tab"):
+    for secret in ("a-s", "local-s", "A tab"):
         assert secret not in written
     result = _json(kept / "result.json")
     assert result["terms"] == ["herdr", "VoiceInk"]
     assert result["session_terms"] == {"local file": 2, "box-a": 2, "box-b": 1}
+
+
+async def test_the_keep_record_holds_the_session_term_names_sent_per_source(
+    tmp_path: Path,
+) -> None:
+    unspoken = _session_file(("a-s", NOW - timedelta(minutes=1), ["kbx25", "unspoken_project"]))
+    sessions = _sessions(tmp_path, **{**_two_hosts(), "box-a": Ssh(unspoken)})
+    async with _client(Xai(), tmp_path, terms="herdr\nVoiceInk\n", sessions=sessions) as client:
+        await _post(client)
+
+    (kept,) = _kept(tmp_path)
+    result = _json(kept / "result.json")
+    assert result["session_terms"] == {"local file": 2, "box-a": 2, "box-b": 1}
+    assert result.get("session_term_names") == {
+        "local file": ["local_a", "local_b"],
+        "box-a": ["kbx25", "unspoken_project"],
+        "box-b": ["b_term"],
+    }
+
+
+def test_the_readme_says_the_keep_record_holds_the_session_term_names() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+
+    assert "`session_term_names`" in readme
+    assert "never which" not in readme
 
 
 async def test_session_terms_are_snapped_like_static_terms(tmp_path: Path) -> None:
@@ -291,6 +327,7 @@ async def test_the_request_log_line_counts_session_terms_and_names_none(tmp_path
     assert "A tab" not in repr(logs)
 
 
+KEPT_TERM = "secret_term"
 FOCUS_SECRETS = ("Secret tab title", "secret tab title", "secret-session", "secret_term", "/secret")
 
 
@@ -339,8 +376,10 @@ async def test_a_focus_hit_leads_the_keyterms_and_is_recorded_by_verdict_and_cou
         "source": "ghostty",
     }
     written = (kept / "result.json").read_text(encoding="utf-8")
+    # The term itself is kept by design; the title, session id and cwd are not.
+    assert KEPT_TERM in cast("dict[str, list[str]]", result["session_term_names"])["local file"]
     for secret in (*FOCUS_SECRETS, str(tmp_path / "tab-cwd")):
-        assert secret not in written
+        assert secret == KEPT_TERM or secret not in written
         assert secret not in health.text
         assert secret not in repr(logs)
 
@@ -406,8 +445,9 @@ async def test_a_herdr_hit_leads_the_keyterms_and_logs_its_source_but_nothing_of
         "source": "herdr",
     }
     written = (kept / "result.json").read_text(encoding="utf-8")
+    assert KEPT_TERM in cast("dict[str, list[str]]", result["session_term_names"])["local file"]
     for secret in (*FOCUS_SECRETS, SENTINEL, str(tmp_path / "tab-cwd")):
-        assert secret not in written
+        assert secret == KEPT_TERM or secret not in written
         assert secret not in health.text
         assert secret not in repr(logs)
 
@@ -1076,6 +1116,161 @@ async def test_audio_that_cannot_be_sent_is_a_502_naming_no_path_and_is_still_ke
     assert "cannot read audio file" in str(_json(kept / "result.json")["cause"])
 
 
+async def test_session_term_names_are_kept_only_when_the_request_reached_xai(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lost(_path: anyio.Path, _data: bytes) -> int:
+        return 0
+
+    async def full(_path: anyio.Path, _data: bytes) -> int:
+        raise OSError("no space left on the device")
+
+    xai = Xai(httpx.Response(400, text="bad audio"))
+    async with _client(xai, tmp_path, sessions=_sessions(tmp_path, **_two_hosts())) as client:
+        for write in (lost, full):
+            with monkeypatch.context() as patch:
+                patch.setattr(anyio.Path, "write_bytes", write)
+                assert (await _post(client)).status_code in {500, 502}
+        assert (await _post(client)).status_code == 502
+
+    assert len(xai.seen) == 1
+    sent = [body.decode() for name, body in _fields(xai.seen[0]) if name == "keyterm"]
+    records = sorted(
+        (_json(kept / "result.json") for kept in _kept(tmp_path)),
+        key=lambda record: datetime.fromisoformat(str(record["received_at"])),
+    )
+    counts = {"local file": 2, "box-a": 2, "box-b": 1}
+    assert [record["session_terms"] for record in records] == [counts] * 3
+    none_sent: dict[str, list[str]] = {"local file": [], "box-a": [], "box-b": []}
+    assert [record["session_term_names"] for record in records[:2]] == [none_sent] * 2
+    names = cast("dict[str, list[str]]", records[2]["session_term_names"])
+    assert names == {
+        "local file": ["local_a", "local_b"],
+        "box-a": ["kbx25", "herdr"],
+        "box-b": ["b_term"],
+    }
+    assert sorted(term for terms in names.values() for term in terms) == sorted(sent)
+
+
+class _Busy(httpcore.NetworkBackend):
+    """xAI over an in-memory network: it refuses the connects numbered in `refused`
+    and answers every request with a 503, calling `answered` first."""
+
+    def __init__(self, refused: Container[int], answered: Callable[[], object]) -> None:
+        self.refused = refused
+        self.answered = answered
+        self.connects = 0
+        self.received = b""
+
+    @override
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.NetworkStream:
+        self.connects += 1
+        if self.connects in self.refused:
+            raise httpcore.ConnectError("connection refused")
+        return _BusyStream(self)
+
+
+class _BusyStream(httpcore.NetworkStream):
+    def __init__(self, server: _Busy) -> None:
+        self._server = server
+        self._reply = b""
+
+    @override
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._server.received += buffer
+        self._reply = b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+    @override
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        if self._reply:
+            self._server.answered()
+        reply, self._reply = self._reply, b""
+        return reply
+
+    @override
+    def close(self) -> None:
+        pass
+
+    @override
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        return self
+
+
+@pytest.mark.parametrize(
+    ("refused", "lose_audio", "sent"),
+    [
+        pytest.param(range(1, 9), False, False, id="every-connect-refused"),
+        pytest.param((2,), False, True, id="a-503-then-a-refused-retry"),
+        pytest.param((), True, True, id="a-503-then-a-retry-without-its-audio"),
+    ],
+)
+async def test_session_term_names_are_kept_once_any_attempt_reached_xai(
+    tmp_path: Path,
+    workdirs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: Container[int],
+    lose_audio: bool,
+    sent: bool,
+) -> None:
+    def answered() -> None:
+        for audio in workdirs.glob("*/*") if lose_audio else ():
+            audio.unlink()
+
+    xai = _Busy(refused, answered)
+    monkeypatch.setattr(httpcore, "SyncBackend", lambda: xai)
+    sessions = _sessions(tmp_path, **_two_hosts())
+    async with _client(Xai(), tmp_path, sessions=sessions, stt=dictation_client(KEY)) as client:
+        assert (await _post(client)).status_code == 502
+
+    assert (b'name="keyterm"' in xai.received) is sent
+    (kept,) = _kept(tmp_path)
+    result = _json(kept / "result.json")
+    assert result["session_terms"] == {"local file": 2, "box-a": 2, "box-b": 1}
+    names = {"local file": ["local_a", "local_b"], "box-a": ["kbx25", "herdr"], "box-b": ["b_term"]}
+    assert result["session_term_names"] == (names if sent else {name: [] for name in names})
+
+
+async def test_a_dictation_that_waits_out_its_deadline_for_a_worker_keeps_no_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.serve.XAI_DEADLINE_SECONDS", 0.05)
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    monkeypatch.setattr(limiter, "total_tokens", 1)
+    write = anyio.Path.write_bytes
+    holder = object()
+
+    async def staged(path: anyio.Path, data: bytes) -> int:
+        written = await write(path, data)
+        # The only worker is busy until well after the deadline.
+        await limiter.acquire_on_behalf_of(holder)
+        asyncio.get_running_loop().call_later(0.5, limiter.release_on_behalf_of, holder)
+        return written
+
+    monkeypatch.setattr(anyio.Path, "write_bytes", staged)
+    xai = Xai()
+    async with _client(xai, tmp_path, sessions=_sessions(tmp_path, **_two_hosts())) as client:
+        assert (await _post(client)).status_code == 502
+
+    assert xai.seen == []
+    (kept,) = _kept(tmp_path)
+    result = _json(kept / "result.json")
+    assert "did not answer" in str(result["cause"])
+    assert result["session_terms"] == {"local file": 2, "box-a": 2, "box-b": 1}
+    assert result["session_term_names"] == {"local file": [], "box-a": [], "box-b": []}
+
+
 async def test_pruning_skips_a_link_or_file_named_like_a_kept_dictation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1204,7 +1399,8 @@ async def test_a_slowly_trickled_xai_reply_ends_in_a_502_within_the_cap(
     reply = httpx.Response(200, headers={"content-type": "application/json"}, stream=Trickle())
     started = time.monotonic()
     try:
-        async with _client(Xai(reply), tmp_path) as client:
+        sessions = _sessions(tmp_path, **_two_hosts())
+        async with _client(Xai(reply), tmp_path, sessions=sessions) as client:
             response = await _post(client)
         elapsed = time.monotonic() - started
     finally:
@@ -1213,7 +1409,10 @@ async def test_a_slowly_trickled_xai_reply_ends_in_a_502_within_the_cap(
     assert response.status_code == 502
     assert elapsed < 2
     (kept,) = _kept(tmp_path)
-    assert _json(kept / "result.json")["outcome"] == "xai_failed"
+    result = _json(kept / "result.json")
+    assert result["outcome"] == "xai_failed"
+    # The request went out before the deadline, so its terms count as sent.
+    assert cast("dict[str, list[str]]", result["session_term_names"])["box-b"] == ["b_term"]
 
 
 async def test_missed_deadlines_leave_no_worker_reading_from_xai(
