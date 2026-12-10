@@ -447,16 +447,16 @@ def _hold(source: Path) -> None:
     """
     held = source.parent / HELD
     held.mkdir(exist_ok=True)
+    # A link could lead back here or into the synced folder, so only a real folder holds.
+    if held.is_symlink():
+        raise OSError(errno.ENOTDIR, "published is a link, not a folder", str(held))
     final = held / source.name
-    try:
+    with contextlib.suppress(FileExistsError):
         os.link(source, final)
-    except FileExistsError:
-        # A run that stopped between its link and its unlink finds the same file here.
-        # Only a second name for it in another folder lets the source go: a symlink
-        # at the name, or a `published` that leads back here, names the source itself.
-        second = os.path.samestat(final.lstat(), source.lstat())
-        if not second or held.samefile(source.parent):
-            raise OSError(errno.EEXIST, "another file is held under the name", str(final)) from None
+    # A run that stopped between its link and its unlink finds the same file here;
+    # any other file under the name, a symlink included, keeps the source.
+    if not os.path.samestat(final.lstat(), source.lstat()):
+        raise OSError(errno.EEXIST, "another file is held under the name", str(final))
     source.unlink()
 
 

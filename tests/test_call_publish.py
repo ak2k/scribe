@@ -1897,3 +1897,19 @@ def test_a_published_folder_that_leads_back_to_the_recorder_folder_keeps_the_sou
     publish(mic, far, out, run=ffprobe())
 
     assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == said
+
+
+def test_a_published_link_into_the_synced_folder_keeps_the_sources_where_they_are(
+    tmp_path: Path,
+) -> None:
+    rec = tmp_path / "rec"
+    mic, far = recorded(rec)
+    said = {MIC: mic.read_bytes(), APP: far.read_bytes()}
+    out = tmp_path / "out"
+    (out / "held").mkdir(parents=True)
+    (rec / "published").symlink_to(out / "held")
+
+    publish(mic, far, out, run=ffprobe())
+
+    assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == said
+    assert listing(out / "held") == []
