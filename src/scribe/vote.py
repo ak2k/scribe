@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import bisect
 import heapq
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -18,11 +19,12 @@ from fractions import Fraction
 from itertools import groupby
 from typing import TYPE_CHECKING, Literal
 
+from scribe.errors import InputValidationError
 from scribe.gaps import MIN_DROP_SECONDS, MIN_DROP_WORDS, find_holes
 from scribe.schema import Engine, Transcript, Word
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from scribe.gaps import Hole
 
@@ -579,6 +581,21 @@ def vote_words(
     return _placed(_cast_votes(backbone, primary, secondary), backbone, _audio_end(backbone))
 
 
+def recorded_diarized(params: Mapping[str, float | int | bool | str]) -> bool:
+    """Return the pick_diarized `assemble` recorded in `params`, false where there is none.
+
+    Raises:
+        InputValidationError: It is there but is not true or false.
+
+    """
+    recorded = params.get("pick_diarized", False)
+    if not isinstance(recorded, bool):
+        raise InputValidationError(
+            f"its pick_diarized is {json.dumps(recorded)}, not true or false"
+        )
+    return recorded
+
+
 def vote_transcripts(
     backbone: Transcript, primary: Transcript, secondary: Transcript
 ) -> Transcript:
@@ -590,12 +607,15 @@ def vote_transcripts(
         A transcript with the backbone's source, language and duration, the
         voted words, and no turns: voting precedes the turns stage. Its engine
         params count the words inserted, those of them with no speaker, and the
-        backbone words respelled.
+        backbone words respelled, and carry the backbone's pick_diarized when
+        it records true.
 
     Raises:
         ValueError: A hypothesis word starts before the word ahead of it.
+        InputValidationError: The backbone's pick_diarized is not true or false.
 
     """
+    diarized = recorded_diarized(backbone.engine.params)
     sequence = _cast_votes(backbone.words, primary.words, secondary.words)
     # One uninserted word per backbone word, in the backbone's order.
     kept = [word for word, inserted in sequence if not inserted]
@@ -619,7 +639,9 @@ def vote_transcripts(
                 "words_substituted": sum(
                     new.text != old.text for new, old in zip(kept, backbone.words, strict=True)
                 ),
-            },
+            }
+            # Absent unless true: a backbone no pick touched keeps its exact params.
+            | ({"pick_diarized": True} if diarized else {}),
         ),
         language=backbone.language,
         duration=backbone.duration,

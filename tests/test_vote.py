@@ -8,6 +8,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from scribe.errors import InputValidationError
 from scribe.gaps import MIN_DROP_SECONDS, MIN_DROP_WORDS, find_holes
 from scribe.schema import Engine, Source, Transcript, Word
 from scribe.vote import (
@@ -618,3 +619,41 @@ def test_an_inserted_word_has_no_speaker_exactly_when_its_run_fills_a_backbone_h
 
 def test_a_point_or_colon_between_digits_stays_in_its_token() -> None:
     assert norm_tokens("About 2.5 million, at 3:30.") == ["about", "2.5", "million", "at", "3:30"]
+
+
+def test_vote_transcripts_keeps_a_picked_backbones_pick_diarized() -> None:
+    # A backbone pick that restored every word has no speaker left to say it was diarized.
+    source = Source(kind="audio", ref="meeting.mp3")
+    words = _words(("the", 0.0, 0.4), ("cat", 0.5, 0.9))
+    backbone = Transcript(
+        source=source,
+        engine=Engine(name="xai-stt", params={"pick_diarized": True}),
+        text="the cat",
+        words=words,
+    )
+    hypothesis = Transcript(source=source, engine=Engine(name="parakeet"), text="", words=words)
+
+    voted = vote_transcripts(backbone, hypothesis, hypothesis)
+
+    assert voted.engine.params.get("pick_diarized") is True
+
+
+def test_vote_transcripts_refuses_a_backbone_pick_diarized_that_is_not_a_bool() -> None:
+    source = Source(kind="audio", ref="meeting.mp3")
+    words = _words(("the", 0.0, 0.4))
+    backbone = Transcript(
+        source=source,
+        engine=Engine(name="xai-stt", params={"pick_diarized": "yes"}),
+        text="the",
+        words=words,
+    )
+    hypothesis = Transcript(source=source, engine=Engine(name="parakeet"), text="", words=words)
+
+    try:
+        vote_transcripts(backbone, hypothesis, hypothesis)
+    except InputValidationError as error:
+        message = str(error)
+    else:
+        message = ""
+
+    assert message == 'its pick_diarized is "yes", not true or false'
