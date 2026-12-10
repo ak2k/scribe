@@ -1913,3 +1913,21 @@ def test_a_published_link_into_the_synced_folder_keeps_the_sources_where_they_ar
 
     assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == said
     assert listing(out / "held") == []
+
+
+def test_a_stem_that_is_a_relative_symlink_is_held_as_the_file_it_names(tmp_path: Path) -> None:
+    rec = tmp_path / "rec"
+    raw, far = recorded(rec, mic="recording.mp4")
+    said = {MIC: raw.read_bytes(), APP: far.read_bytes()}
+    mic = rec / MIC
+    mic.symlink_to(raw.name)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    publish(mic, far, out, run=ffprobe())
+
+    held = rec / "published"
+    assert {path.name: path.read_bytes() for path in held.iterdir() if path.is_file()} == said
+    assert not (held / MIC).is_symlink()
+    assert listing(rec) == sorted([raw.name, RECEIPT, "published"])
+    assert raw.read_bytes() == said[MIC]

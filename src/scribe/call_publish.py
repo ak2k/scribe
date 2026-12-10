@@ -451,11 +451,14 @@ def _hold(source: Path) -> None:
     if held.is_symlink():
         raise OSError(errno.ENOTDIR, "published is a link, not a folder", str(held))
     final = held / source.name
+    # Linux links a symlink itself, whose relative target would dangle from
+    # published/, so a symlinked stem is held as the file it names.
+    original = source.resolve(strict=True)
     with contextlib.suppress(FileExistsError):
-        os.link(source, final)
+        os.link(original, final)
     # A run that stopped between its link and its unlink finds the same file here;
     # any other file under the name, a symlink included, keeps the source.
-    if not os.path.samestat(final.lstat(), source.lstat()):
+    if not os.path.samestat(final.lstat(), original.lstat()):
         raise OSError(errno.EEXIST, "another file is held under the name", str(final))
     source.unlink()
 
