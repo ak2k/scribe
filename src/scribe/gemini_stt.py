@@ -432,11 +432,16 @@ def _kept(
         first, last = bounds[at]
         into = cuts[at - 1] if at else None
         out = cuts[at] if at < len(cuts) else None
-        for position, (start, token, _) in enumerate(chunk_rows):
+        # The later chunk heard the words it shares with this chunk, so none was said before its
+        # offset: from the first such word to the cut, no token of this chunk starts earlier.
+        floor = chunks[at + 1].offset if out is not None and out[1] else -math.inf
+        floored = min(out[1]) if out is not None and out[1] else 0
+        for position, (timed_at, token, _) in enumerate(chunk_rows):
             if out is not None and position >= out[0]:
                 continue
             if into is not None and position in into[2]:
                 continue
+            start = max(timed_at, floor) if position >= floored else timed_at
             # A word only this chunk said, before its cut, is this chunk's to time at any time.
             alone = out is not None and position in out[3]
             handed_on = out is not None and position in out[1]
@@ -463,6 +468,8 @@ def retime(
     of the overlap. The later chunk says such a word before its cut, or from its cut on while the
     earlier chunk still hears, unaligned or aligned to an anchor word the earlier chunk aligns a
     token to there, past the words the earlier chunk said from its cut on.
+    No such earlier-chunk token, from the first word both chunks said to the cut, starts before
+    the later chunk's offset.
     Gemini's own segment times are not used.
 
     Args:

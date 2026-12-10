@@ -51,6 +51,26 @@ def test_markdown_escapes_what_a_reading_would_render_as_markup() -> None:
     )
 
 
+def test_markdown_escapes_a_turn_that_opens_like_a_list_heading_or_quote() -> None:
+    # A turn's text starts the line under its speaker heading, where a leading
+    # marker turns it into a list item, a heading or a block quote.
+    said = ["1. Buy milk", "1) x", "# one", "> five", "- dash", "+ plus"]
+    turns = [
+        Turn(speaker=f"Speaker {index + 1}", start=index * 10.0, end=index * 10.0 + 5, text=text)
+        for index, text in enumerate(said)
+    ]
+    transcript = Transcript(source=SOURCE, engine=ENGINE, text=" ".join(said), turns=turns)
+
+    assert to_markdown(transcript) == (
+        "**Speaker 1** [00:00:00]\n1\\. Buy milk\n\n"
+        "**Speaker 2** [00:00:10]\n1\\) x\n\n"
+        "**Speaker 3** [00:00:20]\n\\# one\n\n"
+        "**Speaker 4** [00:00:30]\n\\> five\n\n"
+        "**Speaker 5** [00:00:40]\n\\- dash\n\n"
+        "**Speaker 6** [00:00:50]\n\\+ plus\n\n"
+    )
+
+
 def test_srt_golden() -> None:
     assert to_srt(_transcript(SIX_WORDS)) == (
         "1\n00:00:00,000 --> 00:00:01,700\nSpeaker 1: Hello there friend.\n\n"
