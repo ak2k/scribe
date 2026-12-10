@@ -1043,3 +1043,30 @@ def test_retime_keeps_a_seam_word_each_chunk_matched_to_another_anchor_word() ->
     words = retime(chunks, [["Well. X. Ship it."], ["Well, ship it."]], _anchor(*said).words)
 
     assert [(word.text, round(word.start, 3)) for word in words] == said
+
+
+@pytest.mark.parametrize(
+    ("replies", "said", "kept"),
+    [
+        pytest.param(
+            [["Ready. Please do ship it."], ["Please do ship it."]],
+            [("ready", 592.8), ("ship", 599.0), ("it", 599.3)],
+            [
+                ("ready", 592.8),
+                ("please", 594.867),
+                ("do", 596.933),
+                ("ship", 599.0),
+                ("it", 599.3),
+            ],
+            id="earlier-chunk-interpolated-it-before-the-later-chunk",
+        ),
+    ],
+)
+def test_retime_times_a_word_both_chunks_said_before_the_cut_once(
+    replies: list[list[str]], said: list[tuple[str, float]], kept: list[tuple[str, float]]
+) -> None:
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, replies, _anchor(*said).words)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == kept

@@ -369,8 +369,15 @@ def _seam_cut(
     if not shared:
         return None
     anchor = min(shared)
-    # A word the earlier chunk timed before the later chunk's audio starts is another utterance.
-    late = [position for position in range(own[anchor]) if mine[position][0] >= heard]
+    # A word the earlier chunk says at or before a token it ties to an anchor word that starts
+    # before the later chunk's audio is another utterance.
+    late: list[int] = []
+    bound = anchor_starts[anchor]
+    for position in reversed(range(own[anchor])):
+        at = mine[position][2]
+        bound = anchor_starts[at] if at >= 0 else bound
+        if bound >= heard:
+            late.append(position)
     ahead = range(other[anchor])
     return own[anchor], _also_said(mine, late, theirs, ahead), _also_said(theirs, ahead, mine, late)
 
