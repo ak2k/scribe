@@ -238,6 +238,26 @@ def test_every_later_command_takes_a_restored_span_as_speaker_question(
     assert "Speaker ?: bird0" in (tmp_path / "said.picked.clean.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("recorded", ["true", 1], ids=["string", "number"])
+def test_turns_refuses_a_pick_diarized_that_is_not_true_or_false(
+    recorded: str | int, tmp_path: Path
+) -> None:
+    restored = transcript(
+        [Word(text=f"bird{index}", start=float(index), end=index + 0.4) for index in range(11)]
+    )
+    picked = tmp_path / "said.picked.json"
+    engine = restored.engine.model_copy(update={"params": {"pick_diarized": recorded}})
+    restored.model_copy(update={"engine": engine}).dump(picked)
+
+    result = runner.invoke(app, ["turns", "--no-llm-speakers", str(picked), "--format", "md"])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr == (
+        f"scribe: {picked}: its pick_diarized is {json.dumps(recorded)}, not true or false\n"
+    )
+    assert not (tmp_path / "said.picked.md").exists()
+
+
 def test_no_spot_writes_the_transcript_and_asks_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -76,6 +76,7 @@ from scribe.pick import (
     assemble,
     find_spots,
     pick_readings,
+    recorded_diarized,
     replay_readings,
 )
 from scribe.recheck import SPAN_DEADLINE_S
@@ -845,6 +846,25 @@ def _report_speakers(result: Relabeling, backend: ClaudeCliBackend, *, words: in
     )
 
 
+def _words_input(path: Path) -> tuple[Transcript, bool]:
+    """Load the transcript `turns` reads, and whether its words came from a diarized one.
+
+    Raises:
+        InputValidationError: `Transcript.load` refuses it, it has neither
+            words nor turns, or its pick_diarized is not true or false.
+
+    """
+    transcript = Transcript.load(path)
+    if not transcript.words and not transcript.turns:
+        raise InputValidationError(f"{path} has neither words nor turns")
+    try:
+        # A pick that restored every word leaves none with a speaker (pick.assemble).
+        diarized = recorded_diarized(transcript.engine.params)
+    except InputValidationError as exc:
+        raise InputValidationError(f"{path}: {exc}") from exc
+    return transcript, diarized
+
+
 @app.command()
 def turns(
     input_path: Path = typer.Argument(
@@ -965,9 +985,7 @@ def turns(
     try:
         _check_audio(audio, audio_speakers=audio_speakers)
         listed = _check_attendees(attendees, llm_speakers=llm_speakers)
-        transcript = Transcript.load(input_path)
-        if not transcript.words and not transcript.turns:
-            raise InputValidationError(f"{input_path} has neither words nor turns")
+        transcript, diarized = _words_input(input_path)
     except AppError as exc:
         _fail(exc)
 
@@ -1050,8 +1068,7 @@ def turns(
                     speakers,
                     names,
                     tracks=transcript.tracks,
-                    # A pick that restored every word leaves none with a speaker (pick.assemble).
-                    diarized=transcript.engine.params.get("pick_diarized") is True,
+                    diarized=diarized,
                 ),
             }
         )

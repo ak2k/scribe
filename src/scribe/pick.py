@@ -1205,6 +1205,21 @@ def _row(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> tuple[float
     )
 
 
+def recorded_diarized(params: Mapping[str, float | int | bool | str]) -> bool:
+    """Return the pick_diarized `assemble` recorded in `params`, false where there is none.
+
+    Raises:
+        InputValidationError: It is there but is not true or false.
+
+    """
+    recorded = params.get("pick_diarized", False)
+    if not isinstance(recorded, bool):
+        raise InputValidationError(
+            f"its pick_diarized is {json.dumps(recorded)}, not true or false"
+        )
+    return recorded
+
+
 def assemble(
     transcript: Transcript,
     reference: Transcript,
@@ -1222,13 +1237,16 @@ def assemble(
         so), then pick_record: each spot as [start, end, transcript words,
         reference words, side], its start and end the transcript words' own.
 
+    Raises:
+        InputValidationError: `transcript`'s own pick_diarized is not true or false.
+
     """
     said, heard = transcript.words, reference.words
     words = _apply(said, heard, spots, sides)
     record = [[*_row(said, heard, spot), side] for spot, side in zip(spots, sides, strict=True)]
     # With every word restored, no word has a speaker left to say the source was
     # diarized, and `scribe turns` would label them all one known speaker.
-    diarized = transcript.engine.params.get("pick_diarized") is True or any(
+    diarized = recorded_diarized(transcript.engine.params) or any(
         word.speaker is not None for word in said
     )
     recorded = (
