@@ -337,7 +337,9 @@ whose mic source is gone from FOLDER and whose published mic file has no
 `call-finish` skips a call whose `.merged.json` is newer than its mic file, so
 when the mic file it leaves has such a `.merged.json` and no `.merged.md` newer
 than the mic, the sweep runs `turns` on that `.merged.json`. One call's failure
-is logged to stderr and the sweep goes on. Once a pair whose publish failed has
+is logged to stderr and the sweep goes on. A call whose two transcripts both have no
+words exits 2 at its merge, but `call-finish` first writes a one-line `.merged.md` saying
+so, which ends its retries. Once a pair whose publish failed has
 published and its `call-finish` has succeeded, the `.transcript.json`,
 `.merged.json` and `.merged.md` files a run in place left beside it in FOLDER are
 removed; when its `call-finish` fails, they stay. With `PUBLISH_TO` set, the Stop

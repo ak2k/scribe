@@ -2763,6 +2763,9 @@ def call_finish_command(
     stem, or the other's path. A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
+    When neither transcript has words, "<mic stem>.merged.md" is written first,
+    holding one line that says so, and merge then refuses with exit 2 as before:
+    call-sweep reads that file as the call finished.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish  # noqa: PLC0415  # see above
@@ -2805,8 +2808,34 @@ def call_finish_command(
     _call_with_defaults(transcribe, audio_path=app_path)
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
+    _mark_wordless_call(mic_path, mic_transcript, app_transcript)
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
+
+
+def _mark_wordless_call(mic_path: Path, mic_transcript: Path, app_transcript: Path) -> None:
+    """Write "<mic stem>.merged.md" when neither transcript has words: call-sweep reads it as done.
+
+    A call with no words never gets a merged.json or turns, so without this file call-sweep
+    would finish it again at every stop for the length of a receipt. Either transcript
+    unreadable, or either holding a word, leaves it to merge to report.
+    """
+    try:
+        wordless = not (
+            Transcript.load(mic_transcript).words or Transcript.load(app_transcript).words
+        )
+    except AppError:
+        return
+    if not wordless:
+        return
+    try:
+        mic_path.with_suffix(".merged.md").write_text(
+            "Neither side of this call has words, so there is nothing to merge.\n",
+            encoding="utf-8",
+        )
+    # An unwritable marker costs only a later retry; merge reports the call's own failure.
+    except OSError:
+        return
 
 
 @app.command(name="call-sweep")
