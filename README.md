@@ -64,7 +64,8 @@ transcript. With `--vote` the voted words are filled the same way.
 `--no-cross-check` skips it. Without `--vote`, so does an `--out` that exists
 and is not a regular file (`/dev/null`, a FIFO), with one line on stderr.
 `scribe fill TRANSCRIPT REFERENCE` runs the fill
-on transcripts already written. `scribe pick TRANSCRIPT REFERENCE` has a model
+on transcripts already written; it exits 2 when the two record different audio
+(their `source.sha256` differ). `scribe pick TRANSCRIPT REFERENCE` has a model
 pick, at each spot where the two disagree, which of their two readings was
 said, from the conversation around it (`--context` adds background such as who
 was there); the words, not the audio, go to Anthropic through `claude`.

@@ -2020,6 +2020,9 @@ def fill_command(
 
     The result has no turns: run `scribe turns` on it next, which labels the
     filled words "Speaker ?" when the others have speakers.
+
+    A REFERENCE made from other audio than TRANSCRIPT (their recorded sha256
+    differ) is refused, with exit 2; an input with no sha256 is not compared.
     """
     try:
         transcript = _one_track(Transcript.load(transcript_path), f"TRANSCRIPT {transcript_path}")
@@ -2027,6 +2030,9 @@ def fill_command(
         if transcript.turns and not transcript.words:
             raise InputValidationError(f"{transcript_path} has turns but no words to fill between")
         reference = _one_track(Transcript.load(reference_path), f"REFERENCE {reference_path}")
+        _one_recording(
+            ("TRANSCRIPT", transcript_path, transcript), ("REFERENCE", reference_path, reference)
+        )
         destination = sibling(transcript_path, ".filled.json") if out is None else out
         plan = plan_outputs(
             {"--out": destination},
