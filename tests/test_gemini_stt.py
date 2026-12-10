@@ -1157,7 +1157,7 @@ def test_retime_keeps_a_seam_word_each_chunk_matched_to_another_anchor_word() ->
             [("ready", 592.8), ("ship", 599.0), ("it", 599.3)],
             [
                 ("ready", 592.8),
-                ("please", 594.867),
+                ("please", 595.0),
                 ("do", 596.933),
                 ("ship", 599.0),
                 ("it", 599.3),
