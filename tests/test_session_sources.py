@@ -129,6 +129,25 @@ def test_merge_drops_repeats_and_a_bad_term_alone() -> None:
     assert merged.names == {"local": ["shared_t", "a_only"], "box-a": ["b_only"]}
 
 
+def test_merge_names_a_sources_terms_in_sending_order_across_its_two_blocks() -> None:
+    sources = [
+        (
+            "local",
+            [
+                _block("new", NOW - timedelta(minutes=1), ["n_one", "n_two"]),
+                _block("old", NOW - timedelta(minutes=20), ["o_one", "o_two"]),
+            ],
+        ),
+        ("box-a", [_block("mid", NOW - timedelta(minutes=5), ["a_one"])]),
+    ]
+
+    merged = merge(["herdr"], sources)
+
+    # Turns take n_one, a_one, o_one, n_two, o_two; the newer block is sent whole first.
+    assert merged.terms == ("herdr", "n_one", "n_two", "a_one", "o_one", "o_two")
+    assert merged.names == {"local": ["n_one", "n_two", "o_one", "o_two"], "box-a": ["a_one"]}
+
+
 def test_merge_cuts_at_100_keeping_every_static_term() -> None:
     static = [f"static_{n}" for n in range(90)]
     sources = [("local", [_block("a", NOW, [f"session_{n}" for n in range(60)])])]
