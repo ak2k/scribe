@@ -2845,19 +2845,34 @@ def call_finish_command(
     _call_with_defaults(transcribe, audio_path=app_path)
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
-    _mark_wordless_call(mic_path, mic_transcript, app_transcript)
+    _mark_wordless_call(mic_path, app_path, mic_transcript, app_transcript)
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
 
 
-def _mark_wordless_call(mic_path: Path, mic_transcript: Path, app_transcript: Path) -> None:
+def _mark_wordless_call(
+    mic_path: Path, app_path: Path, mic_transcript: Path, app_transcript: Path
+) -> None:
     """Write "<mic stem>.merged.md" when neither transcript has words: call-sweep reads it as done.
 
     A call with no words never gets a merged.json or turns, so without this file call-sweep
     would finish it again at every stop for the length of a receipt. Either transcript
-    unreadable, or either holding a word, leaves it to merge to report.
+    unreadable, either holding a word, or the note's path being a file the call reads or
+    writes leaves it to merge to report.
     """
+    marker = mic_path.with_suffix(".merged.md")
     try:
+        # A stem can be that path, or a link to it, and the note would replace its recording.
+        plan_outputs(
+            {"the wordless note": marker},
+            {
+                "MIC": mic_path,
+                "APP": app_path,
+                "the mic transcript": mic_transcript,
+                "the app transcript": app_transcript,
+                "the merged transcript": mic_path.with_suffix(".merged.json"),
+            },
+        )
         wordless = not (
             Transcript.load(mic_transcript).words or Transcript.load(app_transcript).words
         )
@@ -2866,7 +2881,7 @@ def _mark_wordless_call(mic_path: Path, mic_transcript: Path, app_transcript: Pa
     if not wordless:
         return
     try:
-        mic_path.with_suffix(".merged.md").write_text(
+        marker.write_text(
             "Neither side of this call has words, so there is nothing to merge.\n",
             encoding="utf-8",
         )

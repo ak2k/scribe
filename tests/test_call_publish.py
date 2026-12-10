@@ -32,7 +32,7 @@ from scribe.errors import (
     InputValidationError,
     PublishBusyError,
 )
-from scribe.schema import Engine, Source, Transcript
+from scribe.schema import Engine, Source, Transcript, Word
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -1882,3 +1882,44 @@ def test_call_finish_help_and_readme_say_only_a_published_wordless_call_stops_be
         "call-sweep reads that file as a published call finished, and still retries a wordless "
         "pair whose publish failed."
     ) in " ".join(doc.split())
+
+
+def _transcribes(monkeypatch: pytest.MonkeyPatch, said: dict[str, str]) -> list[Path]:
+    """Stand in for transcribe: each stem's transcript holds the words `said` gives its name."""
+    transcribed: list[Path] = []
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        transcribed.append(audio_path)
+        text = said.get(audio_path.name, "")
+        Transcript(
+            source=Source(kind="audio", ref=audio_path.name),
+            engine=Engine(name="xai-stt", params={"diarize": diarize}),
+            duration=20.0,
+            text=text,
+            words=[Word(text=word, start=1.0, end=1.5) for word in text.split()],
+        ).dump(audio_path.with_suffix(".transcript.json"))
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe)
+    return transcribed
+
+
+@pytest.mark.parametrize("taken", ["mic-linked", "app-named"])
+def test_call_finish_writes_no_wordless_note_over_a_stem_at_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    rec = tmp_path / "rec"
+    if taken == "mic-linked":
+        mic, far = recorded(rec)
+        os.link(mic, mic.with_suffix(".merged.md"))
+    else:
+        mic, far = recorded(rec, far=MIC.replace(".mp4", ".merged.md"))
+    kept = {path: path.read_bytes() for path in (mic, far)}
+    _transcribes(monkeypatch, {})
+    _steps(monkeypatch, "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert "neither has words" in result.output
+    assert {path: path.read_bytes() for path in (mic, far)} == kept
