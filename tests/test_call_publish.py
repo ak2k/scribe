@@ -1538,7 +1538,8 @@ def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_sa
     assert seen == [(*published, None)]
     assert (
         "receipt at most 7 days old (by its own modification time) whose mic source is gone "
-        "from FOLDER and whose published mic file has no `.merged.md` newer than it is finished"
+        "from FOLDER and whose published mic file has no `.merged.md` newer than it or than the "
+        "receipt is finished"
     ) in " ".join(readme.split())
 
 
@@ -2078,3 +2079,34 @@ def test_call_sweep_finishes_again_a_wordless_call_whose_rerun_failed_after_its_
 
     assert swept.exit_code == 0, swept.output
     assert transcribed == [mic, far, mic, mic, far]
+
+
+def test_call_sweep_does_not_transcribe_again_a_finished_call_whose_mic_is_dated_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    _steps(monkeypatch, "turns")
+    # A wordless call and one with words: each is judged done by a different output.
+    for index, words in enumerate(["", "hello"]):
+        rec, out = tmp_path / f"rec{index}", tmp_path / f"Calls{index}"
+        out.mkdir()
+        mic, far = recorded(rec)
+        # A recorder clock 2 h fast: publish keeps the stem's mtime, so every output is older.
+        ahead = time.time_ns() + 2 * 3600 * 10**9
+        os.utime(mic, ns=(ahead, ahead))
+        # The previous pass's invokes closed the stderr the logger still writes to.
+        with capture_logs():
+            mic, far = publish(mic, far, out, run=ffprobe())
+        # The steps run well after the publish, so no output can share the receipt's mtime.
+        published = time.time_ns() - 60 * 10**9
+        os.utime(rec / RECEIPT, ns=(published, published))
+        transcribed = _transcribes(monkeypatch, {MIC: words})
+
+        cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+        assert transcribed == [mic, far]
+
+        swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+        assert swept.exit_code == 0, swept.output
+        assert transcribed == [mic, far], words
