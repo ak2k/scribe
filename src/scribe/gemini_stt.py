@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tempfile
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
@@ -360,7 +361,7 @@ def _seam_cut(
     # cut are the earlier chunk's to time, whichever side of the seam they fall on: returned are
     # the earlier chunk's cut, the positions of those words in each chunk, and the positions
     # before the cut, timed by an anchor word, of words the later chunk did not say: not before
-    # its cut, nor after it unanchored while the earlier chunk, which ends at `ends`, still hears.
+    # its cut, nor from it on while the earlier chunk, which ends at `ends`, still hears.
     own: dict[int, int] = {}
     other: dict[int, int] = {}
     for rows, seen in ((mine, own), (theirs, other)):
@@ -390,11 +391,16 @@ def _seam_cut(
     # A later word tied to the anchor word an earlier word of its text is tied to is the copy of
     # that word alone, so it does not count as saying another earlier word of that text.
     tied = {(token, tie) for _, token, tie in mine[:cut] if tie >= 0}
-    said = {
+    # From the cuts on, the later chunk's words the earlier chunk still hears are its words there
+    # and, past those, copies of its words before the cut; a word an anchor word times that the
+    # earlier chunk ties nothing to there is a word of its own.
+    ties = {tie for _, _, tie in mine[cut:]}
+    spare = Counter(
         token
-        for at, (start, token, tie) in enumerate(theirs)
-        if (token, tie) not in tied and (at < ahead or (at > ahead and tie < 0 and start < ends))
-    }
+        for start, token, tie in theirs[ahead:]
+        if (token, tie) not in tied and start < ends and (tie < 0 or tie in ties)
+    ) - Counter(token for _, token, _ in mine[cut:])
+    said = {token for _, token, tie in theirs[:ahead] if (token, tie) not in tied} | spare.keys()
     unsaid = {
         position
         for position in range(cut)
@@ -453,8 +459,10 @@ def retime(
     where both chunks time a token by the same anchor word at or after it: the first such
     anchor cuts the pair in reply order, and a word both chunks said between the later chunk's
     start and the cut is timed by the earlier chunk alone, and so is a word before the cut that
-    an anchor word times and the later chunk did not say, before its cut or unanchored after it
-    while the earlier chunk still hears, even past the earlier chunk's own half of the overlap.
+    an anchor word times and the later chunk did not say, even past the earlier chunk's own half
+    of the overlap. The later chunk says such a word before its cut, or from its cut on while the
+    earlier chunk still hears, unaligned or aligned to an anchor word the earlier chunk aligns a
+    token to there, past the words the earlier chunk said from its cut on.
     Gemini's own segment times are not used.
 
     Args:
