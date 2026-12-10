@@ -431,8 +431,10 @@ control Ghostty; until it is allowed, the log shows
 `serve.focus_failed error=slow` while the prompt waits for an answer, or
 `error=-1743` once it is denied. `--no-focus` turns this off.
 Each request's log line and `result.json` say whether focus found a session
-and how many terms it gave, never which; `GET /health` shows the last query's
-outcome.
+and how many terms it gave, not which; `GET /health` shows the last query's
+outcome. `result.json` also lists, under `session_term_names`, the session term
+names sent to xAI from each source, in the order sent; session ids and tab titles
+are not kept.
 
 Each dictation (the audio, xAI's reply and `result.json`) is kept under
 `--keep`, default `~/.local/state/scribe/serve`, newest 1000; `--no-keep`

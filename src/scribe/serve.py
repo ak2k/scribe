@@ -128,6 +128,7 @@ class KeepRecord(_Record):
     dictionary_terms: list[str] = []
     override_terms: int = 0
     session_terms: dict[str, int]
+    session_term_names: dict[str, list[str]] = {}
     focus: FocusRecord
     aliases: list[dict[str, str]]
     edits: list[dict[str, str]]
@@ -349,7 +350,7 @@ class _Server:
         files = join(person.terms, static.terms)
         words = () if self.dictionary is None else await self.dictionary.words()
         joined = join(files, words)
-        vocab, session_counts, focus = await self.sessions.vocab(
+        vocab, session, focus = await self.sessions.merged_vocab(
             Vocab(terms=joined, aliases=person.aliases + static.aliases)
         )
         workdir = Path(await anyio.to_thread.run_sync(tempfile.mkdtemp))
@@ -382,7 +383,7 @@ class _Server:
             terms=len(vocab.terms),
             dictionary_terms=len(joined) - len(files),
             override_terms=len(person.terms),
-            session_terms=sum(session_counts.values()),
+            session_terms=sum(session.counts.values()),
             focus=focus.verdict,
             focus_terms=focus.terms,
             focus_source=focus.source,
@@ -395,11 +396,12 @@ class _Server:
             request=fields,
             text=result.text,
             xai_text=result.xai_text,
-            # On disk a session term would outlive its window, so only the counts are kept.
+            # The names sent are kept beside the counts, by source; session ids and titles are not.
             terms=list(files),
             dictionary_terms=list(joined[len(files) :]),
             override_terms=len(person.terms),
-            session_terms=session_counts,
+            session_terms=session.counts,
+            session_term_names=session.names,
             focus=FocusRecord(verdict=focus.verdict, terms=focus.terms),
             aliases=[{"heard": alias.heard, "written": alias.written} for alias in vocab.aliases],
             edits=result.edits,

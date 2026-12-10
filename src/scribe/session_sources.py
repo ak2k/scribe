@@ -248,11 +248,15 @@ def remote_source(host: str, *, runner: Runner, interval: float = REMOTE_POLL_SE
 
 @dataclass(frozen=True)
 class Merged:
-    """The keyterms of one dictation, and how many each source gave."""
+    """The keyterms of one dictation, and how many and which each source gave.
+
+    `names` lists each source's terms in the order they are sent.
+    """
 
     terms: tuple[str, ...]
     counts: dict[str, int]
     focused: int = 0
+    names: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -292,6 +296,7 @@ def merge(
     ends at `MAX_KEYTERMS`.
     """
     taken = dict.fromkeys(static)
+    owners: dict[str, str] = {}
     counts = dict.fromkeys((name for name, _ in sources), 0)
     lead = 0
     if focused is not None:
@@ -301,6 +306,7 @@ def merge(
                 break
             if term not in taken and _keyterm(term):
                 taken[term] = None
+                owners[term] = owner
                 lead += 1
         counts[owner] = counts.get(owner, 0) + lead
     first = list(taken)
@@ -319,6 +325,7 @@ def merge(
                 queues.remove(entry)
             elif len(taken) < MAX_KEYTERMS:
                 taken[term] = None
+                owners[term] = name
                 counts[name] += 1
     # Turns choose the terms; they are listed newest block first because snapping
     # takes the first of two spellings sharing letters, and the newer one is meant;
@@ -327,7 +334,11 @@ def merge(
     listed = dict.fromkeys(first)
     for _, block in live:
         listed.update((term, None) for term in block.terms if term in chosen)
-    return Merged(tuple(listed), counts, lead)
+    names: dict[str, list[str]] = {name: [] for name in counts}
+    for term in listed:
+        if term in owners:
+            names[owners[term]].append(term)
+    return Merged(tuple(listed), counts, lead, names)
 
 
 class SessionTerms:
@@ -344,6 +355,11 @@ class SessionTerms:
 
     async def vocab(self, static: Vocab) -> tuple[Vocab, dict[str, int], FocusUse]:
         """The static vocabulary with the session terms merged in, per-source counts, and focus."""
+        vocab, merged, use = await self.merged_vocab(static)
+        return vocab, merged.counts, use
+
+    async def merged_vocab(self, static: Vocab) -> tuple[Vocab, Merged, FocusUse]:
+        """`vocab`, with the whole merge: the counts and the names each source gave."""
         now = self._clock()
         # One read per source: the focused block and the turns must come from the same file.
         reads = [(source, source.live_and_recent(now)) for source in self.sources]
@@ -363,7 +379,7 @@ class SessionTerms:
                 picked.verdict, merged.focused, picked.source, picked.herdr, picked.herdr_ms
             )
         )
-        return Vocab(terms=merged.terms, aliases=static.aliases), merged.counts, use
+        return Vocab(terms=merged.terms, aliases=static.aliases), merged, use
 
     async def poll(self) -> None:
         """Refresh each source on its interval until cancelled."""

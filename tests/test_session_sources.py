@@ -109,6 +109,11 @@ def test_merge_puts_static_terms_first_then_sessions_newest_first_taking_turns()
         "old_b",
     )
     assert merged.counts == {"local": 2, "box-a": 3, "box-b": 1}
+    assert merged.names == {
+        "local": ["old_a", "old_b"],
+        "box-a": ["new_a", "new_b", "new_c"],
+        "box-b": ["mid_a"],
+    }
 
 
 def test_merge_drops_repeats_and_a_bad_term_alone() -> None:
@@ -121,6 +126,7 @@ def test_merge_drops_repeats_and_a_bad_term_alone() -> None:
 
     assert merged.terms == ("herdr", "shared_t", "a_only", "b_only")
     assert merged.counts == {"local": 2, "box-a": 1}
+    assert merged.names == {"local": ["shared_t", "a_only"], "box-a": ["b_only"]}
 
 
 def test_merge_cuts_at_100_keeping_every_static_term() -> None:
