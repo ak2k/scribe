@@ -10,6 +10,7 @@ from hypothesis import event, given
 from hypothesis import strategies as st
 
 from scribe.claude_cli import Completion
+from scribe.errors import InputValidationError
 from scribe.pick import (
     PICK_PROMPT_VERSION,
     ChunkPick,
@@ -519,6 +520,7 @@ def test_the_result_records_the_pick_in_its_params() -> None:
         "pick_failed": 0,
         "pick_chunks": 1,
         "pick_chunks_failed": 0,
+        "pick_diarized": True,
         "pick_record": json.dumps(
             [[1.0, 1.4, "cat", "hat", "reference"], [5.0, 5.4, "mat", "bat", "transcript"]]
         ),
@@ -526,6 +528,40 @@ def test_the_result_records_the_pick_in_its_params() -> None:
     assert result.text == "the hat sat on the mat"
     assert result.turns == []
     assert (result.source, result.engine.name) == (said.source, "xai-stt")
+
+
+@pytest.mark.parametrize("recorded", ["true", 1], ids=["string", "number"])
+def test_a_pick_diarized_that_is_not_true_or_false_is_refused(recorded: str | int) -> None:
+    said, heard = _cat_and_mat()
+    said = said.model_copy(
+        update={"engine": Engine(name="xai-stt", params={"pick_diarized": recorded})}
+    )
+    record: list[tuple[float, float, str, str, Side]] = [
+        (1.0, 1.4, "cat", "hat", "reference"),
+        (5.0, 5.4, "mat", "bat", "transcript"),
+    ]
+
+    with pytest.raises(InputValidationError) as refused:
+        replay_readings(
+            said,
+            heard,
+            record,
+            model="opus",
+            version=PICK_PROMPT_VERSION,
+            context_chars=0,
+            replayed_from="picked.json",
+        )
+    assert str(refused.value) == f"its pick_diarized is {json.dumps(recorded)}, not true or false"
+
+
+def test_pick_readings_refuses_a_pick_diarized_not_true_or_false_before_any_call() -> None:
+    said, heard = _cat_and_mat()
+    said = said.model_copy(update={"engine": Engine(name="xai-stt", params={"pick_diarized": 1})})
+    backend = FakeSpeakerBackend(reply=answering(choosing({"hat"})))
+
+    with pytest.raises(InputValidationError, match="its pick_diarized is 1, not true or false"):
+        pick_readings(said, heard, backend)
+    assert backend.calls == []
 
 
 def test_no_spot_asks_nothing_and_records_none() -> None:

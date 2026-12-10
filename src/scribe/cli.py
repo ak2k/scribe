@@ -76,6 +76,7 @@ from scribe.pick import (
     assemble,
     find_spots,
     pick_readings,
+    recorded_diarized,
     replay_readings,
 )
 from scribe.recheck import SPAN_DEADLINE_S
@@ -845,6 +846,29 @@ def _report_speakers(result: Relabeling, backend: ClaudeCliBackend, *, words: in
     )
 
 
+def _words_input(path: Path) -> tuple[Transcript, bool]:
+    """Load the transcript `turns` reads, and whether its words came from a diarized one.
+
+    Raises:
+        InputValidationError: `Transcript.load` refuses it, it has neither
+            words nor turns, or its pick_diarized is not true or false.
+
+    """
+    transcript = Transcript.load(path)
+    if not transcript.words and not transcript.turns:
+        raise InputValidationError(f"{path} has neither words nor turns")
+    # A pick that restored every word leaves none with a speaker (pick.assemble).
+    return transcript, _diarized(transcript, str(path))
+
+
+def _diarized(transcript: Transcript, named: str) -> bool:
+    """Return `transcript`'s `recorded_diarized`, a refusal of it naming the input as `named`."""
+    try:
+        return recorded_diarized(transcript.engine.params)
+    except InputValidationError as exc:
+        raise InputValidationError(f"{named}: {exc}") from exc
+
+
 @app.command()
 def turns(
     input_path: Path = typer.Argument(
@@ -965,9 +989,7 @@ def turns(
     try:
         _check_audio(audio, audio_speakers=audio_speakers)
         listed = _check_attendees(attendees, llm_speakers=llm_speakers)
-        transcript = Transcript.load(input_path)
-        if not transcript.words and not transcript.turns:
-            raise InputValidationError(f"{input_path} has neither words nor turns")
+        transcript, diarized = _words_input(input_path)
     except AppError as exc:
         _fail(exc)
 
@@ -1045,7 +1067,13 @@ def turns(
         else transcript.model_copy(
             update={
                 "engine": engine,
-                "turns": turns_from_speakers(words, speakers, names, tracks=transcript.tracks),
+                "turns": turns_from_speakers(
+                    words,
+                    speakers,
+                    names,
+                    tracks=transcript.tracks,
+                    diarized=diarized,
+                ),
             }
         )
     )
@@ -2241,6 +2269,8 @@ def pick_command(
         # Its spots would compare REFERENCE with words REFERENCE already gave it.
         if "pick_record" in transcript.engine.params:
             raise InputValidationError(f"TRANSCRIPT {transcript_path} was picked already")
+        # Here, before any call or replay, so the refusal names TRANSCRIPT.
+        _diarized(transcript, f"TRANSCRIPT {transcript_path}")
         reference = _voter(reference_path, "REFERENCE", ordered=True)
         ours, theirs = transcript.source.sha256, reference.source.sha256
         if ours and theirs and ours != theirs:
