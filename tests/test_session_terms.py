@@ -1553,6 +1553,10 @@ def test_a_prompt_not_yet_in_the_tail_counts_its_names_once(tmp_path: Path) -> N
     assert "Quellin" not in counts
 
 
+def test_a_prompt_already_in_the_tail_counts_its_terms_once(tmp_path: Path) -> None:
+    assert _counts(tmp_path, "see kept_term", prompt="see kept_term") == {"kept_term": 1}
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:
