@@ -1858,10 +1858,27 @@ def test_call_finish_says_in_its_help_and_the_readme_that_a_wordless_call_leaves
     doc = inspect.getdoc(scribe_cli.call_finish_command) or ""
 
     assert (
-        "A call whose two transcripts both have no words exits 2 at its merge, but `call-finish` "
-        "first writes a one-line `.merged.md` saying so, which ends its retries."
+        "call whose two transcripts both have no words exits 2 at its merge, but `call-finish` "
+        "first writes a one-line `.merged.md` saying so"
     ) in " ".join(readme.split())
     assert (
         'When neither transcript has words, "<mic stem>.merged.md" is written first, holding one '
         "line that says so, and merge then refuses with exit 2 as before"
+    ) in " ".join(doc.split())
+
+
+def test_call_finish_help_and_readme_say_only_a_published_wordless_call_stops_being_retried() -> (
+    None
+):
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    doc = inspect.getdoc(scribe_cli.call_finish_command) or ""
+
+    assert (
+        "A published call whose two transcripts both have no words exits 2 at its merge, but "
+        "`call-finish` first writes a one-line `.merged.md` saying so, which ends its retries; "
+        "a wordless pair whose publish failed is still tried again at every sweep."
+    ) in " ".join(readme.split())
+    assert (
+        "call-sweep reads that file as a published call finished, and still retries a wordless "
+        "pair whose publish failed."
     ) in " ".join(doc.split())

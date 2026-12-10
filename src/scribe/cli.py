@@ -2801,7 +2801,8 @@ def call_finish_command(
     failing step stops the chain and the command exits with that step's code.
     When neither transcript has words, "<mic stem>.merged.md" is written first,
     holding one line that says so, and merge then refuses with exit 2 as before:
-    call-sweep reads that file as the call finished.
+    call-sweep reads that file as a published call finished, and still retries a
+    wordless pair whose publish failed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish  # noqa: PLC0415  # see above
