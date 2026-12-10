@@ -351,6 +351,7 @@ def _also_said(
 def _seam_cut(
     mine: Sequence[tuple[float, str, int]],
     theirs: Sequence[tuple[float, str, int]],
+    keep: float,
     seam: float,
     heard: float,
     anchor_starts: Sequence[float],
@@ -370,13 +371,14 @@ def _seam_cut(
         return None
     anchor = min(shared)
     # A word the earlier chunk says at or before a token it ties to an anchor word that starts
-    # before the later chunk's audio is another utterance.
+    # before the later chunk's audio is another utterance, and one it does not keep stands for
+    # no later copy.
     late: list[int] = []
     bound = anchor_starts[anchor]
     for position in reversed(range(own[anchor])):
         at = mine[position][2]
         bound = anchor_starts[at] if at >= 0 else bound
-        if bound >= heard:
+        if bound >= heard and keep <= mine[position][0]:
             late.append(position)
     ahead = range(other[anchor])
     return own[anchor], _also_said(mine, late, theirs, ahead), _also_said(theirs, ahead, mine, late)
@@ -389,7 +391,14 @@ def _kept(
     anchor_starts: Sequence[float],
 ) -> list[tuple[float, str]]:
     cuts = [
-        _seam_cut(rows[at], rows[at + 1], bounds[at + 1][0], chunks[at + 1].offset, anchor_starts)
+        _seam_cut(
+            rows[at],
+            rows[at + 1],
+            bounds[at][0],
+            bounds[at + 1][0],
+            chunks[at + 1].offset,
+            anchor_starts,
+        )
         for at in range(len(rows) - 1)
     ]
     timed: list[tuple[float, str]] = []

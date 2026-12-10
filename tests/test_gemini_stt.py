@@ -1082,3 +1082,20 @@ def test_retime_times_a_word_both_chunks_said_before_the_cut_once(
     words = retime(chunks, replies, _anchor(*said).words)
 
     assert [(word.text, round(word.start, 3)) for word in words] == kept
+
+
+def test_retime_keeps_a_seam_word_a_middle_chunk_timed_before_its_own_half() -> None:
+    # The middle chunk interpolates its 'well' across a long unanchored stretch to before its
+    # own first bound, so only the last chunk's copy can stand for it.
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 600.0), Chunk(1190.0, 20.0)]
+    replies = [["Intro, begin."], ["Begin, well, " + "pad " * 300 + "ship."], ["Well, ship."]]
+    said = [("intro", 4.0), ("begin", 595.1), ("ship", 1194.0)]
+
+    words = retime(chunks, replies, _anchor(*said).words)
+
+    assert [(word.text, round(word.start, 3)) for word in words if word.text != "pad"] == [
+        ("intro", 4.0),
+        ("begin", 595.1),
+        ("well", 1193.7),
+        ("ship", 1194.0),
+    ]
