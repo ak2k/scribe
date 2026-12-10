@@ -1553,6 +1553,19 @@ def test_a_prompt_not_yet_in_the_tail_counts_its_names_once(tmp_path: Path) -> N
     assert "Quellin" not in counts
 
 
+def test_a_prompt_already_in_the_tail_counts_its_terms_once(tmp_path: Path) -> None:
+    assert _counts(tmp_path, "see kept_term", prompt="see kept_term") == {"kept_term": 1}
+
+
+def test_a_prompt_already_in_the_tail_is_seen_last_when_the_hook_ran(tmp_path: Path) -> None:
+    _counts(tmp_path, "see kept_term", prompt="see kept_term")
+
+    record = SessionRecord.model_validate_json(
+        (tmp_path / "terms" / "sessions" / "s1.json").read_text()
+    )
+    assert [(t.term, t.count, t.last_seen) for t in record.terms] == [("kept_term", 1, NOW)]
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:
