@@ -51,6 +51,7 @@ SCHEMA = "scribe.call/1"
 # Audio Hijack names a second run in the same minute "... mic 2" and "... app 2".
 STEM = re.compile(r"(Call [0-9]{8} [0-9]{4}) (mic|app)( [0-9]+)?\.mp4")
 PART = ".part"
+HELD = "published"
 LOCK_SECONDS = 300.0
 _RENAME_EXCL = 0x4
 
@@ -175,7 +176,7 @@ def _digest(path: Path) -> tuple[int, str]:
         while block := handle.read(1 << 20):
             digest.update(block)
             size += len(block)
-        # The source is deleted on the strength of this copy, so it must be on disk first.
+        # The source leaves its name on the strength of this copy, so it must be on disk first.
         os.fsync(handle.fileno())
     return size, digest.hexdigest()
 
@@ -263,7 +264,7 @@ _SYNCS_FOLDERS = sys.platform != "darwin"
 
 
 def _sync_folder(folder: Path) -> None:
-    # Makes the renames durable before a source is deleted; a platform that
+    # Makes the renames durable before a source is held; a platform that
     # cannot sync a folder this way leaves only the files' own sync.
     if not _SYNCS_FOLDERS:
         return
@@ -352,9 +353,10 @@ def publish(
     Without `to`, or with the stems' own folder, nothing moves and the sidecar
     is written beside them. Otherwise both stems arrive whole or neither does,
     under the first number from the stems' own that holds no other recording,
-    and a source is deleted only once both copies and the sidecar are in place.
-    A run after one that stopped partway finishes its work. Runs wait on one
-    lock in `state` (scribe's state directory) and give up after `lock_timeout`.
+    and a source is held in `published/` beside it, never deleted, once both
+    copies and the sidecar are in place. A run after one that stopped partway
+    finishes its work. Runs wait on one lock in `state` (scribe's state
+    directory) and give up after `lock_timeout`.
     """
     base, number = _split(mic, far)
     sources: dict[Side, Path] = {"mic": mic.absolute(), "app": far.absolute()}
@@ -427,15 +429,32 @@ def _publish_into(
     _write_json(receipt, ticket.model_dump_json(indent=2) + "\n")
     _sync_folder(receipt.parent)
     for side in leaving:
-        # Both copies, the sidecar and the receipt are in place, so a source
-        # left here is a leftover, which the next run's equal-content step removes.
+        # A copy in a synced folder is not yet an upload: the sync client can
+        # cancel it and delete the copy, so the original is held, never deleted.
         try:
-            sources[side].unlink()
+            _hold(sources[side])
         except OSError as exc:
             # TRY400: an expected, recovered failure; a traceback would add nothing.
-            log.error("cannot delete a published source", path=str(sources[side]), error=str(exc))  # noqa: TRY400
+            log.error("cannot hold a published source", path=str(sources[side]), error=str(exc))  # noqa: TRY400
     log.info("call published", copied=copying)
     return finals["mic"], finals["app"]
+
+
+def _hold(source: Path) -> None:
+    """Move a published original into `published/` beside it, under its own name.
+
+    A different file already held under the name stays, and the source stays too.
+    """
+    held = source.parent / HELD
+    held.mkdir(exist_ok=True)
+    final = held / source.name
+    try:
+        os.link(source, final)
+    except FileExistsError:
+        # A run that stopped between its link and its unlink finds the same file here.
+        if not final.samefile(source):
+            raise OSError(errno.EEXIST, "another file is held under the name", str(final)) from None
+    source.unlink()
 
 
 def _choose_slot(target: Path, base: str, number: int, present: Mapping[Side, StemRecord]) -> _Slot:
