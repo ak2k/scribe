@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -251,7 +252,8 @@ class Merged:
     """The keyterms of one dictation, and how many and which each source gave.
 
     `names` lists each source's terms in the order they are sent, less any that
-    is, ignoring case, a merged session's id, cwd or title.
+    holds, ignoring case and between non-word characters, a merged session's id,
+    cwd or title.
     """
 
     terms: tuple[str, ...]
@@ -281,6 +283,11 @@ def _keyterm(term: str) -> bool:
     except InputValidationError:
         return False
     return True
+
+
+def _holds(term: str, values: set[str]) -> bool:
+    folded = term.casefold()
+    return any(re.search(rf"(?<!\w){re.escape(value)}(?!\w)", folded) for value in values)
 
 
 def merge(
@@ -335,12 +342,12 @@ def merge(
     listed = dict.fromkeys(first)
     for _, block in live:
         listed.update((term, None) for term in block.terms if term in chosen)
-    # A kept record must hold no session's id, cwd or tab title, even one sent as a term.
+    # A kept record must hold no session's id, cwd or tab title, not even inside a term.
     blocks = [*live, *([focused] if focused is not None else [])]
-    hidden = {v.casefold() for _, b in blocks for v in (b.session_id, b.cwd, *b.titles)}
+    hidden = {v.casefold() for _, b in blocks for v in (b.session_id, b.cwd, *b.titles) if v}
     names: dict[str, list[str]] = {name: [] for name in counts}
     for term in listed:
-        if term in owners and term.casefold() not in hidden:
+        if term in owners and not _holds(term, hidden):
             names[owners[term]].append(term)
     return Merged(tuple(listed), counts, lead, names)
 

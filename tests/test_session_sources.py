@@ -169,6 +169,17 @@ def test_merge_names_no_term_that_is_a_sessions_id_cwd_or_tab_title() -> None:
     assert merged.names == {"box-a": ["kept_a"], "local": ["kept_f", "kept_b"]}
 
 
+def test_merge_names_no_term_holding_a_sessions_cwd_or_id_as_a_path_part() -> None:
+    terms = ("/work/ProjectAtlas/notes.py", "s-atlas.jsonl", "/work/ProjectAtlas2/notes.py", "a.py")
+    atlas = SessionBlock(
+        "s-atlas", NOW, NOW + timedelta(minutes=30), terms, "/work/ProjectAtlas", ("A tab",)
+    )
+
+    merged = merge([], [("box-a", [atlas])])
+
+    assert merged.names == {"box-a": ["/work/ProjectAtlas2/notes.py", "a.py"]}
+
+
 def test_merge_cuts_at_100_keeping_every_static_term() -> None:
     static = [f"static_{n}" for n in range(90)]
     sources = [("local", [_block("a", NOW, [f"session_{n}" for n in range(60)])])]
