@@ -1049,3 +1049,13 @@ def test_two_words_each_written_apart_one_matched_word_apart_are_no_spot() -> No
     back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
 
     assert (spots, back) == ([[], [], []], [[], [], []])
+
+
+def test_a_hyphenated_false_start_after_a_spelled_out_contraction_is_a_spot() -> None:
+    # "not-" begins "notice": each transcript says "I do notice", each reference "I do not notice".
+    for transcript, reference in [
+        (_said("I", "do", "not-notice", "notice", "it"), _said("I", "I", "don't", "notice", "it")),
+        (_said("so", "I", "do", "not-notice", "it"), _said("so", "I", "don't", "notice", "it")),
+    ]:
+        assert find_spots(transcript, reference) != []
+        assert find_spots(reference, transcript) != []
