@@ -1085,3 +1085,16 @@ def test_a_hyphenated_false_start_in_a_spelled_out_contraction_after_a_filler_is
     back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
 
     assert ([len(found) for found in spots], [len(found) for found in back]) == ([1, 1], [1, 1])
+
+
+def test_a_hyphen_in_a_spelled_out_contraction_leaves_its_other_parts_held() -> None:
+    # Only "kind" is written before the "-": "of" stays the part of "kinda", no false start.
+    rows = [
+        ("I am kind-of offended", "I am kinda off-offended"),
+        ("I am sort-of offended", "I am sorta off-offended"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], []], [[], []])

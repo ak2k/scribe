@@ -406,15 +406,19 @@ def _as_contracted(
 ) -> list[bool]:
     """Return `whole` with every run of `written` in `tokens` marked as a contraction's parts.
 
-    A run holding a `prefixed` token is none: "not" of "do not-notice" was written as the start
-    of a longer word, so it can be a false start of "notice".
+    A `prefixed` token of a run is no part: "not" of "do not-notice" was written as the start
+    of a longer word, so it can be a false start of "notice". The run's other tokens are parts:
+    "of" of "kind-of".
     """
     flags = list(whole)
     for start in range(len(tokens)):
         for parts in written:
             stop = start + len(parts)
-            if tuple(tokens[start:stop]) == parts and not any(prefixed[start:stop]):
-                flags[start:stop] = [False] * len(parts)
+            if tuple(tokens[start:stop]) == parts:
+                flags[start:stop] = [
+                    flag and mark
+                    for flag, mark in zip(flags[start:stop], prefixed[start:stop], strict=True)
+                ]
     return flags
 
 
