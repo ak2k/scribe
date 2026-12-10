@@ -3,7 +3,9 @@ from __future__ import annotations
 import decimal
 import hashlib
 import json
+import os
 import re
+import signal
 import subprocess
 from functools import partial
 from pathlib import Path
@@ -379,6 +381,35 @@ def test_a_missing_key_exits_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     code, output = _invoke(tmp_path, monkeypatch, transport)
 
     assert (code, output, seen) == (2, "scribe: GEMINI_API_KEY is not set\n", [])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_given_as_the_audio_exits_two_not_a_hang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport, seen = _serve(_reply())
+    monkeypatch.setenv("GEMINI_API_KEY", KEY)
+    monkeypatch.setattr(
+        gemini_stt, "transcribe", partial(gemini_stt.transcribe, run=_runner(), transport=transport)
+    )
+    _anchor(("Hello,", 1.0), ("there.", 1.5)).dump(tmp_path / "anchor.json")
+    pipe = tmp_path / "meeting.mp3"
+    os.mkfifo(pipe)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)
+    try:
+        result = cli.invoke(app, ["gemini", str(pipe), "--anchor", str(tmp_path / "anchor.json")])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert str(pipe) in result.output
+    assert seen == []
 
 
 def test_a_reply_off_its_schema_twice_exits_two_and_writes_nothing(
