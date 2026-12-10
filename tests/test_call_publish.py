@@ -2003,3 +2003,26 @@ def test_call_sweep_finishes_again_a_wordless_call_whose_note_a_full_disk_cut_sh
     assert (out / MIC).with_suffix(".merged.md").read_text(encoding="utf-8") == (
         "Neither side of this call has words, so there is nothing to merge.\n"
     )
+
+
+@pytest.mark.parametrize("target", [MIC.replace(".mp4", ".merged.md"), "../locked/note"])
+def test_call_finish_still_refuses_a_wordless_call_whose_note_path_fails_its_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    # A link to itself loops; a link into a directory nobody may search cannot be looked up.
+    mic.with_suffix(".merged.md").symlink_to(target)
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0)
+    _transcribes(monkeypatch, {})
+    calls = _steps(monkeypatch, "turns")
+
+    try:
+        result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+    finally:
+        locked.chmod(0o755)
+
+    assert result.exit_code == 2, f"{result.exception!r} {result.output}"
+    assert "neither has words" in result.output
+    assert calls == []

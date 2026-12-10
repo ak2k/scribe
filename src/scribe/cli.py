@@ -2879,7 +2879,9 @@ def _mark_wordless_call(
         wordless = not (
             Transcript.load(mic_transcript).words or Transcript.load(app_transcript).words
         )
-    except AppError:
+    # OSError: a link into a directory that cannot be searched fails the lookup.
+    # RuntimeError: resolving a link that loops raises it.
+    except (AppError, OSError, RuntimeError):
         return
     if not wordless:
         # Left in place, it would tell call-sweep that the turns of this call are written.
