@@ -303,10 +303,12 @@ recording grows in uploads partial copies of it over and over during the call.
 At Stop, `call-finish` first publishes the pair as
 `scribe call-publish MIC APP --to DIR` does, which moves both files into DIR
 whole: each is copied to a `.part` name and checked, given the source's
-creation and modification times, and renamed, and the sources are deleted
-last. It never overwrites a file: when DIR already holds another recording
+creation and modification times, and renamed, and the sources are moved last
+into `published/` in the recorder folder, kept as they are and never
+deleted, since the sync client can cancel the upload of a copy and delete
+it. It never overwrites a file: when DIR already holds another recording
 under a name, the pair goes under the next free number (`... mic 2.mp4`,
-`... app 2.mp4`), as a second run in the same minute is named. Before deleting
+`... app 2.mp4`), as a second run in the same minute is named. Before moving
 the sources it leaves a receipt in the recorder folder (`Call 20261118
 0958.published.json`) naming the published paths and their md5s, and a later
 run whose sources are gone prints those paths only while the files there still

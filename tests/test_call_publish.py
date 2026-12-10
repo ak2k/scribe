@@ -198,7 +198,7 @@ def test_the_stems_move_whole_with_their_sidecar(tmp_path: Path) -> None:
     paths = publish(mic, far, out, run=ffprobe())
 
     assert paths == (out.resolve() / mic_name, out.resolve() / far_name)
-    assert listing(tmp_path / "rec") == ["Call 20261118 0958 2.published.json"]
+    assert listing(tmp_path / "rec") == sorted(["published", "Call 20261118 0958 2.published.json"])
     assert listing(out) == sorted([mic_name, far_name, "Call 20261118 0958 2.json"])
     assert paths[0].read_bytes() == want["mic"][0]
     assert paths[1].read_bytes() == want["app"][0]
@@ -269,7 +269,7 @@ def test_on_macos_a_publish_opens_and_lists_no_folder(
 
     assert opened == []
     assert out.resolve() not in listed
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
 
 
@@ -429,7 +429,7 @@ def test_a_different_file_at_a_final_name_sends_the_pair_to_the_next_number(
         "md5": md5(paths[0]),
         "duration_ms": 12346,
     }
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
 
 
 def test_a_same_size_file_of_other_content_is_not_taken_for_the_published_stem(
@@ -497,13 +497,13 @@ def test_a_rerun_after_a_numbered_publish_recovers_onto_its_number(
     with monkeypatch.context() as patched:
         patched.setattr(Path, "unlink", stuck)
         first = publish(mic, far, out, run=ffprobe())
-    assert listing(tmp_path / "rec") == sorted([MIC, APP, RECEIPT])
+    assert listing(tmp_path / "rec") == sorted([MIC, APP, RECEIPT, "published"])
     (out / "Call 20261118 0958 2.json").unlink()
 
     again = publish(mic, far, out, run=ffprobe())
 
     assert again == first == _published_as(out, " 2")
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
     assert (out / "Call 20261118 0958 2.json").exists()
     assert not (out / "Call 20261118 0958 mic 3.mp4").exists()
 
@@ -522,7 +522,7 @@ def test_a_published_pair_is_left_as_it_is_and_gets_a_missing_sidecar(tmp_path: 
     assert again == first
     assert car.read_bytes() == written
     assert listing(out) == sorted([MIC, APP, car.name])
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
 
 
 def test_a_published_pair_keeps_the_sidecar_it_has(tmp_path: Path) -> None:
@@ -548,7 +548,7 @@ def test_a_source_already_copied_whole_is_deleted_and_the_sidecar_written(tmp_pa
     paths = publish(mic, far, out, run=ffprobe())
 
     assert paths == (out.resolve() / MIC, out.resolve() / APP)
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
     stems = sidecar(out / "Call 20261118 0958.json")["stems"]
     assert isinstance(stems, dict)
@@ -581,7 +581,7 @@ def test_cli_expands_the_folder_and_prints_the_two_paths(
     assert result.exit_code == 0, result.output
     out = (tmp_path / "Calls").resolve()
     assert result.stdout == f"{out / MIC}\n{out / APP}\n"
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
 
 
 def test_cli_exits_2_on_a_failure_and_prints_no_paths(
@@ -655,15 +655,15 @@ def test_a_source_that_cannot_be_deleted_still_publishes_and_a_rerun_removes_it(
 
     assert result.exit_code == 0, result.output
     assert result.stdout == f"{out.resolve() / MIC}\n{out.resolve() / APP}\n"
-    assert "cannot delete a published source" in result.stderr
-    assert listing(tmp_path / "rec") == sorted([APP, RECEIPT])
+    assert "cannot hold a published source" in result.stderr
+    assert listing(tmp_path / "rec") == sorted([APP, RECEIPT, "published"])
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
 
     again = cli.invoke(app, ["call-publish", str(mic), str(far), "--to", str(out)])
 
     assert again.exit_code == 0, again.output
     assert again.stdout == result.stdout
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
 
 
 def test_a_copy_of_the_right_size_but_other_bytes_leaves_nothing(
@@ -714,7 +714,7 @@ def test_a_failed_sidecar_write_keeps_both_sources_and_a_rerun_finishes(
 
     publish(mic, far, out, run=ffprobe())
 
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
 
 
@@ -751,7 +751,7 @@ def test_a_pair_stopped_between_its_renames_is_finished(tmp_path: Path) -> None:
 
     assert paths == _published_as(out, "")
     assert paths[1].read_bytes() == b"app side " * 1500
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
 
 
@@ -863,7 +863,7 @@ def test_two_publishers_of_one_name_install_one_pair_and_the_loser_keeps_its_sou
     assert isinstance(outcome["b"], AppError)
     assert "appeared while publishing" in str(outcome["b"])
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
-    assert listing(tmp_path / "a") == [RECEIPT]
+    assert listing(tmp_path / "a") == sorted(["published", RECEIPT])
     assert listing(tmp_path / "b") == sorted([MIC, APP])
 
     monkeypatch.setattr(os, "utime", real)
@@ -871,7 +871,7 @@ def test_two_publishers_of_one_name_install_one_pair_and_the_loser_keeps_its_sou
 
     assert again == _published_as(out, " 2")
     assert (again[0].read_bytes(), again[1].read_bytes()) == bodies["b"]
-    assert listing(tmp_path / "b") == [RECEIPT]
+    assert listing(tmp_path / "b") == sorted(["published", RECEIPT])
 
 
 def test_a_repeat_after_a_renumbered_publish_returns_the_renumbered_pair(tmp_path: Path) -> None:
@@ -966,7 +966,7 @@ def test_a_run_paused_before_its_install_never_replaces_the_winners_pair(
     b.join(10)
 
     assert won == _published_as(out, "")
-    assert listing(tmp_path / "a") == [RECEIPT]
+    assert listing(tmp_path / "a") == sorted(["published", RECEIPT])
     assert (won[0].read_bytes(), won[1].read_bytes()) == bodies
     assert isinstance(outcome["b"], AppError)
     assert listing(tmp_path / "b") == sorted([MIC, APP])
@@ -1060,7 +1060,7 @@ def test_call_finish_publishes_then_transcribes_merges_and_renders_the_pair(
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
 
     assert result.exit_code == 0, result.output
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
     assert [(name, {k: args[k] for k in _STEP_KEYS if k in args}) for name, args in calls] == [
         ("transcribe", {"audio_path": out / MIC, "diarize": False}),
         ("transcribe", {"audio_path": out / APP, "diarize": True}),
@@ -1215,7 +1215,7 @@ def test_call_finish_after_a_move_skips_on_the_published_mic_stems_merged_file(
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
 
     assert result.exit_code == 0, result.output
-    assert listing(tmp_path / "rec") == [RECEIPT]
+    assert listing(tmp_path / "rec") == sorted(["published", RECEIPT])
     assert len(calls) == 4
 
     # After the move only the published stem has a merged file beside it.
@@ -1830,6 +1830,123 @@ def test_call_sweep_exits_2_on_a_folder_under_an_unknown_user(tmp_path: Path) ->
 
     assert result.exit_code == 2, result.output
     assert f"cannot list {folder}" in result.stderr
+
+
+def test_a_publish_holds_the_recorder_originals_beside_the_receipt_instead_of_deleting_them(
+    tmp_path: Path,
+) -> None:
+    rec = tmp_path / "rec"
+    mic, far = recorded(rec)
+    said = {MIC: mic.read_bytes(), APP: far.read_bytes()}
+    out = tmp_path / "out"
+    out.mkdir()
+
+    publish(mic, far, out, run=ffprobe())
+
+    kept = {path.relative_to(rec).as_posix(): path.read_bytes() for path in rec.rglob("*.mp4")}
+    assert kept == {f"published/{name}": body for name, body in said.items()}
+    assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
+
+
+def test_the_readme_says_a_publish_holds_the_originals_in_published() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8").split()
+    )
+
+    assert (
+        "the sources are moved last into `published/` in the recorder folder, kept as they are "
+        "and never deleted"
+    ) in readme
+
+
+def test_the_publish_docstrings_say_a_source_is_held_in_published_not_deleted() -> None:
+    for doc in (publish.__doc__, scribe_cli.call_publish_command.__doc__):
+        said = " ".join((doc or "").split())
+
+        assert "published/" in said
+        assert "source is deleted" not in said
+
+
+def test_a_name_held_by_another_file_keeps_the_source_where_it_is(tmp_path: Path) -> None:
+    rec = tmp_path / "rec"
+    mic, far = recorded(rec)
+    said = mic.read_bytes()
+    (rec / "published").mkdir()
+    (rec / "published" / MIC).write_bytes(b"another call")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    publish(mic, far, out, run=ffprobe())
+
+    assert listing(rec) == sorted([MIC, RECEIPT, "published"])
+    assert mic.read_bytes() == said
+    assert listing(rec / "published") == sorted([MIC, APP])
+    assert (rec / "published" / MIC).read_bytes() == b"another call"
+
+
+def test_a_symlink_held_under_the_name_keeps_the_source_where_it_is(tmp_path: Path) -> None:
+    rec = tmp_path / "rec"
+    mic, far = recorded(rec)
+    said = mic.read_bytes()
+    (rec / "published").mkdir()
+    (rec / "published" / MIC).symlink_to(Path("..") / MIC)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    publish(mic, far, out, run=ffprobe())
+
+    assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == {MIC: said}
+    assert (rec / "published" / MIC).is_symlink()
+    assert listing(rec / "published") == sorted([MIC, APP])
+
+
+def test_a_published_folder_that_leads_back_to_the_recorder_folder_keeps_the_sources(
+    tmp_path: Path,
+) -> None:
+    rec = tmp_path / "rec"
+    mic, far = recorded(rec)
+    said = {MIC: mic.read_bytes(), APP: far.read_bytes()}
+    (rec / "published").symlink_to(".")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    publish(mic, far, out, run=ffprobe())
+
+    assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == said
+
+
+def test_a_published_link_into_the_synced_folder_keeps_the_sources_where_they_are(
+    tmp_path: Path,
+) -> None:
+    rec = tmp_path / "rec"
+    mic, far = recorded(rec)
+    said = {MIC: mic.read_bytes(), APP: far.read_bytes()}
+    out = tmp_path / "out"
+    (out / "held").mkdir(parents=True)
+    (rec / "published").symlink_to(out / "held")
+
+    publish(mic, far, out, run=ffprobe())
+
+    assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == said
+    assert listing(out / "held") == []
+
+
+def test_a_stem_that_is_a_relative_symlink_is_held_as_the_file_it_names(tmp_path: Path) -> None:
+    rec = tmp_path / "rec"
+    raw, far = recorded(rec, mic="recording.mp4")
+    said = {MIC: raw.read_bytes(), APP: far.read_bytes()}
+    mic = rec / MIC
+    mic.symlink_to(raw.name)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    publish(mic, far, out, run=ffprobe())
+
+    held = rec / "published"
+    assert {path.name: path.read_bytes() for path in held.iterdir() if path.is_file()} == said
+    assert not (held / MIC).is_symlink()
+    assert listing(rec) == sorted([raw.name, RECEIPT, "published"])
+    assert raw.read_bytes() == said[MIC]
 
 
 def test_call_sweep_does_not_finish_again_a_call_neither_of_whose_transcripts_has_words(
