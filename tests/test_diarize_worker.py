@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import runpy
 import sys
 from importlib import resources
 from types import ModuleType, SimpleNamespace
@@ -11,7 +12,7 @@ from typing import TYPE_CHECKING, NoReturn, cast
 
 import pytest
 
-from scribe.diarizer import FAILED, MODEL
+from scribe.diarizer import FAILED, MODEL, TOKEN_NAMES
 from tests.diarizer_fakes import TOKEN
 
 if TYPE_CHECKING:
@@ -234,3 +235,91 @@ def test_a_model_that_cannot_load_is_one_line_naming_its_cause(
     assert err.splitlines() == [f"{FAILED}cannot load {MODEL} at abc{expected}"]
     assert TOKEN not in out + err
     assert not (tmp_path / "out.json").exists()
+
+
+def test_a_failure_outside_the_hub_s_errors_that_quotes_the_token_does_not_show_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", TOKEN)
+    # Not a Hub error class, so it reaches the worker's last-resort report as uvx runs it.
+    _loaded(monkeypatch, OSError(f"401 {TOKEN}"))
+    request = tmp_path / "in.json"
+    request.write_text(
+        json.dumps({"audio": "a.wav", "model": MODEL, "revision": "abc", "intervals": []}),
+        encoding="utf-8",
+    )
+    argv = ["diarize_worker.py", str(request), str(tmp_path / "out.json")]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    with (
+        resources.as_file(resources.files("scribe") / "diarize_worker.py") as path,
+        pytest.raises(SystemExit) as exited,
+    ):
+        runpy.run_path(str(path), run_name="__main__")
+
+    out, err = capsys.readouterr()
+    assert exited.value.code == 1
+    assert [line for line in err.splitlines() if line.startswith(FAILED)] == [
+        f"{FAILED}OSError: 401 <hidden>"
+    ]
+    assert TOKEN not in out + err
+
+
+def test_a_failure_that_quotes_the_saved_token_does_not_show_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    saved = "hf_savedbyhflogin000000000000000000"
+    for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_TOKEN_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    _loaded(monkeypatch, OSError(f"401 {saved}"))
+    # The token a login saved is found by the client, not by the environment.
+    monkeypatch.setattr(
+        sys.modules["huggingface_hub"], "get_token", lambda: f" {saved}\n", raising=False
+    )
+    request = tmp_path / "in.json"
+    request.write_text(
+        json.dumps({"audio": "a.wav", "model": MODEL, "revision": "abc", "intervals": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "argv", ["diarize_worker.py", str(request), str(tmp_path / "o.json")])
+
+    with (
+        resources.as_file(resources.files("scribe") / "diarize_worker.py") as path,
+        pytest.raises(SystemExit),
+    ):
+        runpy.run_path(str(path), run_name="__main__")
+
+    out, err = capsys.readouterr()
+    assert [line for line in err.splitlines() if line.startswith(FAILED)] == [
+        f"{FAILED}OSError: 401 <hidden>"
+    ]
+    assert saved not in out + err
+
+
+@pytest.mark.parametrize("name", TOKEN_NAMES)
+def test_a_failure_that_quotes_the_token_under_any_name_scribe_hands_over_does_not_show_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    # The others set but empty, as `NAME=` leaves them; the token with the newline a file ends in.
+    for other in TOKEN_NAMES:
+        monkeypatch.setenv(other, "")
+    monkeypatch.setenv(name, f"{TOKEN}\n")
+    _loaded(monkeypatch, OSError(f"401 {TOKEN}"))
+    request = tmp_path / "in.json"
+    request.write_text(
+        json.dumps({"audio": "a.wav", "model": MODEL, "revision": "abc", "intervals": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "argv", ["diarize_worker.py", str(request), str(tmp_path / "o.json")])
+
+    with (
+        resources.as_file(resources.files("scribe") / "diarize_worker.py") as path,
+        pytest.raises(SystemExit),
+    ):
+        runpy.run_path(str(path), run_name="__main__")
+
+    out, err = capsys.readouterr()
+    assert [line for line in err.splitlines() if line.startswith(FAILED)] == [
+        f"{FAILED}OSError: 401 <hidden>"
+    ]
+    assert TOKEN not in out + err
