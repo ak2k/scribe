@@ -387,10 +387,13 @@ def _seam_cut(
         for at in copies.get(mine[position][1], [])
         if early[position][0] < later[at][1] and later[at][0] < early[position][1]
     ]
+    # A later word tied to the anchor word an earlier word of its text is tied to is the copy of
+    # that word alone, so it does not count as saying another earlier word of that text.
+    tied = {(token, tie) for _, token, tie in mine[:cut] if tie >= 0}
     said = {
         token
-        for at, (start, token, tied) in enumerate(theirs)
-        if at < ahead or (at > ahead and tied < 0 and start < ends)
+        for at, (start, token, tie) in enumerate(theirs)
+        if (token, tie) not in tied and (at < ahead or (at > ahead and tie < 0 and start < ends))
     }
     unsaid = {
         position

@@ -1048,6 +1048,21 @@ def test_retime_with_a_word_the_later_chunk_said_after_its_cut(
     assert [(word.text, round(word.start, 3)) for word in words] == kept
 
 
+def test_retime_keeps_a_repeated_word_only_the_earlier_chunk_said_past_the_seam() -> None:
+    # The later chunk's one "well" is tied to the anchor word the earlier chunk's first "well" is.
+    anchor = _anchor(("well", 595.3), ("done", 596.0), ("well", 598.5), ("ship", 599.4)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Well done. Well, ship."], ["Well done. Ship."]], anchor)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == [
+        ("well", 595.3),
+        ("done", 596.0),
+        ("well", 598.5),
+        ("ship", 599.4),
+    ]
+
+
 def test_retime_keeps_a_word_said_again_after_the_cut_once() -> None:
     anchor = _anchor(("x", 594.2), ("ship", 599.0), ("it", 599.3)).words
     chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
