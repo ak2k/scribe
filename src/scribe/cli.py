@@ -2888,7 +2888,15 @@ def _mark_wordless_call(
                 marker.unlink()
         return
     try:
-        marker.write_bytes(_WORDLESS_NOTE)
+        handle, name = tempfile.mkstemp(prefix=f".{marker.name}.", dir=marker.parent)
+        os.close(handle)
+        temporary = Path(name)
+        try:
+            # Whole or not at all: a note cut short would still read as the call finished.
+            temporary.write_bytes(_WORDLESS_NOTE)
+            temporary.replace(marker)
+        finally:
+            temporary.unlink(missing_ok=True)
     # An unwritable marker costs only a later retry; merge reports the call's own failure.
     except OSError:
         return

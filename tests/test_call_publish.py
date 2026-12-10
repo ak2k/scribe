@@ -1959,3 +1959,47 @@ def test_call_sweep_runs_turns_on_a_call_a_rerun_heard_words_in_after_its_wordle
     assert [(name, args["input_path"]) for name, args in calls] == [
         ("turns", mic.with_suffix(".merged.json"))
     ]
+
+
+def test_call_sweep_finishes_again_a_wordless_call_whose_note_a_full_disk_cut_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    recorded(rec)
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    transcribed = _transcribes(monkeypatch, {})
+    _steps(monkeypatch, "turns")
+    real_open = Path.open
+
+    def opened(
+        self: Path,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> object:
+        # The disk fills once the first sweep has written the app transcript: a file is still
+        # created after it, and no byte goes in.
+        filled = len(transcribed) == 2 and (out / APP).with_suffix(".transcript.json").exists()
+        if filled and set(mode) & set("wax+"):
+            real_open(self, "w").close()
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(self))
+        return real_open(self, mode, buffering, encoding, errors, newline)
+
+    monkeypatch.setattr(Path, "open", opened)
+
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert "neither has words" in first.output
+    assert transcribed == [out / MIC, out / APP]
+
+    second = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert second.exit_code == 0, second.output
+    assert transcribed == [out / MIC, out / APP] * 2
+    assert (out / MIC).with_suffix(".merged.md").read_text(encoding="utf-8") == (
+        "Neither side of this call has words, so there is nothing to merge.\n"
+    )
