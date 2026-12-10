@@ -37,7 +37,14 @@ from scribe.errors import AppError, InputValidationError
 from scribe.schema import Word
 from scribe.speakers import DEFAULT_CONCURRENCY, SpeakerBackend, ask_all, cut_points, render
 from scribe.spoken_numbers import digitize
-from scribe.vote import FILLERS, align_words, first_decrease, nearest, norm_tokens
+from scribe.vote import (
+    FILLERS,
+    align_words,
+    first_decrease,
+    nearest,
+    norm_tokens,
+    recorded_diarized,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -1275,21 +1282,6 @@ def _row(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> tuple[float
         _joined(held),
         _joined(heard[spot.reference.start : spot.reference.stop]),
     )
-
-
-def recorded_diarized(params: Mapping[str, float | int | bool | str]) -> bool:
-    """Return the pick_diarized `assemble` recorded in `params`, false where there is none.
-
-    Raises:
-        InputValidationError: It is there but is not true or false.
-
-    """
-    recorded = params.get("pick_diarized", False)
-    if not isinstance(recorded, bool):
-        raise InputValidationError(
-            f"its pick_diarized is {json.dumps(recorded)}, not true or false"
-        )
-    return recorded
 
 
 def assemble(

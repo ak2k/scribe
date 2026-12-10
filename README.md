@@ -291,7 +291,8 @@ script, runs `scribe call-finish MIC APP` (with `--to PUBLISH_TO` when that is
 set), which publishes the call's two files as `call-publish` does, transcribes
 and merges them, and writes its turns. It exits 0 when every step succeeds or
 the pair is already merged (its mic file's `.merged.json` is a file newer than
-the mic file), 3 when another publish holds the lock (nothing done), 2 before
+the mic file or, for a call `call-sweep` finishes, newer than its receipt), 3
+when another publish holds the lock (nothing done), 2 before
 any step when a transcript or merged path it would write is a directory, a
 recording or the other's path, and otherwise with the exit code of the step
 that failed. A publish that fails for another reason
@@ -302,10 +303,12 @@ recording grows in uploads partial copies of it over and over during the call.
 At Stop, `call-finish` first publishes the pair as
 `scribe call-publish MIC APP --to DIR` does, which moves both files into DIR
 whole: each is copied to a `.part` name and checked, given the source's
-creation and modification times, and renamed, and the sources are deleted
-last. It never overwrites a file: when DIR already holds another recording
+creation and modification times, and renamed, and the sources are moved last
+into `published/` in the recorder folder, kept as they are and never
+deleted, since the sync client can cancel the upload of a copy and delete
+it. It never overwrites a file: when DIR already holds another recording
 under a name, the pair goes under the next free number (`... mic 2.mp4`,
-`... app 2.mp4`), as a second run in the same minute is named. Before deleting
+`... app 2.mp4`), as a second run in the same minute is named. Before moving
 the sources it leaves a receipt in the recorder folder (`Call 20261118
 0958.published.json`) naming the published paths and their md5s, and a later
 run whose sources are gone prints those paths only while the files there still
@@ -334,10 +337,13 @@ is finished with `--to DIR`, unless the call-watch marker of `--session`
 (default `Call`) reads `sent` or `confirmed`, which means a recording is on. A
 `*.published.json` receipt at most 7 days old (by its own modification time)
 whose mic source is gone from FOLDER and whose published mic file has no
-`.merged.md` newer than it is finished where the receipt says, with no `--to`.
-`call-finish` skips a call whose `.merged.json` is newer than its mic file, so
-when the mic file it leaves has such a `.merged.json` and no `.merged.md` newer
-than the mic, the sweep runs `turns` on that `.merged.json`. One call's failure
+`.merged.md` newer than it or than the receipt is finished where the receipt
+says, with no `--to`. A recorder clock that ran ahead dates the mic file past
+every output, so an output newer than the receipt also counts as done.
+`call-finish` skips a call whose `.merged.json` is newer than its mic file or
+its receipt, so when the mic file it leaves has such a `.merged.json` and no
+`.merged.md` newer than the mic or the receipt, the sweep runs `turns` on that
+`.merged.json`. One call's failure
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless
