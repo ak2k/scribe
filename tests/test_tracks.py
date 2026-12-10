@@ -4,9 +4,11 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from scribe.errors import InputValidationError
 from scribe.schema import Engine, Source, Transcript, Word
 from scribe.tracks import APP as APP_TRACK
 from scribe.tracks import BLEED_WINDOW_S, Merged, TrackFile, merge_tracks
@@ -310,3 +312,22 @@ def test_app_words_stay_and_mic_words_are_kept_or_dropped(
         assert [w.start for w in words] == sorted(w.start for w in words)
     assert merged.offset == offset
     assert _twinned([d.word for d in merged.dropped], app.words, offset)
+
+
+def test_a_fully_restored_app_side_keeps_its_pick_diarized() -> None:
+    # A pick that restored every app word leaves none with a speaker; without
+    # the record, turns would label the far side one known speaker.
+    app = _side(("Okay", 1.0), ("so", 1.3), speaker=None, params={"pick_diarized": True})
+
+    merged = _merge(_side(("Hello", 0.2)), app).transcript
+
+    assert merged.engine.params.get("pick_diarized") is True
+
+
+def test_an_app_side_pick_diarized_that_is_not_true_or_false_is_refused() -> None:
+    app = _side(("Okay", 1.0), params={"pick_diarized": "yes"})
+
+    with pytest.raises(
+        InputValidationError, match=r"app\.json: its pick_diarized is \"yes\", not true or false"
+    ):
+        _merge(_side(("Hello", 0.2)), app)
