@@ -1243,3 +1243,18 @@ def test_retime_keeps_both_seam_copies_anchor_words_set_apart(
     words = retime(chunks, replies, _anchor(*said).words)
 
     assert [(word.text, round(word.start, 3)) for word in words] == kept
+
+
+def test_retime_times_a_word_both_chunks_said_no_earlier_than_the_later_chunks_offset() -> None:
+    # The later chunk heard "thanks", so it was said at or after that chunk's first second.
+    anchor = _anchor(("topic", 575.0), ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Topic thanks ship it."], ["Thanks ship it."]], anchor)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == [
+        ("topic", 575.0),
+        ("thanks", 595.0),
+        ("ship", 599.0),
+        ("it", 599.3),
+    ]
