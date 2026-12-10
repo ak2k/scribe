@@ -149,17 +149,19 @@ def _snap_switches(
 UNATTRIBUTED = "Speaker ?"
 
 
-def rank_labels(speakers: Iterable[int | None]) -> dict[int | None, str]:
+def rank_labels(speakers: Iterable[int | None], *, diarized: bool = False) -> dict[int | None, str]:
     """Label each id "Speaker N" by its rank of first appearance.
 
     The API's diarization integers are not documented as 0- or 1-based and are
     not ordered by appearance, so the rank is the only stable display label.
     Where any word has a speaker, the words without one are UNATTRIBUTED and
     unranked: no engine said who spoke them, and a rank would pass them off
-    as one more person.
+    as one more person. Words of which none has a speaker are one speaker,
+    "Speaker 1", unless `diarized` says their transcript came from a diarized
+    one, as a pick that restored every word does: then they are UNATTRIBUTED.
     """
     order = dict.fromkeys(speakers)
-    if list(order) == [None]:
+    if list(order) == [None] and not diarized:
         return {None: "Speaker 1"}
     ranked = (speaker_id for speaker_id in order if speaker_id is not None)
     labels: dict[int | None, str] = {None: UNATTRIBUTED}
@@ -224,7 +226,11 @@ def _settle(
 
 
 def _track_labels(
-    words: Sequence[Word], speakers: Sequence[int | None], tracks: Sequence[Track]
+    words: Sequence[Word],
+    speakers: Sequence[int | None],
+    tracks: Sequence[Track],
+    *,
+    diarized: bool = False,
 ) -> dict[int | None, str]:
     mic: dict[int | None, str] = {}
     app: list[int | None] = []
@@ -234,7 +240,7 @@ def _track_labels(
             mic[speaker] = track.label
         else:
             app.append(speaker)
-    return rank_labels(app) | mic
+    return rank_labels(app, diarized=diarized) | mic
 
 
 def turns_from_speakers(
@@ -243,6 +249,7 @@ def turns_from_speakers(
     names: Mapping[int, str] | None = None,
     *,
     tracks: Sequence[Track] | None = None,
+    diarized: bool = False,
 ) -> list[Turn]:
     """Group words into labeled turns by the speaker id given for each word.
 
@@ -251,7 +258,8 @@ def turns_from_speakers(
     name; every other id keeps its rank among all ids, so naming one speaker
     renumbers no other. With the `tracks` of a merged transcript, a mic
     track's id is labeled with its track's label instead, and the other ids
-    are ranked among the app words alone.
+    are ranked among the app words alone. With `diarized`, words without a
+    speaker are UNATTRIBUTED even where no word has one (see `rank_labels`).
 
     Raises:
         ValueError: `speakers` does not hold exactly one id per word.
@@ -262,9 +270,9 @@ def turns_from_speakers(
         for speaker_id, run in groupby(zip(words, speakers, strict=True), key=lambda pair: pair[1])
     ]
     labels = (
-        rank_labels(turn.speaker_id for turn in raw)
+        rank_labels((turn.speaker_id for turn in raw), diarized=diarized)
         if tracks is None
-        else _track_labels(words, speakers, tracks)
+        else _track_labels(words, speakers, tracks, diarized=diarized)
     )
     labels.update((names or {}).items())
     return [
