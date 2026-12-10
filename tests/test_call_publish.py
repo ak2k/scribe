@@ -2026,3 +2026,41 @@ def test_call_finish_still_refuses_a_wordless_call_whose_note_path_fails_its_loo
     assert result.exit_code == 2, f"{result.exception!r} {result.output}"
     assert "neither has words" in result.output
     assert calls == []
+
+
+def test_call_sweep_finishes_again_a_wordless_call_whose_rerun_failed_after_its_mic_heard_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    said: dict[str, str] = {}
+    transcribed = _transcribes(monkeypatch, said)
+    heard = scribe_cli.transcribe
+    _steps(monkeypatch, "turns")
+
+    wordless = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert wordless.exit_code == 2, wordless.output
+    assert mic.with_suffix(".merged.md").exists()
+
+    said[MIC] = "hello"
+
+    def app_fails(audio_path: Path, diarize: bool = True) -> None:
+        if audio_path == far:
+            raise typer.Exit(1)
+        heard(audio_path=audio_path, diarize=diarize)
+
+    monkeypatch.setattr(scribe_cli, "transcribe", app_fails)
+
+    failed = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert failed.exit_code == 1, failed.output
+    monkeypatch.setattr(scribe_cli, "transcribe", heard)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert transcribed == [mic, far, mic, mic, far]
