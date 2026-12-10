@@ -336,15 +336,15 @@ def _also_said(
     other: Sequence[tuple[float, str, int]],
     other_positions: Sequence[int],
 ) -> set[int]:
-    # Two copies tied to different anchor words are two utterances; an untied copy matches either.
-    anchors: dict[str, set[int]] = {}
+    # Copies match by spelling when one has no anchor word. Two tied to anchor words are left to
+    # the time seam, which keeps both of two different anchor words and one of a shared one.
+    untied: dict[str, bool] = {}
     for at in other_positions:
-        anchors.setdefault(other[at][1], set()).add(other[at][2])
+        untied[other[at][1]] = untied.get(other[at][1], False) or other[at][2] < 0
     return {
         position
         for position in positions
-        if (seen := anchors.get(rows[position][1]))
-        and (rows[position][2] < 0 or -1 in seen or rows[position][2] in seen)
+        if rows[position][1] in untied and (rows[position][2] < 0 or untied[rows[position][1]])
     }
 
 
