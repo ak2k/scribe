@@ -176,6 +176,8 @@ class _Transcript:
     drifted: int = 0
     # The operator's newest prompt in the tail.
     prompt: str | None = None
+    # Where that prompt sits in `texts`.
+    prompt_at: int | None = None
     # Oldest first, as the transcript holds them.
     custom_titles: list[str] = field(default_factory=list[str])
     ai_titles: list[str] = field(default_factory=list[str])
@@ -447,6 +449,7 @@ def _read_transcript(lines: list[str]) -> _Transcript:
         found.texts.extend((when, text) for text in texts)
         if record.type == "user" and texts:
             found.prompt = texts[-1]
+            found.prompt_at = len(found.texts) - 1
         if record.type == "custom-title" and record.custom_title:
             found.custom_titles.append(record.custom_title)
         elif record.type == "ai-title" and record.ai_title:
@@ -507,14 +510,15 @@ def _session_record(
     for when, text in found.texts:
         current = when if when is not None else current
         texts.append((current, text))
+    # The hook runs async, so the tail may already hold the prompt it was given: the hook's
+    # copy counts, at `now`, and the tail's is blanked.
+    if hook.prompt is not None and hook.prompt == found.prompt and found.prompt_at is not None:
+        texts[found.prompt_at] = (texts[found.prompt_at][0], "")
     texts.append((now, hook.prompt or ""))
     extracted = [extract_terms(text) for _, text in texts]
     named = [repo_name(Path(hook.cwd)), *([found.branch] if found.branch else [])]
     named = [term for term in named if _admissible(term) and _identifier_shaped(term)]
     read = [text for _, text in texts]
-    # The hook runs async, so the tail may already hold the prompt it was given.
-    if hook.prompt is not None and hook.prompt == found.prompt:
-        read[-1] = ""
     try:
         names = _names(read, {*named, *chain.from_iterable(extracted)})
     except Exception as exc:  # noqa: BLE001 - names are extra; their failure must not cost the terms

@@ -50,7 +50,7 @@ _SLEEP_TOLERANCE_SECONDS = 1.0
 _BODY_EXCERPT_CHARS = 300
 _SAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_UPLOAD_NAME_CHARS = 96
-_INVISIBLE_KEYTERM_CHARS = frozenset(
+INVISIBLE_KEYTERM_CHARS = frozenset(
     {"\N{ZERO WIDTH SPACE}", "\N{WORD JOINER}", "\N{ZERO WIDTH NO-BREAK SPACE}"}
 )
 
@@ -150,7 +150,7 @@ def check_keyterms(keyterms: Sequence[str]) -> None:
         if any(unicodedata.category(char) in {"Zl", "Zp"} for char in term):
             raise InputValidationError(f"keyterm {term!r} holds a line or paragraph separator")
         # ZWNJ and ZWJ (U+200C, U+200D) stay allowed: Persian and Indic spellings need them.
-        if any(char in _INVISIBLE_KEYTERM_CHARS for char in term):
+        if any(char in INVISIBLE_KEYTERM_CHARS for char in term):
             raise InputValidationError(f"keyterm {term!r} holds an invisible zero-width character")
         if len(term) > MAX_KEYTERM_CHARS:
             raise InputValidationError(

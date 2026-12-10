@@ -780,3 +780,31 @@ def test_a_keyterm_file_line_with_a_line_separator_is_named_by_its_number_not_it
         assert "line or paragraph separator" in result.output
         assert "quarterly" not in result.output
     assert calls == []
+
+
+def test_a_keyterm_file_line_with_a_zero_width_character_is_named_by_its_number_not_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    terms = tmp_path / "terms.txt"
+    # The last line is past the length limit too: it is named for the character.
+    past_limit = "quarterly\u200breview of the closing date " * 3
+
+    for line in (
+        "quarterly\u200breview",
+        "quarterly\u2060review",
+        "quarterly\ufeffreview",
+        past_limit,
+    ):
+        terms.write_text(f"Acme\n{line}\n", encoding="utf-8")
+
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--keyterm-file", str(terms), "--no-cross-check"]
+        )
+
+        assert result.exit_code == 2, result.output
+        assert _one_line_failure(result.output)
+        assert f"{terms}:2: holds an invisible zero-width character" in result.output
+        assert "quarterly" not in result.output
+    assert calls == []
