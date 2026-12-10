@@ -1258,3 +1258,19 @@ def test_retime_times_a_word_both_chunks_said_no_earlier_than_the_later_chunks_o
         ("ship", 599.0),
         ("it", 599.3),
     ]
+
+
+def test_retime_times_an_earlier_chunk_word_after_a_shared_one_no_earlier_than_the_offset() -> None:
+    # "so" follows "thanks", which the later chunk heard, so "so" was said after its offset too.
+    anchor = _anchor(("topic", 575.0), ("ship", 599.0), ("it", 599.3)).words
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Topic thanks so ship it."], ["Thanks ship it."]], anchor)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == [
+        ("topic", 575.0),
+        ("thanks", 595.0),
+        ("so", 595.0),
+        ("ship", 599.0),
+        ("it", 599.3),
+    ]
