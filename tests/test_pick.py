@@ -1059,3 +1059,16 @@ def test_a_hyphenated_false_start_after_a_spelled_out_contraction_is_a_spot() ->
     ]:
         assert find_spots(transcript, reference) != []
         assert find_spots(reference, transcript) != []
+
+
+def test_a_hyphenated_false_start_in_a_spelled_out_contraction_after_a_repeat_is_a_spot() -> None:
+    # The repeat before the run folds first: the mark must stay on "not", not shift to "notice".
+    rows = [
+        ("I I do not-notice it", "I don't notice it"),
+        ("so so I do not-notice it", "so I don't notice it"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert ([len(found) for found in spots], [len(found) for found in back]) == ([1, 1], [1, 1])
