@@ -1036,8 +1036,11 @@ def pick_readings(
 
     Raises:
         ValueError: A word of either transcript starts before the word ahead of it.
+        InputValidationError: `transcript`'s pick_diarized is not true or false.
 
     """
+    # assemble refuses it too, but only after the calls, which are paid for.
+    recorded_diarized(transcript.engine.params)
     said, heard = transcript.words, reference.words
     spots = _spots(transcript, reference)
     readings = [
@@ -1205,6 +1208,21 @@ def _row(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> tuple[float
     )
 
 
+def recorded_diarized(params: Mapping[str, float | int | bool | str]) -> bool:
+    """Return the pick_diarized `assemble` recorded in `params`, false where there is none.
+
+    Raises:
+        InputValidationError: It is there but is not true or false.
+
+    """
+    recorded = params.get("pick_diarized", False)
+    if not isinstance(recorded, bool):
+        raise InputValidationError(
+            f"its pick_diarized is {json.dumps(recorded)}, not true or false"
+        )
+    return recorded
+
+
 def assemble(
     transcript: Transcript,
     reference: Transcript,
@@ -1217,15 +1235,28 @@ def assemble(
     Returns:
         `transcript` with the reference's words at each spot whose side puts
         them in, `_apply`'s way, its text rebuilt from its words and no turns.
-        Its engine params are its own, then `params`, then pick_record: each
-        spot as [start, end, transcript words, reference words, side], its
-        start and end the transcript words' own.
+        Its engine params are its own, then `params`, then pick_diarized (true
+        when any word of `transcript` has a speaker, or an earlier pick said
+        so), then pick_record: each spot as [start, end, transcript words,
+        reference words, side], its start and end the transcript words' own.
+
+    Raises:
+        InputValidationError: `transcript`'s own pick_diarized is not true or false.
 
     """
     said, heard = transcript.words, reference.words
     words = _apply(said, heard, spots, sides)
     record = [[*_row(said, heard, spot), side] for spot, side in zip(spots, sides, strict=True)]
-    recorded = transcript.engine.params | dict(params) | {"pick_record": json.dumps(record)}
+    # With every word restored, no word has a speaker left to say the source was
+    # diarized, and `scribe turns` would label them all one known speaker.
+    diarized = recorded_diarized(transcript.engine.params) or any(
+        word.speaker is not None for word in said
+    )
+    recorded = (
+        transcript.engine.params
+        | dict(params)
+        | {"pick_diarized": diarized, "pick_record": json.dumps(record)}
+    )
     return transcript.model_copy(
         update={
             "engine": transcript.engine.model_copy(update={"params": recorded}),
