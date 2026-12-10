@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
@@ -2799,6 +2799,10 @@ def call_finish_command(
     stem, or the other's path. A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
+    When neither transcript has words, "<mic stem>.merged.md" is written first,
+    holding one line that says so, and merge then refuses with exit 2 as before:
+    call-sweep reads that file as a published call finished, and still retries a
+    wordless pair whose publish failed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish  # noqa: PLC0415  # see above
@@ -2837,12 +2841,85 @@ def call_finish_command(
             plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})
         except AppError as exc:
             _fail(exc)
+    note = _wordless_note(mic_path, app_path)
+    # Only this run's transcripts can say the call has no words: a note an earlier run left
+    # would end call-sweep's retries even when this run fails or hears a word.
+    if note is not None and _holds_wordless_note(note):
+        with suppress(OSError):
+            note.unlink()
     _call_with_defaults(transcribe, audio_path=mic_path, diarize=False)
     _call_with_defaults(transcribe, audio_path=app_path)
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
+    if note is not None:
+        _mark_wordless_call(note, mic_transcript, app_transcript)
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
+
+
+_WORDLESS_NOTE = b"Neither side of this call has words, so there is nothing to merge.\n"
+
+
+def _wordless_note(mic_path: Path, app_path: Path) -> Path | None:
+    """Return "<mic stem>.merged.md", or None when it is a file the call reads or writes."""
+    try:
+        note = mic_path.with_suffix(".merged.md")
+        # A stem can be that path, or a link to it, and the note would replace its recording.
+        plan_outputs(
+            {"the wordless note": note},
+            {
+                "MIC": mic_path,
+                "APP": app_path,
+                "the mic transcript": mic_path.with_suffix(".transcript.json"),
+                "the app transcript": app_path.with_suffix(".transcript.json"),
+                "the merged transcript": mic_path.with_suffix(".merged.json"),
+            },
+        )
+    # OSError: a link into a directory that cannot be searched fails the lookup.
+    # RuntimeError: resolving a link that loops raises it. ValueError: a stem with no name.
+    except (AppError, OSError, RuntimeError, ValueError):
+        return None
+    return note
+
+
+def _mark_wordless_call(note: Path, mic_transcript: Path, app_transcript: Path) -> None:
+    """Write `note` when neither transcript has words: call-sweep reads it as done.
+
+    A call with no words never gets a merged.json or turns, so without this file call-sweep
+    would finish it again at every stop for the length of a receipt. Either transcript
+    unreadable leaves it to merge to report.
+    """
+    try:
+        if Transcript.load(mic_transcript).words or Transcript.load(app_transcript).words:
+            return
+    except AppError:
+        return
+    try:
+        handle, name = tempfile.mkstemp(prefix=f".{note.name}.", dir=note.parent)
+        os.close(handle)
+        temporary = Path(name)
+        try:
+            # Whole or not at all: a note cut short would still read as the call finished.
+            temporary.write_bytes(_WORDLESS_NOTE)
+            temporary.replace(note)
+        finally:
+            temporary.unlink(missing_ok=True)
+    # An unwritable note costs only a later retry; merge reports the call's own failure.
+    except OSError:
+        return
+
+
+def _holds_wordless_note(path: Path) -> bool:
+    try:
+        found = path.stat()
+        # Sized first, so a recording or a FIFO at the path is never read.
+        return (
+            stat.S_ISREG(found.st_mode)
+            and found.st_size == len(_WORDLESS_NOTE)
+            and path.read_bytes() == _WORDLESS_NOTE
+        )
+    except OSError:
+        return False
 
 
 @app.command(name="call-sweep")
