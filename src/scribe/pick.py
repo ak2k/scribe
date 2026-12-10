@@ -1217,15 +1217,25 @@ def assemble(
     Returns:
         `transcript` with the reference's words at each spot whose side puts
         them in, `_apply`'s way, its text rebuilt from its words and no turns.
-        Its engine params are its own, then `params`, then pick_record: each
-        spot as [start, end, transcript words, reference words, side], its
-        start and end the transcript words' own.
+        Its engine params are its own, then `params`, then pick_diarized (true
+        when any word of `transcript` has a speaker, or an earlier pick said
+        so), then pick_record: each spot as [start, end, transcript words,
+        reference words, side], its start and end the transcript words' own.
 
     """
     said, heard = transcript.words, reference.words
     words = _apply(said, heard, spots, sides)
     record = [[*_row(said, heard, spot), side] for spot, side in zip(spots, sides, strict=True)]
-    recorded = transcript.engine.params | dict(params) | {"pick_record": json.dumps(record)}
+    # With every word restored, no word has a speaker left to say the source was
+    # diarized, and `scribe turns` would label them all one known speaker.
+    diarized = transcript.engine.params.get("pick_diarized") is True or any(
+        word.speaker is not None for word in said
+    )
+    recorded = (
+        transcript.engine.params
+        | dict(params)
+        | {"pick_diarized": diarized, "pick_record": json.dumps(record)}
+    )
     return transcript.model_copy(
         update={
             "engine": transcript.engine.model_copy(update={"params": recorded}),

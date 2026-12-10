@@ -1045,7 +1045,14 @@ def turns(
         else transcript.model_copy(
             update={
                 "engine": engine,
-                "turns": turns_from_speakers(words, speakers, names, tracks=transcript.tracks),
+                "turns": turns_from_speakers(
+                    words,
+                    speakers,
+                    names,
+                    tracks=transcript.tracks,
+                    # A pick that restored every word leaves none with a speaker (pick.assemble).
+                    diarized=transcript.engine.params.get("pick_diarized") is True,
+                ),
             }
         )
     )

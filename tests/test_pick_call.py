@@ -519,6 +519,7 @@ def test_the_result_records_the_pick_in_its_params() -> None:
         "pick_failed": 0,
         "pick_chunks": 1,
         "pick_chunks_failed": 0,
+        "pick_diarized": True,
         "pick_record": json.dumps(
             [[1.0, 1.4, "cat", "hat", "reference"], [5.0, 5.4, "mat", "bat", "transcript"]]
         ),
