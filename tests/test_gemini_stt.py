@@ -1066,12 +1066,6 @@ def test_retime_keeps_a_seam_word_each_chunk_matched_to_another_anchor_word() ->
             [("ready", 594.2), ("well", 596.6), ("bye", 599.0), ("now", 599.3)],
             id="each-chunk-tied-another-part-of-a-hyphenated-anchor-word",
         ),
-        pytest.param(
-            [["X, well."], ["X, x, well."]],
-            [("x", 595.3), ("so", 596.3), ("well", 599.9)],
-            [("x", 595.3), ("well", 599.9)],
-            id="later-chunk-said-it-again-with-no-anchor-word",
-        ),
     ],
 )
 def test_retime_times_a_word_both_chunks_said_before_the_cut_once(
@@ -1099,3 +1093,49 @@ def test_retime_keeps_a_seam_word_a_middle_chunk_timed_before_its_own_half() -> 
         ("well", 1193.7),
         ("ship", 1194.0),
     ]
+
+
+@pytest.mark.parametrize(
+    ("replies", "said", "kept"),
+    [
+        pytest.param(
+            [["Well, well. X. Ship it."], ["Well, ship it."]],
+            [("well", 595.6), ("x", 596.0), ("well", 598.4), ("ship", 599.0), ("it", 599.3)],
+            [
+                ("well", 595.3),
+                ("well", 595.6),
+                ("x", 596.0),
+                ("well", 598.4),
+                ("ship", 599.0),
+                ("it", 599.3),
+            ],
+            id="earlier-copy-before-the-anchor-word-the-later-copy-is-tied-to",
+        ),
+        pytest.param(
+            [["Ready, well, go, ship."], ["Go, well, ship."]],
+            [("ready", 595.0), ("go", 597.0), ("ship", 599.0)],
+            [("ready", 595.0), ("well", 596.0), ("go", 597.0), ("well", 598.0), ("ship", 599.0)],
+            id="an-anchor-word-between-the-copies",
+        ),
+        pytest.param(
+            [["Ready, well, x, ship."], ["Well, ship."]],
+            [("ready", 590.0), ("x", 595.0), ("ship", 599.0)],
+            [("ready", 590.0), ("well", 592.5), ("x", 595.0), ("well", 598.7), ("ship", 599.0)],
+            id="earlier-copy-before-an-anchor-word-at-the-later-chunk-start",
+        ),
+        pytest.param(
+            [["X, well."], ["X, x, well."]],
+            [("x", 595.3), ("so", 596.3), ("well", 599.9)],
+            [("x", 595.3), ("x", 597.6), ("well", 599.9)],
+            id="later-copy-after-the-anchor-word-the-earlier-copy-is-tied-to",
+        ),
+    ],
+)
+def test_retime_keeps_both_seam_copies_anchor_words_set_apart(
+    replies: list[list[str]], said: list[tuple[str, float]], kept: list[tuple[str, float]]
+) -> None:
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, replies, _anchor(*said).words)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == kept

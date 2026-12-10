@@ -330,22 +330,20 @@ def _token_time(
     return fallback
 
 
-def _also_said(
-    rows: Sequence[tuple[float, str, int]],
-    positions: Sequence[int],
-    other: Sequence[tuple[float, str, int]],
-    other_positions: Sequence[int],
-) -> set[int]:
-    # Copies match by spelling when one has no anchor word. Two tied to anchor words are left to
-    # the time seam, which keeps both of two different anchor words and one of a shared one.
-    untied: dict[str, bool] = {}
-    for at in other_positions:
-        untied[other[at][1]] = untied.get(other[at][1], False) or other[at][2] < 0
-    return {
-        position
-        for position in positions
-        if rows[position][1] in untied and (rows[position][2] < 0 or untied[rows[position][1]])
-    }
+def _spans(
+    rows: Sequence[tuple[float, str, int]], end: int, floor: float, anchor_starts: Sequence[float]
+) -> list[tuple[float, float]]:
+    # Each token before rows[end], which is tied, lies at its own anchor word's start or between
+    # the starts of the anchor words its chunk tied before and after it, and not before floor.
+    low, lows = -math.inf, list[float]()
+    for _, _, anchor in rows[:end]:
+        low = anchor_starts[anchor] if anchor >= 0 else low
+        lows.append(max(low, floor))
+    high, highs = anchor_starts[rows[end][2]], list[float]()
+    for _, _, anchor in reversed(rows[:end]):
+        high = anchor_starts[anchor] if anchor >= 0 else high
+        highs.append(high)
+    return list(zip(lows, reversed(highs), strict=True))
 
 
 def _seam_cut(
@@ -370,18 +368,23 @@ def _seam_cut(
     if not shared:
         return None
     anchor = min(shared)
-    # A word the earlier chunk says at or before a token it ties to an anchor word that starts
-    # before the later chunk's audio is another utterance, and one it does not keep stands for
-    # no later copy.
-    late: list[int] = []
-    bound = anchor_starts[anchor]
-    for position in reversed(range(own[anchor])):
-        at = mine[position][2]
-        bound = anchor_starts[at] if at >= 0 else bound
-        if bound >= heard and keep <= mine[position][0]:
-            late.append(position)
-    ahead = range(other[anchor])
-    return own[anchor], _also_said(mine, late, theirs, ahead), _also_said(theirs, ahead, mine, late)
+    cut, ahead = own[anchor], other[anchor]
+    early = _spans(mine, cut, -math.inf, anchor_starts)
+    later = _spans(theirs, ahead, heard, anchor_starts)
+    copies: dict[str, list[int]] = {}
+    for at in range(ahead):
+        copies.setdefault(theirs[at][1], []).append(at)
+    # Two copies are one word when the anchor words around them leave them a common time and the
+    # earlier chunk keeps its copy. Two tied to anchor words never are: the time seam keeps both
+    # of two different anchor words and one of a shared one.
+    pairs = [
+        (position, at)
+        for position in range(cut)
+        if keep <= mine[position][0]
+        for at in copies.get(mine[position][1], [])
+        if early[position][0] < later[at][1] and later[at][0] < early[position][1]
+    ]
+    return cut, {position for position, _ in pairs}, {at for _, at in pairs}
 
 
 def _kept(
