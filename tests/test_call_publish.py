@@ -2110,3 +2110,28 @@ def test_call_sweep_does_not_transcribe_again_a_finished_call_whose_mic_is_dated
 
         assert swept.exit_code == 0, swept.output
         assert transcribed == [mic, far], words
+
+
+def test_call_sweep_runs_turns_on_a_merge_newer_than_the_receipt_of_a_call_whose_mic_is_dated_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(rec)
+    ahead = time.time_ns() + 2 * 3600 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+    mic, _far = publish(mic, far, out, run=ffprobe())
+    published = time.time_ns() - 60 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    # An earlier call-finish merged after the publish, and its turns step failed.
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    stamp = published + 10**9
+    os.utime(merged, ns=(stamp, stamp))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args["input_path"]) for name, args in calls] == [("turns", merged)]
