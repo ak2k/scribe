@@ -530,7 +530,9 @@ class _Server:
                 abandon_on_cancel=True,
             )
         cause = f"xAI did not answer within {XAI_DEADLINE_SECONDS:g} s"
-        return _Dictation("xai_failed", _ms_since(started), cause=cause, message=cause)
+        # The deadline can pass while the call still waits for a worker, before anything is sent.
+        ms = _ms_since(started)
+        return _Dictation("xai_failed", ms, cause=cause, message=cause, sent=sent.is_set())
 
     async def _parse(self, form: FormData) -> Response | tuple[RequestFields, bytes]:
         # DIVERGE: unknown fields are ignored, not refused: client apps add their own.

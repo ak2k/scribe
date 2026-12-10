@@ -1242,6 +1242,35 @@ async def test_session_term_names_are_kept_once_any_attempt_reached_xai(
     assert result["session_term_names"] == (names if sent else {name: [] for name in names})
 
 
+async def test_a_dictation_that_waits_out_its_deadline_for_a_worker_keeps_no_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.serve.XAI_DEADLINE_SECONDS", 0.05)
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    monkeypatch.setattr(limiter, "total_tokens", 1)
+    write = anyio.Path.write_bytes
+    holder = object()
+
+    async def staged(path: anyio.Path, data: bytes) -> int:
+        written = await write(path, data)
+        # The only worker is busy until well after the deadline.
+        await limiter.acquire_on_behalf_of(holder)
+        asyncio.get_running_loop().call_later(0.5, limiter.release_on_behalf_of, holder)
+        return written
+
+    monkeypatch.setattr(anyio.Path, "write_bytes", staged)
+    xai = Xai()
+    async with _client(xai, tmp_path, sessions=_sessions(tmp_path, **_two_hosts())) as client:
+        assert (await _post(client)).status_code == 502
+
+    assert xai.seen == []
+    (kept,) = _kept(tmp_path)
+    result = _json(kept / "result.json")
+    assert "did not answer" in str(result["cause"])
+    assert result["session_terms"] == {"local file": 2, "box-a": 2, "box-b": 1}
+    assert result["session_term_names"] == {"local file": [], "box-a": [], "box-b": []}
+
+
 async def test_pruning_skips_a_link_or_file_named_like_a_kept_dictation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1370,7 +1399,8 @@ async def test_a_slowly_trickled_xai_reply_ends_in_a_502_within_the_cap(
     reply = httpx.Response(200, headers={"content-type": "application/json"}, stream=Trickle())
     started = time.monotonic()
     try:
-        async with _client(Xai(reply), tmp_path) as client:
+        sessions = _sessions(tmp_path, **_two_hosts())
+        async with _client(Xai(reply), tmp_path, sessions=sessions) as client:
             response = await _post(client)
         elapsed = time.monotonic() - started
     finally:
@@ -1379,7 +1409,10 @@ async def test_a_slowly_trickled_xai_reply_ends_in_a_502_within_the_cap(
     assert response.status_code == 502
     assert elapsed < 2
     (kept,) = _kept(tmp_path)
-    assert _json(kept / "result.json")["outcome"] == "xai_failed"
+    result = _json(kept / "result.json")
+    assert result["outcome"] == "xai_failed"
+    # The request went out before the deadline, so its terms count as sent.
+    assert cast("dict[str, list[str]]", result["session_term_names"])["box-b"] == ["b_term"]
 
 
 async def test_missed_deadlines_leave_no_worker_reading_from_xai(
