@@ -47,6 +47,16 @@ def escape_markdown(text: str) -> str:
     return _MARKUP.sub(r"\\\1", text)
 
 
+# A turn's text opens the line under its speaker heading, so a leading list number
+# ("1." or "1)"), "#", ">", "-" or "+" would render as a list, heading or quote.
+_BLOCK_START = re.compile(r"^(?:(\d+)(?=[.)])|(?=[#>+-]))")
+
+
+def _escape_turn(text: str) -> str:
+    """Escape inline markup in `text`, then a block marker it opens with."""
+    return _BLOCK_START.sub(r"\1\\", escape_markdown(text))
+
+
 def to_markdown(transcript: Transcript) -> str:
     """Render turns as a speaker-labeled markdown document.
 
@@ -58,7 +68,7 @@ def to_markdown(transcript: Transcript) -> str:
 
     """
     return "".join(
-        f"**{turn.speaker}** [{hms(turn.start)}]\n{escape_markdown(turn.text)}\n\n"
+        f"**{turn.speaker}** [{hms(turn.start)}]\n{_escape_turn(turn.text)}\n\n"
         for turn in transcript.turns
     )
 
