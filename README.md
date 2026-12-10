@@ -64,7 +64,8 @@ transcript. With `--vote` the voted words are filled the same way.
 `--no-cross-check` skips it. Without `--vote`, so does an `--out` that exists
 and is not a regular file (`/dev/null`, a FIFO), with one line on stderr.
 `scribe fill TRANSCRIPT REFERENCE` runs the fill
-on transcripts already written. `scribe pick TRANSCRIPT REFERENCE` has a model
+on transcripts already written; it exits 2 when the two record different audio
+(their `source.sha256` differ). `scribe pick TRANSCRIPT REFERENCE` has a model
 pick, at each spot where the two disagree, which of their two readings was
 said, from the conversation around it (`--context` adds background such as who
 was there); the words, not the audio, go to Anthropic through `claude`.
@@ -301,10 +302,12 @@ recording grows in uploads partial copies of it over and over during the call.
 At Stop, `call-finish` first publishes the pair as
 `scribe call-publish MIC APP --to DIR` does, which moves both files into DIR
 whole: each is copied to a `.part` name and checked, given the source's
-creation and modification times, and renamed, and the sources are deleted
-last. It never overwrites a file: when DIR already holds another recording
+creation and modification times, and renamed, and the sources are moved last
+into `published/` in the recorder folder, kept as they are and never
+deleted, since the sync client can cancel the upload of a copy and delete
+it. It never overwrites a file: when DIR already holds another recording
 under a name, the pair goes under the next free number (`... mic 2.mp4`,
-`... app 2.mp4`), as a second run in the same minute is named. Before deleting
+`... app 2.mp4`), as a second run in the same minute is named. Before moving
 the sources it leaves a receipt in the recorder folder (`Call 20261118
 0958.published.json`) naming the published paths and their md5s, and a later
 run whose sources are gone prints those paths only while the files there still
@@ -435,8 +438,10 @@ control Ghostty; until it is allowed, the log shows
 `serve.focus_failed error=slow` while the prompt waits for an answer, or
 `error=-1743` once it is denied. `--no-focus` turns this off.
 Each request's log line and `result.json` say whether focus found a session
-and how many terms it gave, never which; `GET /health` shows the last query's
-outcome.
+and how many terms it gave, not which; `GET /health` shows the last query's
+outcome. `result.json` also lists, under `session_term_names`, the session term
+names sent to xAI from each source, in the order sent; session ids, tab titles and
+working directories are not kept, not even inside a term.
 
 Each dictation (the audio, xAI's reply and `result.json`) is kept under
 `--keep`, default `~/.local/state/scribe/serve`, newest 1000; `--no-keep`

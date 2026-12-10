@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tempfile
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
@@ -352,12 +353,15 @@ def _seam_cut(
     keep: float,
     seam: float,
     heard: float,
+    ends: float,
     anchor_starts: Sequence[float],
-) -> tuple[int, set[int], set[int]] | None:
+) -> tuple[int, set[int], set[int], set[int]] | None:
     # The first anchor, in anchor order, that a token of each chunk is timed by and that starts
     # at or after the seam cuts the pair in reply order. The words both chunks said before the
     # cut are the earlier chunk's to time, whichever side of the seam they fall on: returned are
-    # the earlier chunk's cut and the positions of those words in each chunk.
+    # the earlier chunk's cut, the positions of those words in each chunk, and the positions
+    # before the cut, timed by an anchor word, of words the later chunk did not say: not before
+    # its cut, nor from it on while the earlier chunk, which ends at `ends`, still hears.
     own: dict[int, int] = {}
     other: dict[int, int] = {}
     for rows, seen in ((mine, own), (theirs, other)):
@@ -384,7 +388,25 @@ def _seam_cut(
         for at in copies.get(mine[position][1], [])
         if early[position][0] < later[at][1] and later[at][0] < early[position][1]
     ]
-    return cut, {position for position, _ in pairs}, {at for _, at in pairs}
+    # A later word tied to the anchor word an earlier word of its text is tied to is the copy of
+    # that word alone, so it does not count as saying another earlier word of that text.
+    tied = {(token, tie) for _, token, tie in mine[:cut] if tie >= 0}
+    # From the cuts on, the later chunk's words the earlier chunk still hears are its words there
+    # and, past those, copies of its words before the cut; a word an anchor word times that the
+    # earlier chunk ties nothing to there is a word of its own.
+    ties = {tie for _, _, tie in mine[cut:]}
+    spare = Counter(
+        token
+        for start, token, tie in theirs[ahead:]
+        if (token, tie) not in tied and start < ends and (tie < 0 or tie in ties)
+    ) - Counter(token for _, token, _ in mine[cut:])
+    said = {token for _, token, tie in theirs[:ahead] if (token, tie) not in tied} | spare.keys()
+    unsaid = {
+        position
+        for position in range(cut)
+        if mine[position][2] >= 0 and mine[position][1] not in said
+    }
+    return cut, {position for position, _ in pairs}, {at for _, at in pairs}, unsaid
 
 
 def _kept(
@@ -400,6 +422,7 @@ def _kept(
             bounds[at][0],
             bounds[at + 1][0],
             chunks[at + 1].offset,
+            chunks[at].offset + chunks[at].duration,
             anchor_starts,
         )
         for at in range(len(rows) - 1)
@@ -409,13 +432,20 @@ def _kept(
         first, last = bounds[at]
         into = cuts[at - 1] if at else None
         out = cuts[at] if at < len(cuts) else None
-        for position, (start, token, _) in enumerate(chunk_rows):
+        # The later chunk heard the words it shares with this chunk, so none was said before its
+        # offset: from the first such word to the cut, no token of this chunk starts earlier.
+        floor = chunks[at + 1].offset if out is not None and out[1] else -math.inf
+        floored = min(out[1]) if out is not None and out[1] else 0
+        for position, (timed_at, token, _) in enumerate(chunk_rows):
             if out is not None and position >= out[0]:
                 continue
             if into is not None and position in into[2]:
                 continue
+            start = max(timed_at, floor) if position >= floored else timed_at
+            # A word only this chunk said, before its cut, is this chunk's to time at any time.
+            alone = out is not None and position in out[3]
             handed_on = out is not None and position in out[1]
-            if first <= start and (handed_on or start < last):
+            if first <= start and (handed_on or alone or start < last):
                 timed.append((start, token))
     return timed
 
@@ -433,7 +463,14 @@ def retime(
     tokens timed inside its own half of the overlaps with its neighbors, except at a seam
     where both chunks time a token by the same anchor word at or after it: the first such
     anchor cuts the pair in reply order, and a word both chunks said between the later chunk's
-    start and the cut is timed by the earlier chunk alone. Gemini's own segment times are not used.
+    start and the cut is timed by the earlier chunk alone, and so is a word before the cut that
+    an anchor word times and the later chunk did not say, even past the earlier chunk's own half
+    of the overlap. The later chunk says such a word before its cut, or from its cut on while the
+    earlier chunk still hears, unaligned or aligned to an anchor word the earlier chunk aligns a
+    token to there, past the words the earlier chunk said from its cut on.
+    No such earlier-chunk token, from the first word both chunks said to the cut, starts before
+    the later chunk's offset.
+    Gemini's own segment times are not used.
 
     Args:
         chunks: The windows the replies answer, in order.

@@ -109,6 +109,11 @@ def test_merge_puts_static_terms_first_then_sessions_newest_first_taking_turns()
         "old_b",
     )
     assert merged.counts == {"local": 2, "box-a": 3, "box-b": 1}
+    assert merged.names == {
+        "local": ["old_a", "old_b"],
+        "box-a": ["new_a", "new_b", "new_c"],
+        "box-b": ["mid_a"],
+    }
 
 
 def test_merge_drops_repeats_and_a_bad_term_alone() -> None:
@@ -121,6 +126,74 @@ def test_merge_drops_repeats_and_a_bad_term_alone() -> None:
 
     assert merged.terms == ("herdr", "shared_t", "a_only", "b_only")
     assert merged.counts == {"local": 2, "box-a": 1}
+    assert merged.names == {"local": ["shared_t", "a_only"], "box-a": ["b_only"]}
+
+
+def test_merge_names_a_sources_terms_in_sending_order_across_its_two_blocks() -> None:
+    sources = [
+        (
+            "local",
+            [
+                _block("new", NOW - timedelta(minutes=1), ["n_one", "n_two"]),
+                _block("old", NOW - timedelta(minutes=20), ["o_one", "o_two"]),
+            ],
+        ),
+        ("box-a", [_block("mid", NOW - timedelta(minutes=5), ["a_one"])]),
+    ]
+
+    merged = merge(["herdr"], sources)
+
+    # Turns take n_one, a_one, o_one, n_two, o_two; the newer block is sent whole first.
+    assert merged.terms == ("herdr", "n_one", "n_two", "a_one", "o_one", "o_two")
+    assert merged.names == {"local": ["n_one", "n_two", "o_one", "o_two"], "box-a": ["a_one"]}
+
+
+def test_merge_names_no_term_that_is_a_sessions_id_cwd_or_tab_title() -> None:
+    atlas = SessionBlock(
+        "s-atlas",
+        NOW - timedelta(minutes=1),
+        NOW + timedelta(minutes=29),
+        ("ProjectAtlas", "/work/ProjectAtlas", "kept_a"),
+        cwd="/work/ProjectAtlas",
+        titles=("projectatlas",),
+    )
+    other = _block("s-other", NOW - timedelta(minutes=5), ["a TAB", "s-atlas", "kept_b"])
+    focused = SessionBlock(
+        "s-focus", NOW - timedelta(hours=2), NOW, ("Focus_Title", "kept_f"), "/f", ("Focus_Title",)
+    )
+
+    merged = merge([], [("box-a", [atlas]), ("local", [other])], ("local", focused))
+
+    # Sent all the same: only the kept record leaves them out.
+    assert merged.counts == {"box-a": 3, "local": 5}
+    assert merged.names == {"box-a": ["kept_a"], "local": ["kept_f", "kept_b"]}
+
+
+def test_merge_names_no_term_holding_a_sessions_cwd_or_id_as_a_path_part() -> None:
+    terms = ("/work/ProjectAtlas/notes.py", "s-atlas.jsonl", "/work/ProjectAtlas2/notes.py", "a.py")
+    atlas = SessionBlock(
+        "s-atlas", NOW, NOW + timedelta(minutes=30), terms, "/work/ProjectAtlas", ("A tab",)
+    )
+    # A blank cwd or title is in every term, yet names nothing.
+    blank = SessionBlock("s-blank", NOW, NOW + timedelta(minutes=30), ("./run.sh",), "", ("",))
+
+    merged = merge([], [("box-a", [atlas]), ("box-b", [blank])])
+
+    assert merged.names == {
+        "box-a": ["/work/ProjectAtlas2/notes.py", "a.py"],
+        "box-b": ["./run.sh"],
+    }
+
+
+def test_names_keep_no_term_that_is_an_expired_sessions_title_in_the_same_read() -> None:
+    live = _titled("live", NOW - timedelta(minutes=1), ["ArchiveDesk", "kept_l"], "A tab")
+    gone = _titled("gone", NOW - timedelta(hours=2), ["old_g"], "ArchiveDesk")
+    sessions = SessionTerms([_local(live, gone)], clock=lambda: NOW)
+
+    _, merged, _ = anyio.run(sessions.merged_vocab, Vocab(terms=(), aliases=()))
+
+    assert merged.terms == ("ArchiveDesk", "kept_l")
+    assert merged.names == {LOCAL_NAME: ["kept_l"]}
 
 
 def test_merge_cuts_at_100_keeping_every_static_term() -> None:

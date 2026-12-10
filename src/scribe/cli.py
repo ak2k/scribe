@@ -2020,6 +2020,9 @@ def fill_command(
 
     The result has no turns: run `scribe turns` on it next, which labels the
     filled words "Speaker ?" when the others have speakers.
+
+    A REFERENCE made from other audio than TRANSCRIPT (their recorded sha256
+    differ) is refused, with exit 2; an input with no sha256 is not compared.
     """
     try:
         transcript = _one_track(Transcript.load(transcript_path), f"TRANSCRIPT {transcript_path}")
@@ -2027,6 +2030,9 @@ def fill_command(
         if transcript.turns and not transcript.words:
             raise InputValidationError(f"{transcript_path} has turns but no words to fill between")
         reference = _one_track(Transcript.load(reference_path), f"REFERENCE {reference_path}")
+        _one_recording(
+            ("TRANSCRIPT", transcript_path, transcript), ("REFERENCE", reference_path, reference)
+        )
         destination = sibling(transcript_path, ".filled.json") if out is None else out
         plan = plan_outputs(
             {"--out": destination},
@@ -2738,9 +2744,10 @@ def call_publish_command(
 
     MIC and APP are Audio Hijack's "Call YYYYMMDD HHMM mic.mp4" and "... app.mp4".
     With --to, both stems arrive in DIR whole or not at all, keeping their times,
-    and each source is deleted once both copies are in place. A name in DIR that
-    holds another recording is never overwritten: the pair takes the next free
-    number, as in "... mic 2.mp4". The sidecar, "Call
+    and each source is moved into "published/" beside it, kept and never
+    deleted, once both copies are in place. A name in DIR that holds another
+    recording is never overwritten: the pair takes the next free number, as in
+    "... mic 2.mp4". The sidecar, "Call
     YYYYMMDD HHMM.json" beside the stems, gives each stem's size, md5 and length.
     Prints the mic path and then the app path, one per line. Run again after a
     failure, it finishes what the failed run left. Exits 3, with nothing done,
