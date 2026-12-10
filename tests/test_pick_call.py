@@ -554,6 +554,16 @@ def test_a_pick_diarized_that_is_not_true_or_false_is_refused(recorded: str | in
     assert str(refused.value) == f"its pick_diarized is {json.dumps(recorded)}, not true or false"
 
 
+def test_pick_readings_refuses_a_pick_diarized_not_true_or_false_before_any_call() -> None:
+    said, heard = _cat_and_mat()
+    said = said.model_copy(update={"engine": Engine(name="xai-stt", params={"pick_diarized": 1})})
+    backend = FakeSpeakerBackend(reply=answering(choosing({"hat"})))
+
+    with pytest.raises(InputValidationError, match="its pick_diarized is 1, not true or false"):
+        pick_readings(said, heard, backend)
+    assert backend.calls == []
+
+
 def test_no_spot_asks_nothing_and_records_none() -> None:
     said = transcript(_said(("the", 0), ("cat", 0)))
     backend = FakeSpeakerBackend()

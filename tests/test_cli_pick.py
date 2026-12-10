@@ -258,6 +258,28 @@ def test_turns_refuses_a_pick_diarized_that_is_not_true_or_false(
     assert not (tmp_path / "said.picked.md").exists()
 
 
+@pytest.mark.parametrize("replay", [False, True], ids=["asked", "replayed"])
+def test_pick_refuses_a_transcript_pick_diarized_not_true_or_false_before_any_call(
+    replay: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs, picked = _picked(tmp_path, monkeypatch) if replay else (_inputs(tmp_path), None)
+    said = Transcript.load(inputs[0])
+    engine = said.engine.model_copy(update={"params": {"pick_diarized": "true"}})
+    said.model_copy(update={"engine": engine}).dump(inputs[0])
+    made = _patch(monkeypatch)
+    out = tmp_path / "out.json"
+    replaying = [] if picked is None else ["--sides-from", str(picked)]
+
+    result = runner.invoke(app, ["pick", *map(str, inputs), *replaying, "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert made == []
+    assert result.stderr == (
+        f'scribe: TRANSCRIPT {inputs[0]}: its pick_diarized is "true", not true or false\n'
+    )
+    assert not out.exists()
+
+
 def test_no_spot_writes_the_transcript_and_asks_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

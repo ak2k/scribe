@@ -1036,8 +1036,11 @@ def pick_readings(
 
     Raises:
         ValueError: A word of either transcript starts before the word ahead of it.
+        InputValidationError: `transcript`'s pick_diarized is not true or false.
 
     """
+    # assemble refuses it too, but only after the calls, which are paid for.
+    recorded_diarized(transcript.engine.params)
     said, heard = transcript.words, reference.words
     spots = _spots(transcript, reference)
     readings = [

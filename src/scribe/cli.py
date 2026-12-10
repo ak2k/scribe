@@ -857,12 +857,16 @@ def _words_input(path: Path) -> tuple[Transcript, bool]:
     transcript = Transcript.load(path)
     if not transcript.words and not transcript.turns:
         raise InputValidationError(f"{path} has neither words nor turns")
+    # A pick that restored every word leaves none with a speaker (pick.assemble).
+    return transcript, _diarized(transcript, str(path))
+
+
+def _diarized(transcript: Transcript, named: str) -> bool:
+    """Return `transcript`'s `recorded_diarized`, a refusal of it naming the input as `named`."""
     try:
-        # A pick that restored every word leaves none with a speaker (pick.assemble).
-        diarized = recorded_diarized(transcript.engine.params)
+        return recorded_diarized(transcript.engine.params)
     except InputValidationError as exc:
-        raise InputValidationError(f"{path}: {exc}") from exc
-    return transcript, diarized
+        raise InputValidationError(f"{named}: {exc}") from exc
 
 
 @app.command()
@@ -2265,6 +2269,8 @@ def pick_command(
         # Its spots would compare REFERENCE with words REFERENCE already gave it.
         if "pick_record" in transcript.engine.params:
             raise InputValidationError(f"TRANSCRIPT {transcript_path} was picked already")
+        # Here, before any call or replay, so the refusal names TRANSCRIPT.
+        _diarized(transcript, f"TRANSCRIPT {transcript_path}")
         reference = _voter(reference_path, "REFERENCE", ordered=True)
         ours, theirs = transcript.source.sha256, reference.source.sha256
         if ours and theirs and ours != theirs:
