@@ -152,6 +152,8 @@ class _Dictation:
     edits: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     cause: str | None = None
     message: str | None = None
+    # False when no request reached xAI, so none of its keyterms were sent.
+    sent: bool = True
 
 
 def _error(status: int, message: str, kind: str) -> JSONResponse:
@@ -239,6 +241,8 @@ def _dictate(stt: XaiStt, audio: Path, language: str, vocab: Vocab) -> _Dictatio
             payload,
             cause=" ".join(cause.split()),
             message=message,
+            # transcribe raises InputValidationError only before a whole request is sent.
+            sent=not isinstance(exc, InputValidationError),
         )
     words, edits = deliver([word.text for word in parsed.words], vocab)
     return _Dictation(
@@ -371,6 +375,8 @@ class _Server:
                 0 if dictated is None else dictated.xai_ms,
                 None if dictated is None else dictated.payload,
                 cause=f"internal error: {type(exc).__name__}",
+                # An exception out of `_xai` can precede the request (a failed audio write).
+                sent=dictated is not None and dictated.sent,
             )
         total_ms = _ms_since(started)
         _logger().info(
@@ -396,12 +402,14 @@ class _Server:
             request=fields,
             text=result.text,
             xai_text=result.xai_text,
-            # The names sent are kept beside the counts, by source; session ids and titles are not.
             terms=list(files),
             dictionary_terms=list(joined[len(files) :]),
             override_terms=len(person.terms),
             session_terms=session.counts,
-            session_term_names=session.names,
+            # Only names xAI received are kept, by source; session ids and titles are not.
+            session_term_names=session.names
+            if result.sent
+            else {name: [] for name in session.names},
             focus=FocusRecord(verdict=focus.verdict, terms=focus.terms),
             aliases=[{"heard": alias.heard, "written": alias.written} for alias in vocab.aliases],
             edits=result.edits,

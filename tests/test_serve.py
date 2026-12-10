@@ -1105,6 +1105,42 @@ async def test_audio_that_cannot_be_sent_is_a_502_naming_no_path_and_is_still_ke
     assert "cannot read audio file" in str(_json(kept / "result.json")["cause"])
 
 
+async def test_session_term_names_are_kept_only_when_the_request_reached_xai(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lost(_path: anyio.Path, _data: bytes) -> int:
+        return 0
+
+    async def full(_path: anyio.Path, _data: bytes) -> int:
+        raise OSError("no space left on the device")
+
+    xai = Xai(httpx.Response(400, text="bad audio"))
+    async with _client(xai, tmp_path, sessions=_sessions(tmp_path, **_two_hosts())) as client:
+        for write in (lost, full):
+            with monkeypatch.context() as patch:
+                patch.setattr(anyio.Path, "write_bytes", write)
+                assert (await _post(client)).status_code in {500, 502}
+        assert (await _post(client)).status_code == 502
+
+    assert len(xai.seen) == 1
+    sent = [body.decode() for name, body in _fields(xai.seen[0]) if name == "keyterm"]
+    records = sorted(
+        (_json(kept / "result.json") for kept in _kept(tmp_path)),
+        key=lambda record: datetime.fromisoformat(str(record["received_at"])),
+    )
+    counts = {"local file": 2, "box-a": 2, "box-b": 1}
+    assert [record["session_terms"] for record in records] == [counts] * 3
+    none_sent: dict[str, list[str]] = {"local file": [], "box-a": [], "box-b": []}
+    assert [record["session_term_names"] for record in records[:2]] == [none_sent] * 2
+    names = cast("dict[str, list[str]]", records[2]["session_term_names"])
+    assert names == {
+        "local file": ["local_a", "local_b"],
+        "box-a": ["kbx25", "herdr"],
+        "box-b": ["b_term"],
+    }
+    assert sorted(term for terms in names.values() for term in terms) == sorted(sent)
+
+
 async def test_pruning_skips_a_link_or_file_named_like_a_kept_dictation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
