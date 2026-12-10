@@ -863,6 +863,21 @@ def test_fill_refuses_a_bad_input_with_one_line_and_exit_two(
     assert len(result.stderr.splitlines()) == 1
 
 
+def test_fill_refuses_a_reference_made_from_other_audio(tmp_path: Path) -> None:
+    own, reference = _files(tmp_path)
+    for path, digest in ((own, "a" * 64), (reference, "b" * 64)):
+        loaded = Transcript.load(path)
+        source = loaded.source.model_copy(update={"sha256": digest})
+        loaded.model_copy(update={"source": source}).dump(path)
+
+    result = runner.invoke(app, ["fill", str(own), str(reference)])
+
+    assert (result.exit_code, result.stdout) == (2, ""), result.output
+    assert "sha256 differ" in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert not (tmp_path / "board.filled.json").exists()
+
+
 def test_fill_that_cannot_write_its_result_exits_two(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

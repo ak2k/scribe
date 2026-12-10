@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Literal, assert_never, cast
 
 import pytest
 import typer
+from structlog.testing import capture_logs
 from typer.models import ParameterInfo
 from typer.testing import CliRunner
 
@@ -32,6 +33,7 @@ from scribe.errors import (
     InputValidationError,
     PublishBusyError,
 )
+from scribe.schema import Engine, Source, Transcript, Word
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -162,6 +164,19 @@ def test_without_a_folder_the_stems_stay_and_the_sidecar_lands_beside_them(tmp_p
     }
     assert datetime.fromisoformat(str(car["end"])) == stamp(APP_MTIME_NS // 10**9)
     assert datetime.fromisoformat(str(car["end"])).utcoffset() is not None
+
+
+def test_the_sidecar_log_line_names_a_numbered_call_with_its_number(tmp_path: Path) -> None:
+    # Two recordings of one minute differ only by the number, so the log names that one.
+    mic, far = recorded(
+        tmp_path / "rec", "Call 20261118 0958 mic 2.mp4", "Call 20261118 0958 app 2.mp4"
+    )
+
+    with capture_logs() as logs:
+        publish(mic, far, None, run=ffprobe())
+
+    written = [e for e in logs if e["event"] == "call sidecar written"]
+    assert [e["call"] for e in written] == ["Call 20261118 0958 2"]
 
 
 def test_a_folder_naming_the_stems_own_moves_nothing(tmp_path: Path) -> None:
@@ -1931,3 +1946,252 @@ def test_a_stem_that_is_a_relative_symlink_is_held_as_the_file_it_names(tmp_path
     assert not (held / MIC).is_symlink()
     assert listing(rec) == sorted([raw.name, RECEIPT, "published"])
     assert raw.read_bytes() == said[MIC]
+
+
+def test_call_sweep_does_not_finish_again_a_call_neither_of_whose_transcripts_has_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    recorded(rec)
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    transcribed: list[Path] = []
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        transcribed.append(audio_path)
+        Transcript(
+            source=Source(kind="audio", ref=audio_path.name),
+            engine=Engine(name="xai-stt", params={"diarize": diarize}),
+            duration=20.0,
+            text="",
+            words=[],
+        ).dump(audio_path.with_suffix(".transcript.json"))
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe)
+    _steps(monkeypatch, "turns")
+
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert "neither has words" in first.output
+    assert transcribed == [out / MIC, out / APP]
+
+    second = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert second.exit_code == 0, second.output
+    assert transcribed == [out / MIC, out / APP]
+
+
+def test_call_finish_says_in_its_help_and_the_readme_that_a_wordless_call_leaves_a_merged_md() -> (
+    None
+):
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    doc = inspect.getdoc(scribe_cli.call_finish_command) or ""
+
+    assert (
+        "call whose two transcripts both have no words exits 2 at its merge, but `call-finish` "
+        "first writes a one-line `.merged.md` saying so"
+    ) in " ".join(readme.split())
+    assert (
+        'When neither transcript has words, "<mic stem>.merged.md" is written first, holding one '
+        "line that says so, and merge then refuses with exit 2 as before"
+    ) in " ".join(doc.split())
+
+
+def test_call_finish_help_and_readme_say_only_a_published_wordless_call_stops_being_retried() -> (
+    None
+):
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    doc = inspect.getdoc(scribe_cli.call_finish_command) or ""
+
+    assert (
+        "A published call whose two transcripts both have no words exits 2 at its merge, but "
+        "`call-finish` first writes a one-line `.merged.md` saying so, which ends its retries; "
+        "a wordless pair whose publish failed is still tried again at every sweep."
+    ) in " ".join(readme.split())
+    assert (
+        "call-sweep reads that file as a published call finished, and still retries a wordless "
+        "pair whose publish failed."
+    ) in " ".join(doc.split())
+
+
+def _transcribes(monkeypatch: pytest.MonkeyPatch, said: dict[str, str]) -> list[Path]:
+    """Stand in for transcribe: each stem's transcript holds the words `said` gives its name."""
+    transcribed: list[Path] = []
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        transcribed.append(audio_path)
+        text = said.get(audio_path.name, "")
+        Transcript(
+            source=Source(kind="audio", ref=audio_path.name),
+            engine=Engine(name="xai-stt", params={"diarize": diarize}),
+            duration=20.0,
+            text=text,
+            words=[Word(text=word, start=1.0, end=1.5) for word in text.split()],
+        ).dump(audio_path.with_suffix(".transcript.json"))
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe)
+    return transcribed
+
+
+@pytest.mark.parametrize("taken", ["mic-linked", "app-named"])
+def test_call_finish_writes_no_wordless_note_over_a_stem_at_its_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    rec = tmp_path / "rec"
+    if taken == "mic-linked":
+        mic, far = recorded(rec)
+        os.link(mic, mic.with_suffix(".merged.md"))
+    else:
+        mic, far = recorded(rec, far=MIC.replace(".mp4", ".merged.md"))
+    kept = {path: path.read_bytes() for path in (mic, far)}
+    _transcribes(monkeypatch, {})
+    _steps(monkeypatch, "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert "neither has words" in result.output
+    assert {path: path.read_bytes() for path in (mic, far)} == kept
+
+
+def test_call_sweep_runs_turns_on_a_call_a_rerun_heard_words_in_after_its_wordless_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    said: dict[str, str] = {}
+    _transcribes(monkeypatch, said)
+    _steps(monkeypatch, "turns")
+
+    wordless = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert wordless.exit_code == 2, wordless.output
+    assert mic.with_suffix(".merged.md").exists()
+
+    said[MIC] = "hello"
+
+    def turns_fails(input_path: Path) -> None:
+        raise typer.Exit(2)
+
+    monkeypatch.setattr(scribe_cli, "turns", turns_fails)
+
+    heard = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert heard.exit_code == 2, heard.output
+    calls = _steps(monkeypatch, "turns")
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert [(name, args["input_path"]) for name, args in calls] == [
+        ("turns", mic.with_suffix(".merged.json"))
+    ]
+
+
+def test_call_sweep_finishes_again_a_wordless_call_whose_note_a_full_disk_cut_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    recorded(rec)
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    transcribed = _transcribes(monkeypatch, {})
+    _steps(monkeypatch, "turns")
+    real_open = Path.open
+
+    def opened(
+        self: Path,
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> object:
+        # The disk fills once the first sweep has written the app transcript: a file is still
+        # created after it, and no byte goes in.
+        filled = len(transcribed) == 2 and (out / APP).with_suffix(".transcript.json").exists()
+        if filled and set(mode) & set("wax+"):
+            real_open(self, "w").close()
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(self))
+        return real_open(self, mode, buffering, encoding, errors, newline)
+
+    monkeypatch.setattr(Path, "open", opened)
+
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert "neither has words" in first.output
+    assert transcribed == [out / MIC, out / APP]
+
+    second = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert second.exit_code == 0, second.output
+    assert transcribed == [out / MIC, out / APP] * 2
+    assert (out / MIC).with_suffix(".merged.md").read_text(encoding="utf-8") == (
+        "Neither side of this call has words, so there is nothing to merge.\n"
+    )
+
+
+@pytest.mark.parametrize("target", [MIC.replace(".mp4", ".merged.md"), "../locked/note"])
+def test_call_finish_still_refuses_a_wordless_call_whose_note_path_fails_its_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    # A link to itself loops; a link into a directory nobody may search cannot be looked up.
+    mic.with_suffix(".merged.md").symlink_to(target)
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0)
+    _transcribes(monkeypatch, {})
+    calls = _steps(monkeypatch, "turns")
+
+    try:
+        result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+    finally:
+        locked.chmod(0o755)
+
+    assert result.exit_code == 2, f"{result.exception!r} {result.output}"
+    assert "neither has words" in result.output
+    assert calls == []
+
+
+def test_call_sweep_finishes_again_a_wordless_call_whose_rerun_failed_after_its_mic_heard_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    said: dict[str, str] = {}
+    transcribed = _transcribes(monkeypatch, said)
+    heard = scribe_cli.transcribe
+    _steps(monkeypatch, "turns")
+
+    wordless = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert wordless.exit_code == 2, wordless.output
+    assert mic.with_suffix(".merged.md").exists()
+
+    said[MIC] = "hello"
+
+    def app_fails(audio_path: Path, diarize: bool = True) -> None:
+        if audio_path == far:
+            raise typer.Exit(1)
+        heard(audio_path=audio_path, diarize=diarize)
+
+    monkeypatch.setattr(scribe_cli, "transcribe", app_fails)
+
+    failed = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert failed.exit_code == 1, failed.output
+    monkeypatch.setattr(scribe_cli, "transcribe", heard)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert transcribed == [mic, far, mic, mic, far]

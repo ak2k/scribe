@@ -371,8 +371,9 @@ def publish(
     with _locked(home / "call-publish.lock", wait):
         if _same_folder(target, folder):
             measured: dict[Side, _Measured] = {s: _measure(sources[s], probe) for s in SIDES}
-            _write_sidecar(folder / f"{base}{_suffix(number)}.json", measured, machine)
-            _logger().info("call sidecar written", call=base, folder=str(folder), moved=False)
+            name = base + _suffix(number)
+            _write_sidecar(folder / f"{name}.json", measured, machine)
+            _logger().info("call sidecar written", call=name, folder=str(folder), moved=False)
             return folder / mic.name, folder / far.name
         receipt = folder / f"{base}{_suffix(number)}.published.json"
         return _publish_into(target, base, number, sources, receipt, probe, machine)

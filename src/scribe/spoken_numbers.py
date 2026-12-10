@@ -105,10 +105,11 @@ _WORD = re.compile(r"[A-Za-z]+")
 _BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 _HYPHEN = re.compile(r"[-\u2010\u2011]")
 _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
-# A written zero or decimal leaves a bare "hundred" after it what its spoken
-# form leaves it, so "1.5 hundred" and "one point five hundred" compare equal.
+# A written number leaves a bare "hundred" after it what its spoken form leaves
+# it, so "1.5 hundred" and "one point five hundred" compare equal; cleanup's
+# amount fold then reads "2 hundred" as 200, as "two hundred" digitizes.
 _WRITTEN_BEFORE_HUNDRED = re.compile(
-    rf"(?:(?<![\d.,])0|\d\.\d+){_BLANK}+(?=(?i:hundred)(?![A-Za-z]))"
+    rf"(?:(?<![\d.,])\d+|\d\.\d+){_BLANK}+(?=(?i:hundred)(?![A-Za-z]))"
 )
 
 
