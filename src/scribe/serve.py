@@ -7,15 +7,19 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, override
 
 import anyio
 import anyio.to_thread
+import httpcore
+import httpx
 import structlog
 import uvicorn
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -36,9 +40,9 @@ from scribe.voiceink import join
 from scribe.xai_stt import XaiStt
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    import ssl
+    from collections.abc import AsyncGenerator, Iterable
 
-    import httpx
     from starlette.datastructures import FormData
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
     from structlog.stdlib import BoundLogger
@@ -81,15 +85,93 @@ def is_loopback(host: str) -> bool:
     return host.lower() in LOOPBACK_NAMES
 
 
+# Set by the dictation a worker thread runs once its request goes out on a connection.
+_SENT: ContextVar[threading.Event | None] = ContextVar("serve_sent", default=None)
+
+
+def _mark_sent() -> None:
+    sent = _SENT.get()
+    if sent is not None:
+        sent.set()
+
+
+class _SentStream(httpcore.NetworkStream):
+    """A connection to xAI on which a completed write marks the calling dictation sent."""
+
+    def __init__(self, inner: httpcore.NetworkStream) -> None:
+        self._inner = inner
+
+    @override
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._inner.read(max_bytes, timeout)
+
+    @override
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._inner.write(buffer, timeout)
+        _mark_sent()
+
+    @override
+    def close(self) -> None:
+        self._inner.close()
+
+    @override
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        return _SentStream(self._inner.start_tls(ssl_context, server_hostname, timeout))
+
+    @override
+    def get_extra_info(self, info: str) -> object:
+        return self._inner.get_extra_info(info)  # pyright: ignore[reportAny]  # httpcore returns Any
+
+
+class _SentBackend(httpcore.NetworkBackend):
+    def __init__(self, inner: httpcore.NetworkBackend) -> None:
+        self._inner = inner
+
+    @override
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.NetworkStream:
+        stream = self._inner.connect_tcp(host, port, timeout, local_address, socket_options)
+        return _SentStream(stream)
+
+
+class _SentTransport(httpx.BaseTransport):
+    """An injected transport, which shows no connection: its answer marks the dictation sent."""
+
+    def __init__(self, inner: httpx.BaseTransport) -> None:
+        self._inner = inner
+
+    @override
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        response = self._inner.handle_request(request)
+        _mark_sent()
+        return response
+
+    @override
+    def close(self) -> None:
+        self._inner.close()
+
+
 def dictation_client(api_key: str, *, transport: httpx.BaseTransport | None = None) -> XaiStt:
     """Return the xAI client a server holds for its lifetime, tuned for dictation."""
     return XaiStt(
         api_key,
-        transport=transport,
+        transport=None if transport is None else _SentTransport(transport),
         timeout_seconds=XAI_DEADLINE_SECONDS,
         attempts=XAI_ATTEMPTS,
         deadline_seconds=XAI_DEADLINE_SECONDS,
         keep_alive=True,
+        network_backend=_SentBackend(httpcore.SyncBackend()),
         attempt_seconds=XAI_ATTEMPT_SECONDS,
     )
 
@@ -152,7 +234,7 @@ class _Dictation:
     edits: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     cause: str | None = None
     message: str | None = None
-    # False when no request reached xAI, so none of its keyterms were sent.
+    # Whether any attempt's request went out to xAI, and with it the keyterms.
     sent: bool = True
 
 
@@ -216,7 +298,11 @@ def _ms_since(started: float) -> int:
     return round((time.monotonic() - started) * 1000)
 
 
-def _dictate(stt: XaiStt, audio: Path, language: str, vocab: Vocab) -> _Dictation:
+def _dictate(
+    stt: XaiStt, audio: Path, language: str, vocab: Vocab, sent: threading.Event
+) -> _Dictation:
+    # anyio runs each call in a copy of the caller's context, so this ends with the call.
+    _ = _SENT.set(sent)
     started = time.monotonic()
     payload: dict[str, object] | None = None
     try:
@@ -241,8 +327,8 @@ def _dictate(stt: XaiStt, audio: Path, language: str, vocab: Vocab) -> _Dictatio
             payload,
             cause=" ".join(cause.split()),
             message=message,
-            # transcribe raises InputValidationError only before a whole request is sent.
-            sent=not isinstance(exc, InputValidationError),
+            # A later attempt's failure does not unsend what an earlier one sent.
+            sent=sent.is_set(),
         )
     words, edits = deliver([word.text for word in parsed.words], vocab)
     return _Dictation(
@@ -430,11 +516,18 @@ class _Server:
         """Send the audio to xAI, giving up once `XAI_DEADLINE_SECONDS` of wall time pass."""
         await anyio.Path(path).write_bytes(audio)
         started = time.monotonic()
+        sent = threading.Event()
         with anyio.move_on_after(XAI_DEADLINE_SECONDS):
             # Abandoned at the deadline: the thread's own deadline, which starts just
             # after this one, ends its request, and what it returns is dropped.
             return await anyio.to_thread.run_sync(
-                _dictate, self.stt, path, fields.language or "en", vocab, abandon_on_cancel=True
+                _dictate,
+                self.stt,
+                path,
+                fields.language or "en",
+                vocab,
+                sent,
+                abandon_on_cancel=True,
             )
         cause = f"xAI did not answer within {XAI_DEADLINE_SECONDS:g} s"
         return _Dictation("xai_failed", _ms_since(started), cause=cause, message=cause)

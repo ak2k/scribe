@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, cast, override
 
 import anyio
 import anyio.to_thread
+import httpcore
 import httpx
 import pytest
 import stamina
@@ -33,7 +34,16 @@ from tests.voiceink_fixtures import add_words, closed_store, open_store
 from tests.xai_fixtures import xai_payload
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+    import ssl
+    from collections.abc import (
+        AsyncIterator,
+        Callable,
+        Container,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
 
     from starlette.types import ASGIApp, Message
 
@@ -94,9 +104,10 @@ def _client(
     host: str = "127.0.0.1:8765",
     sessions: SessionTerms = NO_SESSIONS,
     dictionary: Dictionary | None = None,
+    stt: XaiStt | None = None,
 ) -> httpx.AsyncClient:
     app = create_app(
-        dictation_client(KEY, transport=httpx.MockTransport(xai)),
+        stt or dictation_client(KEY, transport=httpx.MockTransport(xai)),
         _terms(tmp_path, terms),
         session_terms=sessions,
         dictionary=dictionary,
@@ -1139,6 +1150,96 @@ async def test_session_term_names_are_kept_only_when_the_request_reached_xai(
         "box-b": ["b_term"],
     }
     assert sorted(term for terms in names.values() for term in terms) == sorted(sent)
+
+
+class _Busy(httpcore.NetworkBackend):
+    """xAI over an in-memory network: it refuses the connects numbered in `refused`
+    and answers every request with a 503, calling `answered` first."""
+
+    def __init__(self, refused: Container[int], answered: Callable[[], object]) -> None:
+        self.refused = refused
+        self.answered = answered
+        self.connects = 0
+        self.received = b""
+
+    @override
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
+    ) -> httpcore.NetworkStream:
+        self.connects += 1
+        if self.connects in self.refused:
+            raise httpcore.ConnectError("connection refused")
+        return _BusyStream(self)
+
+
+class _BusyStream(httpcore.NetworkStream):
+    def __init__(self, server: _Busy) -> None:
+        self._server = server
+        self._reply = b""
+
+    @override
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._server.received += buffer
+        self._reply = b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+    @override
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        if self._reply:
+            self._server.answered()
+        reply, self._reply = self._reply, b""
+        return reply
+
+    @override
+    def close(self) -> None:
+        pass
+
+    @override
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        return self
+
+
+@pytest.mark.parametrize(
+    ("refused", "lose_audio", "sent"),
+    [
+        pytest.param(range(1, 9), False, False, id="every-connect-refused"),
+        pytest.param((2,), False, True, id="a-503-then-a-refused-retry"),
+        pytest.param((), True, True, id="a-503-then-a-retry-without-its-audio"),
+    ],
+)
+async def test_session_term_names_are_kept_once_any_attempt_reached_xai(
+    tmp_path: Path,
+    workdirs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: Container[int],
+    lose_audio: bool,
+    sent: bool,
+) -> None:
+    def answered() -> None:
+        for audio in workdirs.glob("*/*") if lose_audio else ():
+            audio.unlink()
+
+    xai = _Busy(refused, answered)
+    monkeypatch.setattr(httpcore, "SyncBackend", lambda: xai)
+    sessions = _sessions(tmp_path, **_two_hosts())
+    async with _client(Xai(), tmp_path, sessions=sessions, stt=dictation_client(KEY)) as client:
+        assert (await _post(client)).status_code == 502
+
+    assert (b'name="keyterm"' in xai.received) is sent
+    (kept,) = _kept(tmp_path)
+    result = _json(kept / "result.json")
+    assert result["session_terms"] == {"local file": 2, "box-a": 2, "box-b": 1}
+    names = {"local file": ["local_a", "local_b"], "box-a": ["kbx25", "herdr"], "box-b": ["b_term"]}
+    assert result["session_term_names"] == (names if sent else {name: [] for name in names})
 
 
 async def test_pruning_skips_a_link_or_file_named_like_a_kept_dictation(
