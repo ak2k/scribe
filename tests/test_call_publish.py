@@ -1866,3 +1866,34 @@ def test_a_name_held_by_another_file_keeps_the_source_where_it_is(tmp_path: Path
     assert mic.read_bytes() == said
     assert listing(rec / "published") == sorted([MIC, APP])
     assert (rec / "published" / MIC).read_bytes() == b"another call"
+
+
+def test_a_symlink_held_under_the_name_keeps_the_source_where_it_is(tmp_path: Path) -> None:
+    rec = tmp_path / "rec"
+    mic, far = recorded(rec)
+    said = mic.read_bytes()
+    (rec / "published").mkdir()
+    (rec / "published" / MIC).symlink_to(Path("..") / MIC)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    publish(mic, far, out, run=ffprobe())
+
+    assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == {MIC: said}
+    assert (rec / "published" / MIC).is_symlink()
+    assert listing(rec / "published") == sorted([MIC, APP])
+
+
+def test_a_published_folder_that_leads_back_to_the_recorder_folder_keeps_the_sources(
+    tmp_path: Path,
+) -> None:
+    rec = tmp_path / "rec"
+    mic, far = recorded(rec)
+    said = {MIC: mic.read_bytes(), APP: far.read_bytes()}
+    (rec / "published").symlink_to(".")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    publish(mic, far, out, run=ffprobe())
+
+    assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == said

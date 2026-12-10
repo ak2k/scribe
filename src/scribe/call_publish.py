@@ -452,7 +452,10 @@ def _hold(source: Path) -> None:
         os.link(source, final)
     except FileExistsError:
         # A run that stopped between its link and its unlink finds the same file here.
-        if not final.samefile(source):
+        # Only a second name for it in another folder lets the source go: a symlink
+        # at the name, or a `published` that leads back here, names the source itself.
+        second = os.path.samestat(final.lstat(), source.lstat())
+        if not second or held.samefile(source.parent):
             raise OSError(errno.EEXIST, "another file is held under the name", str(final)) from None
     source.unlink()
 
