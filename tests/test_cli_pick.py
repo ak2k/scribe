@@ -175,8 +175,9 @@ def test_the_summary_names_the_spots_restored_for_words_the_transcript_dropped(
         (("we", "saw"), ("at", "noon")),
         ((), ("at", "noon")),
         (("we", "saw"), ()),
+        ((), ()),
     ],
-    ids=["middle", "start", "end"],
+    ids=["middle", "start", "end", "whole"],
 )
 def test_every_later_command_takes_a_restored_span_as_speaker_question(
     before: tuple[str, ...],
