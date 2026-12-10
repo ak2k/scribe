@@ -433,8 +433,8 @@ control Ghostty; until it is allowed, the log shows
 Each request's log line and `result.json` say whether focus found a session
 and how many terms it gave, not which; `GET /health` shows the last query's
 outcome. `result.json` also lists, under `session_term_names`, the session term
-names sent to xAI from each source, in the order sent; session ids and tab titles
-are not kept.
+names sent to xAI from each source, in the order sent; session ids, tab titles and
+working directories are not kept, not even a term that is one.
 
 Each dictation (the audio, xAI's reply and `result.json`) is kept under
 `--keep`, default `~/.local/state/scribe/serve`, newest 1000; `--no-keep`

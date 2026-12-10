@@ -148,6 +148,27 @@ def test_merge_names_a_sources_terms_in_sending_order_across_its_two_blocks() ->
     assert merged.names == {"local": ["n_one", "n_two", "o_one", "o_two"], "box-a": ["a_one"]}
 
 
+def test_merge_names_no_term_that_is_a_sessions_id_cwd_or_tab_title() -> None:
+    atlas = SessionBlock(
+        "s-atlas",
+        NOW - timedelta(minutes=1),
+        NOW + timedelta(minutes=29),
+        ("ProjectAtlas", "/work/ProjectAtlas", "kept_a"),
+        cwd="/work/ProjectAtlas",
+        titles=("projectatlas",),
+    )
+    other = _block("s-other", NOW - timedelta(minutes=5), ["a TAB", "s-atlas", "kept_b"])
+    focused = SessionBlock(
+        "s-focus", NOW - timedelta(hours=2), NOW, ("Focus_Title", "kept_f"), "/f", ("Focus_Title",)
+    )
+
+    merged = merge([], [("box-a", [atlas]), ("local", [other])], ("local", focused))
+
+    # Sent all the same: only the kept record leaves them out.
+    assert merged.counts == {"box-a": 3, "local": 5}
+    assert merged.names == {"box-a": ["kept_a"], "local": ["kept_f", "kept_b"]}
+
+
 def test_merge_cuts_at_100_keeping_every_static_term() -> None:
     static = [f"static_{n}" for n in range(90)]
     sources = [("local", [_block("a", NOW, [f"session_{n}" for n in range(60)])])]

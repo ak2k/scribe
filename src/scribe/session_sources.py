@@ -250,7 +250,8 @@ def remote_source(host: str, *, runner: Runner, interval: float = REMOTE_POLL_SE
 class Merged:
     """The keyterms of one dictation, and how many and which each source gave.
 
-    `names` lists each source's terms in the order they are sent.
+    `names` lists each source's terms in the order they are sent, less any that
+    is, ignoring case, a merged session's id, cwd or title.
     """
 
     terms: tuple[str, ...]
@@ -334,9 +335,12 @@ def merge(
     listed = dict.fromkeys(first)
     for _, block in live:
         listed.update((term, None) for term in block.terms if term in chosen)
+    # A kept record must hold no session's id, cwd or tab title, even one sent as a term.
+    blocks = [*live, *([focused] if focused is not None else [])]
+    hidden = {v.casefold() for _, b in blocks for v in (b.session_id, b.cwd, *b.titles)}
     names: dict[str, list[str]] = {name: [] for name in counts}
     for term in listed:
-        if term in owners:
+        if term in owners and term.casefold() not in hidden:
             names[owners[term]].append(term)
     return Merged(tuple(listed), counts, lead, names)
 
