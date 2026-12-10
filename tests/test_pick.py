@@ -1098,3 +1098,16 @@ def test_a_hyphen_in_a_spelled_out_contraction_leaves_its_other_parts_held() -> 
     back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
 
     assert (spots, back) == ([[], []], [[], []])
+
+
+def test_a_hyphen_before_a_filler_or_repeat_in_a_spelled_out_contraction_is_no_spot() -> None:
+    # The token after "not-" goes, so "not" begins no later word: it stays the part of "don't".
+    rows = [
+        ("I do not-uh notice notice it", "I don't notice it"),
+        ("I do not-not notice notice it", "I don't notice it"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], []], [[], []])

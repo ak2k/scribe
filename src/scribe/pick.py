@@ -212,6 +212,15 @@ def _compound_repeat(kept: Sequence[str]) -> tuple[int, int] | None:
     return None
 
 
+def _marks_kept(prefixed: Sequence[bool], kept: Sequence[int]) -> list[bool]:
+    """Return the `prefixed` marks of the `kept` indices, sorted, once the others go.
+
+    A mark holds only where every token dropped before the next kept one was marked too, so that
+    token is still of its written word: "not" of "not-uh notice" begins no word once "uh" goes.
+    """
+    return [all(prefixed[index:stop]) for index, stop in pairwise([*kept, len(prefixed)])]
+
+
 def _without_stutters(
     tokens: Sequence[str],
     own: range | None = None,
@@ -244,7 +253,7 @@ def _without_stutters(
         if kept[start : start + length] == kept[start + length : start + 2 * length]:
             start += length
         del kept[start : start + length], mine[start : start + length]
-        del prefixed[start : start + length]
+        prefixed = _marks_kept(prefixed, [*range(start), *range(start + length, len(prefixed))])
         if whole is not None:
             del whole[start : start + length]
     return kept
@@ -323,7 +332,7 @@ def _spoken_whole(text: str) -> tuple[list[str], list[bool], list[bool]]:
     return (
         [tokens[index] for index in free],
         [whole[index] for index in free],
-        [prefixed[index] for index in free],
+        _marks_kept(prefixed, free),
     )
 
 
