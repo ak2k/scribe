@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, cast, override
 
 import anyio
@@ -33,7 +34,6 @@ from tests.xai_fixtures import xai_payload
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-    from pathlib import Path
 
     from starlette.types import ASGIApp, Message
 
@@ -203,7 +203,7 @@ async def test_session_terms_follow_the_static_terms_newest_session_first(
     assert "A tab" not in (kept / "result.json").read_text(encoding="utf-8")
 
 
-async def test_the_keep_record_holds_no_session_term_only_its_count(tmp_path: Path) -> None:
+async def test_the_keep_record_holds_no_session_id_or_tab_title(tmp_path: Path) -> None:
     heard = ["ordinary", "dictation"]
     payload = {
         "text": " ".join(heard),
@@ -221,11 +221,36 @@ async def test_the_keep_record_holds_no_session_term_only_its_count(tmp_path: Pa
     assert b"unspoken_project" in keyterms
     (kept,) = _kept(tmp_path)
     written = (kept / "result.json").read_text(encoding="utf-8")
-    for secret in ("unspoken_project", "kbx25", "b_term", "local_a", "a-s", "local-s", "A tab"):
+    for secret in ("a-s", "local-s", "A tab"):
         assert secret not in written
     result = _json(kept / "result.json")
     assert result["terms"] == ["herdr", "VoiceInk"]
     assert result["session_terms"] == {"local file": 2, "box-a": 2, "box-b": 1}
+
+
+async def test_the_keep_record_holds_the_session_term_names_sent_per_source(
+    tmp_path: Path,
+) -> None:
+    unspoken = _session_file(("a-s", NOW - timedelta(minutes=1), ["kbx25", "unspoken_project"]))
+    sessions = _sessions(tmp_path, **{**_two_hosts(), "box-a": Ssh(unspoken)})
+    async with _client(Xai(), tmp_path, terms="herdr\nVoiceInk\n", sessions=sessions) as client:
+        await _post(client)
+
+    (kept,) = _kept(tmp_path)
+    result = _json(kept / "result.json")
+    assert result["session_terms"] == {"local file": 2, "box-a": 2, "box-b": 1}
+    assert result.get("session_term_names") == {
+        "local file": ["local_a", "local_b"],
+        "box-a": ["kbx25", "unspoken_project"],
+        "box-b": ["b_term"],
+    }
+
+
+def test_the_readme_says_the_keep_record_holds_the_session_term_names() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+
+    assert "`session_term_names`" in readme
+    assert "never which" not in readme
 
 
 async def test_session_terms_are_snapped_like_static_terms(tmp_path: Path) -> None:
@@ -291,6 +316,7 @@ async def test_the_request_log_line_counts_session_terms_and_names_none(tmp_path
     assert "A tab" not in repr(logs)
 
 
+KEPT_TERM = "secret_term"
 FOCUS_SECRETS = ("Secret tab title", "secret tab title", "secret-session", "secret_term", "/secret")
 
 
@@ -339,8 +365,10 @@ async def test_a_focus_hit_leads_the_keyterms_and_is_recorded_by_verdict_and_cou
         "source": "ghostty",
     }
     written = (kept / "result.json").read_text(encoding="utf-8")
+    # The term itself is kept by design; the title, session id and cwd are not.
+    assert KEPT_TERM in cast("dict[str, list[str]]", result["session_term_names"])["local file"]
     for secret in (*FOCUS_SECRETS, str(tmp_path / "tab-cwd")):
-        assert secret not in written
+        assert secret == KEPT_TERM or secret not in written
         assert secret not in health.text
         assert secret not in repr(logs)
 
@@ -406,8 +434,9 @@ async def test_a_herdr_hit_leads_the_keyterms_and_logs_its_source_but_nothing_of
         "source": "herdr",
     }
     written = (kept / "result.json").read_text(encoding="utf-8")
+    assert KEPT_TERM in cast("dict[str, list[str]]", result["session_term_names"])["local file"]
     for secret in (*FOCUS_SECRETS, SENTINEL, str(tmp_path / "tab-cwd")):
-        assert secret not in written
+        assert secret == KEPT_TERM or secret not in written
         assert secret not in health.text
         assert secret not in repr(logs)
 
