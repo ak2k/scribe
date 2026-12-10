@@ -175,8 +175,9 @@ def test_the_summary_names_the_spots_restored_for_words_the_transcript_dropped(
         (("we", "saw"), ("at", "noon")),
         ((), ("at", "noon")),
         (("we", "saw"), ()),
+        ((), ()),
     ],
-    ids=["middle", "start", "end"],
+    ids=["middle", "start", "end", "whole"],
 )
 def test_every_later_command_takes_a_restored_span_as_speaker_question(
     before: tuple[str, ...],
@@ -235,6 +236,48 @@ def test_every_later_command_takes_a_restored_span_as_speaker_question(
     cleaned = runner.invoke(app, ["cleanup", str(tmp_path / "said.picked.turns.json")])
     assert cleaned.exit_code == 0, cleaned.output
     assert "Speaker ?: bird0" in (tmp_path / "said.picked.clean.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("recorded", ["true", 1], ids=["string", "number"])
+def test_turns_refuses_a_pick_diarized_that_is_not_true_or_false(
+    recorded: str | int, tmp_path: Path
+) -> None:
+    restored = transcript(
+        [Word(text=f"bird{index}", start=float(index), end=index + 0.4) for index in range(11)]
+    )
+    picked = tmp_path / "said.picked.json"
+    engine = restored.engine.model_copy(update={"params": {"pick_diarized": recorded}})
+    restored.model_copy(update={"engine": engine}).dump(picked)
+
+    result = runner.invoke(app, ["turns", "--no-llm-speakers", str(picked), "--format", "md"])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr == (
+        f"scribe: {picked}: its pick_diarized is {json.dumps(recorded)}, not true or false\n"
+    )
+    assert not (tmp_path / "said.picked.md").exists()
+
+
+@pytest.mark.parametrize("replay", [False, True], ids=["asked", "replayed"])
+def test_pick_refuses_a_transcript_pick_diarized_not_true_or_false_before_any_call(
+    replay: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs, picked = _picked(tmp_path, monkeypatch) if replay else (_inputs(tmp_path), None)
+    said = Transcript.load(inputs[0])
+    engine = said.engine.model_copy(update={"params": {"pick_diarized": "true"}})
+    said.model_copy(update={"engine": engine}).dump(inputs[0])
+    made = _patch(monkeypatch)
+    out = tmp_path / "out.json"
+    replaying = [] if picked is None else ["--sides-from", str(picked)]
+
+    result = runner.invoke(app, ["pick", *map(str, inputs), *replaying, "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert made == []
+    assert result.stderr == (
+        f'scribe: TRANSCRIPT {inputs[0]}: its pick_diarized is "true", not true or false\n'
+    )
+    assert not out.exists()
 
 
 def test_no_spot_writes_the_transcript_and_asks_nothing(
@@ -849,9 +892,8 @@ def test_audio_flips_a_spot_only_where_both_recognizers_heard_the_reading_set_as
     }
 
 
-@pytest.mark.parametrize("replay", [False, True])
-def test_audio_never_flips_a_spot_away_from_a_reading_holding_a_capitalized_context_word(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: bool
+def test_audio_guards_only_a_name_listed_in_names_not_one_in_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     said, heard = tmp_path / "dmitri.json", tmp_path / "dmitri.parakeet.json"
     sentence = "we met {} in the office and saw {} times"
@@ -860,39 +902,23 @@ def test_audio_never_flips_a_spot_away_from_a_reading_holding_a_capitalized_cont
     inputs, picked = [said, heard], tmp_path / "dmitri.picked.json"
     _patch(monkeypatch, reply=answering(choosing({"Dmitri", "this"})))
     assert runner.invoke(app, ["pick", *map(str, inputs), "--out", str(picked)]).exit_code == 0
-    # Heard alone, both spots would go back to the transcript's readings.
     texts = [sentence.format("Demitri", "these")] * 2
-    _, audio = _ears(tmp_path, monkeypatch, texts, texts)
-    out = tmp_path / "heard.json"
-    sides = ["--sides-from", str(picked)] if replay else []
+    # Each of the two --audio runs has both recognizers say these texts in turn.
+    _, audio = _ears(tmp_path, monkeypatch, texts, texts, texts, texts)
+    command = ["pick", *map(str, inputs), "--audio", str(audio)]
+    named, prose = tmp_path / "named.json", tmp_path / "prose.json"
+
+    by_names = runner.invoke(app, [*command, "--names", "Dmitri, Alice", "--out", str(named)])
     context = ["--context", "People at this meeting: Dmitri, Alice"]
-    command = ["pick", *map(str, inputs), *sides, "--audio", str(audio), *context]
+    by_context = runner.invoke(app, [*command, *context, "--out", str(prose)])
 
-    result = runner.invoke(app, [*command, "--out", str(out)])
-
-    assert result.exit_code == 0, result.output
-    assert result.stderr.splitlines()[1:] == [
-        "scribe: third ear heard 2 spots with cohere-transcribe, qwen3-asr in 5 s; "
-        "0 flipped to the reference, 1 to the transcript"
-    ]
-    delivered = Transcript.load(out)
-    assert delivered.text == sentence.format("Dmitri", "these")
-    assert json.loads(str(delivered.engine.params["ear_record"])) == [
-        ["reference", ["Demitri", "Demitri"], ["transcript", "transcript"], "context"],
-        ["reference", ["these", "these"], ["transcript", "transcript"]],
-    ]
-    again = tmp_path / "replayed.json"
-    replayed = runner.invoke(
-        app, ["pick", *map(str, inputs), "--sides-from", str(out), "--out", str(again)]
-    )
-    assert replayed.exit_code == 0, replayed.output
-    assert Transcript.load(again).words == Transcript.load(picked).words
-    help_text = " ".join(runner.invoke(app, ["pick", "--help"], terminal_width=200).stdout.split())
-    assert "--context is read only by --audio" in help_text
-    assert "a capitalized word of --context, a name or other term matched as written" in help_text
+    assert by_names.exit_code == 0, by_names.output
+    assert Transcript.load(named).text == sentence.format("Dmitri", "these")
+    assert by_context.exit_code == 0, by_context.output
+    assert Transcript.load(prose).text == sentence.format("Demitri", "these")
 
 
-def test_rehearing_a_pick_whose_context_kept_a_spot_without_that_context_exits_two(
+def test_rehearing_a_pick_whose_names_kept_a_spot_without_those_names_exits_two(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     said, heard = tmp_path / "dmitri.json", tmp_path / "dmitri.parakeet.json"
@@ -906,8 +932,8 @@ def test_rehearing_a_pick_whose_context_kept_a_spot_without_that_context_exits_t
     _, audio = _ears(tmp_path, monkeypatch, texts, texts)
     out = tmp_path / "heard.json"
     command = ["pick", *map(str, inputs), "--sides-from", str(picked), "--audio", str(audio)]
-    context = ["--context", "People at this meeting: Dmitri, Alice"]
-    assert runner.invoke(app, [*command, *context, "--out", str(out)]).exit_code == 0
+    names = ["--names", "Dmitri, Alice"]
+    assert runner.invoke(app, [*command, *names, "--out", str(out)]).exit_code == 0
     fake, again = _ears(tmp_path / "again", monkeypatch, texts, texts)
     rehear = ["pick", *map(str, inputs), "--sides-from", str(out), "--audio", str(again)]
 
@@ -915,13 +941,13 @@ def test_rehearing_a_pick_whose_context_kept_a_spot_without_that_context_exits_t
 
     assert result.exit_code == 2
     assert len(result.stderr.splitlines()) == 1
-    assert "--context" in result.stderr
+    assert "--names" in result.stderr
     assert fake.calls == []
     assert not (tmp_path / "reheard.json").exists()
 
 
 @pytest.mark.parametrize("blank", ["", "  ", "\t\n"], ids=["empty", "spaces", "tab-newline"])
-def test_rehearing_a_pick_whose_context_kept_a_spot_with_a_blank_context_exits_two(
+def test_rehearing_a_pick_whose_names_kept_a_spot_with_blank_names_exits_two(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blank: str
 ) -> None:
     said, heard = tmp_path / "dmitri.json", tmp_path / "dmitri.parakeet.json"
@@ -935,28 +961,63 @@ def test_rehearing_a_pick_whose_context_kept_a_spot_with_a_blank_context_exits_t
     _, audio = _ears(tmp_path, monkeypatch, texts, texts)
     out = tmp_path / "heard.json"
     command = ["pick", *map(str, inputs), "--sides-from", str(picked), "--audio", str(audio)]
-    context = ["--context", "People at this meeting: Dmitri, Alice"]
-    assert runner.invoke(app, [*command, *context, "--out", str(out)]).exit_code == 0
+    names = ["--names", "Dmitri, Alice"]
+    assert runner.invoke(app, [*command, *names, "--out", str(out)]).exit_code == 0
     fake, again = _ears(tmp_path / "again", monkeypatch, texts, texts)
     rehear = ["pick", *map(str, inputs), "--sides-from", str(out), "--audio", str(again)]
     reheard = tmp_path / "reheard.json"
 
-    result = runner.invoke(app, [*rehear, "--context", blank, "--out", str(reheard)])
+    result = runner.invoke(app, [*rehear, "--names", blank, "--out", str(reheard)])
 
     assert result.exit_code == 2
     assert result.stderr.splitlines() == [
-        f"scribe: --sides-from {out}: its ears kept a spot for a --context; "
-        "give that --context with --audio"
+        f"scribe: --sides-from {out}: its ears kept a spot for a name of --names; "
+        "give those --names with --audio"
     ]
     assert fake.calls == []
     assert not reheard.exists()
 
 
-def test_the_pick_help_names_the_rehear_that_needs_its_context() -> None:
+def test_rehearing_a_pick_whose_names_kept_a_spot_reads_names_not_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said, heard = tmp_path / "dmitri.json", tmp_path / "dmitri.parakeet.json"
+    sentence = "we met {} in the office and saw {} times"
+    transcript(_said(*sentence.format("Demitri", "these").split())).dump(said)
+    transcript(_said(*sentence.format("Dmitri", "this").split()), engine="parakeet-mlx").dump(heard)
+    inputs, picked = [said, heard], tmp_path / "dmitri.picked.json"
+    _patch(monkeypatch, reply=answering(choosing({"Dmitri", "this"})))
+    assert runner.invoke(app, ["pick", *map(str, inputs), "--out", str(picked)]).exit_code == 0
+    texts = [sentence.format("Demitri", "these")] * 2
+    _, audio = _ears(tmp_path, monkeypatch, texts, texts)
+    out = tmp_path / "heard.json"
+    command = ["pick", *map(str, inputs), "--sides-from", str(picked), "--audio", str(audio)]
+    names = ["--names", "Dmitri, Alice"]
+    assert runner.invoke(app, [*command, *names, "--out", str(out)]).exit_code == 0
+    fake, again = _ears(tmp_path / "again", monkeypatch, texts, texts)
+    rehear = ["pick", *map(str, inputs), "--sides-from", str(out), "--audio", str(again)]
+    context = ["--context", "People at this meeting: Dmitri, Alice"]
+    prose, named = tmp_path / "prose.json", tmp_path / "named.json"
+
+    by_context = runner.invoke(app, [*rehear, *context, "--out", str(prose)])
+    calls = len(fake.calls)
+    by_names = runner.invoke(app, [*rehear, "--names", "Dmitri", "--out", str(named)])
+
+    assert (by_context.exit_code, calls, prose.exists()) == (2, 0, False)
+    assert "--names" in by_context.stderr
+    assert by_names.exit_code == 0, by_names.output
+    assert Transcript.load(named).text == sentence.format("Dmitri", "these")
+
+
+def test_the_pick_help_names_the_guard_and_the_rehear_that_needs_its_names() -> None:
     help_text = " ".join(runner.invoke(app, ["pick", "--help"], terminal_width=200).stdout.split())
-    kept = "Where PICKED's ears kept a spot for a --context, --audio needs a --context."
+    unused = "--model and --context are then unused, and --names is read only by --audio."
+    assert unused in help_text
+    kept = "Where PICKED's ears kept a spot for a name of --names, --audio needs --names."
     assert kept in help_text
-    assert "reheard by --audio with no --context" in help_text
+    assert "reheard by --audio with no --names" in help_text
+    assert "a name listed in --names, matched as written" in help_text
+    assert "--context guards nothing" in help_text
 
 
 def _heard_pick(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[list[Path], Path, Path]:
