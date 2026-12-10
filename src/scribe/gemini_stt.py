@@ -330,16 +330,35 @@ def _token_time(
     return fallback
 
 
+def _also_said(
+    rows: Sequence[tuple[float, str, int]],
+    positions: Sequence[int],
+    other: Sequence[tuple[float, str, int]],
+    other_positions: Sequence[int],
+) -> set[int]:
+    # Two copies tied to different anchor words are two utterances; an untied copy matches either.
+    anchors: dict[str, set[int]] = {}
+    for at in other_positions:
+        anchors.setdefault(other[at][1], set()).add(other[at][2])
+    return {
+        position
+        for position in positions
+        if (seen := anchors.get(rows[position][1]))
+        and (rows[position][2] < 0 or -1 in seen or rows[position][2] in seen)
+    }
+
+
 def _seam_cut(
     mine: Sequence[tuple[float, str, int]],
     theirs: Sequence[tuple[float, str, int]],
     seam: float,
     heard: float,
     anchor_starts: Sequence[float],
-) -> tuple[int, int, set[str]] | None:
+) -> tuple[int, set[int], set[int]] | None:
     # The first anchor, in anchor order, that a token of each chunk is timed by and that starts
     # at or after the seam cuts the pair in reply order. The words both chunks said before the
-    # cut are the earlier chunk's to time, whichever side of the seam they fall on.
+    # cut are the earlier chunk's to time, whichever side of the seam they fall on: returned are
+    # the earlier chunk's cut and the positions of those words in each chunk.
     own: dict[int, int] = {}
     other: dict[int, int] = {}
     for rows, seen in ((mine, own), (theirs, other)):
@@ -351,9 +370,9 @@ def _seam_cut(
         return None
     anchor = min(shared)
     # A word the earlier chunk timed before the later chunk's audio starts is another utterance.
-    said = {token for start, token, _ in mine[: own[anchor]] if start >= heard}
-    said &= {token for _, token, _ in theirs[: other[anchor]]}
-    return own[anchor], other[anchor], said
+    late = [position for position in range(own[anchor]) if mine[position][0] >= heard]
+    ahead = range(other[anchor])
+    return own[anchor], _also_said(mine, late, theirs, ahead), _also_said(theirs, ahead, mine, late)
 
 
 def _kept(
@@ -374,9 +393,9 @@ def _kept(
         for position, (start, token, _) in enumerate(chunk_rows):
             if out is not None and position >= out[0]:
                 continue
-            if into is not None and position < into[1] and token in into[2]:
+            if into is not None and position in into[2]:
                 continue
-            handed_on = out is not None and token in out[2]
+            handed_on = out is not None and position in out[1]
             if first <= start and (handed_on or start < last):
                 timed.append((start, token))
     return timed

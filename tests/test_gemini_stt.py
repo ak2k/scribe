@@ -1034,3 +1034,12 @@ def test_retime_keeps_a_seam_word_the_earlier_chunk_said_only_before_the_overlap
     words = retime(chunks, replies, _anchor(*said).words)
 
     assert [(word.text, round(word.start, 3)) for word in words] == kept
+
+
+def test_retime_keeps_a_seam_word_each_chunk_matched_to_another_anchor_word() -> None:
+    said = [("well", 595.6), ("x", 596.0), ("well", 598.4), ("ship", 599.0), ("it", 599.3)]
+    chunks = [Chunk(0.0, 600.0), Chunk(595.0, 20.0)]
+
+    words = retime(chunks, [["Well. X. Ship it."], ["Well, ship it."]], _anchor(*said).words)
+
+    assert [(word.text, round(word.start, 3)) for word in words] == said
