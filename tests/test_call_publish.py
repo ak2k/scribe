@@ -2263,7 +2263,6 @@ def test_call_sweep_finishes_again_a_call_republished_after_its_outputs_whose_mi
     mic, far = recorded(rec)
     ahead = time.time_ns() + 2 * 3600 * 10**9
     os.utime(mic, ns=(ahead, ahead))
-    sources = {path.name: path.read_bytes() for path in (mic, far)}
     mic, far = publish(mic, far, out, run=ffprobe())
     published = time.time_ns() - 60 * 10**9
     os.utime(rec / RECEIPT, ns=(published, published))
@@ -2281,8 +2280,9 @@ def test_call_sweep_finishes_again_a_call_republished_after_its_outputs_whose_mi
     assert transcribed == [mic, far]
 
     # The same recording lands in the recorder folder again, and its publish writes a new receipt.
-    for name, body in sources.items():
-        (rec / name).write_bytes(body)
+    # It is moved back from published/: a copy would find its name held there and stay put.
+    for name in (MIC, APP):
+        (rec / "published" / name).rename(rec / name)
     # The previous pass's invokes closed the stderr the logger still writes to.
     with capture_logs():
         publish(rec / MIC, rec / APP, out, run=ffprobe())
