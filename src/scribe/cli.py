@@ -1458,7 +1458,7 @@ def _rewrite(path: Path, text: str, existing: os.stat_result | None) -> None:
         raise
 
 
-def _write_whole(path: Path, text: str) -> None:
+def _write_artifact(path: Path, text: str) -> None:
     """Write `text` over `path` whole: a write that fails leaves `path` as it was."""
     try:
         existing: os.stat_result | None = path.stat()
@@ -1509,15 +1509,15 @@ def _write_turn_artifacts(
 ) -> None:
     try:
         if Format.json in formats:
-            _write_whole(plan[Format.json], built.model_dump_json(indent=2) + "\n")
+            _write_artifact(plan[Format.json], built.model_dump_json(indent=2) + "\n")
         if Format.md in formats:
-            _write_whole(plan[Format.md], to_markdown(built))
+            _write_artifact(plan[Format.md], to_markdown(built))
         if Format.srt in formats:
-            _write_whole(plan[Format.srt], to_srt(built))
+            _write_artifact(plan[Format.srt], to_srt(built))
         if Format.vtt in formats:
-            _write_whole(plan[Format.vtt], to_vtt(built))
+            _write_artifact(plan[Format.vtt], to_vtt(built))
         if relabeled is not None:
-            _write_whole(
+            _write_artifact(
                 plan[_SPEAKERS_SIDECAR],
                 _speakers_metadata(*relabeled, words=words, naming=naming),
             )
