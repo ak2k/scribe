@@ -493,11 +493,29 @@ def reinstall_held(
             held = receipt.parent / HELD / f"{base[1]} {side}{base[2] or ''}.mp4"
             if final.is_symlink() or final.exists() or held.is_symlink() or not held.is_file():
                 continue
-            if _md5_of(held) != stems[side].md5 or not _install_again(held, final, stems[side].md5):
+            if _md5_of(held) != stems[side].md5:
+                continue
+            _own_slot(receipt, ticket)
+            if not _install_again(held, final, stems[side].md5):
                 continue
             _logger().info("call stem installed again", side=side, path=str(final))
             installed.append(side)
     return installed
+
+
+def _own_slot(receipt: Path, ticket: Receipt) -> None:
+    # A publish of another recording can take the names of stems Drive deleted; its sidecar says so.
+    mic, far = Path(ticket.mic.path), Path(ticket.app.path)
+    try:
+        sidecar = mic.parent / f"{pair_name(mic, far)}.json"
+        stems = Sidecar.model_validate_json(sidecar.read_bytes()).stems
+    except FileNotFoundError:
+        return
+    except (AppError, OSError, ValueError) as exc:
+        reason = " ".join(str(exc).split())
+        raise PublishError(f"cannot tell whose stems {receipt} names: {reason}") from exc
+    if (stems.mic.md5, stems.app.md5) != (ticket.mic.md5, ticket.app.md5):
+        raise PublishError(f"{sidecar} names another recording than {receipt}")
 
 
 def _install_again(held: Path, final: Path, md5: str) -> bool:
