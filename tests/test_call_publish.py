@@ -1653,6 +1653,27 @@ def test_call_sweep_installs_no_copy_that_is_not_the_receipts_and_leaves_no_part
     assert md5(rec / "published" / APP) == held
 
 
+def test_reinstall_held_counts_no_stem_another_writer_put_there_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    published[1].unlink()
+
+    def taken(_part: Path, final: Path) -> None:
+        final.write_bytes(b"synced back")
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(final))
+
+    monkeypatch.setattr("scribe.call_publish.install_final", taken)
+
+    with capture_logs() as logs:
+        assert call_publish.reinstall_held(rec / RECEIPT) == []
+    assert not [e for e in logs if e["event"] == "call stem installed again"]
+    assert published[1].read_bytes() == b"synced back"
+    assert not [name for name in listing(out) if name.endswith(".part")]
+
+
 def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

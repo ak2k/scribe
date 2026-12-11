@@ -49,9 +49,11 @@ if TYPE_CHECKING:
 
 SCHEMA = "scribe.call/1"
 # Audio Hijack names a second run in the same minute "... mic 2" and "... app 2".
+_RECEIPT_BASE = re.compile(r"(Call [0-9]{8} [0-9]{4})( [0-9]+)?")
 STEM = re.compile(r"(Call [0-9]{8} [0-9]{4}) (mic|app)( [0-9]+)?\.mp4")
 PART = ".part"
 HELD = "published"
+RECEIPT_SUFFIX = ".published.json"
 LOCK_SECONDS = 300.0
 _RENAME_EXCL = 0x4
 
@@ -462,6 +464,59 @@ def _hold(source: Path) -> None:
     if not os.path.samestat(final.lstat(), original.lstat()):
         raise OSError(errno.EEXIST, "another file is held under the name", str(final))
     source.unlink()
+
+
+def reinstall_held(
+    receipt: Path, *, state: Path | None = None, lock_timeout: float | None = None
+) -> list[Side]:
+    """Copy each published stem of `receipt` that is gone back from its held original.
+
+    A held original is `published/<recorder name>` beside the receipt. It is copied only
+    where the receipt's path holds nothing, and only when its md5 is the receipt's; the
+    held originals stay. A receipt whose name holds no call installs nothing.
+    Return the sides installed. Runs wait on the `publish` lock.
+
+    Raises:
+        PublishError: the receipt is unreadable, or a stem could not be installed.
+    """
+    base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
+    if base is None:
+        return []
+    ticket = _read_receipt(receipt)
+    stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+    home = state if state is not None else state_dir(os.environ, home=Path.home())
+    wait = lock_timeout if lock_timeout is not None else LOCK_SECONDS
+    installed: list[Side] = []
+    with _locked(home / "call-publish.lock", wait):
+        for side in SIDES:
+            final = Path(stems[side].path)
+            held = receipt.parent / HELD / f"{base[1]} {side}{base[2] or ''}.mp4"
+            if final.is_symlink() or final.exists() or held.is_symlink() or not held.is_file():
+                continue
+            if _md5_of(held) != stems[side].md5 or not _install_again(held, final, stems[side].md5):
+                continue
+            _logger().info("call stem installed again", side=side, path=str(final))
+            installed.append(side)
+    return installed
+
+
+def _install_again(held: Path, final: Path, md5: str) -> bool:
+    part: Path | None = None
+    try:
+        part = _staging(final)
+        copy_stem(held, part)
+        if _digest(part)[1] != md5:
+            raise PublishError(f"the copy of {held} for {final} does not match its receipt")
+        install_final(part, final)
+    except FileExistsError:
+        # Something other than a publish put a file at the name after the check; it stays.
+        return False
+    except OSError as exc:
+        raise PublishError(f"cannot install {final} again: {exc.strerror or exc}") from exc
+    finally:
+        if part is not None:
+            part.unlink(missing_ok=True)
+    return True
 
 
 def _choose_slot(target: Path, base: str, number: int, present: Mapping[Side, StemRecord]) -> _Slot:

@@ -373,6 +373,9 @@ Stops runs one after another, and the sweep never starts a second `call-finish`
 (a paid transcribe) of a call that a Stop's `call-finish` is still working on.
 When that call published and a later step failed, the sweep tries it once more
 at once.
+A published stem missing from its folder is copied back from its held original in
+`FOLDER/published/` when that file's md5 is the receipt's, whatever the receipt's age;
+the held originals stay.
 
 `start` is the mic file's creation time (on Linux, its modification time less
 its length), `end` the later of the two modification times. A reader of the
