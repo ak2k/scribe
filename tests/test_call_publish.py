@@ -1674,6 +1674,25 @@ def test_reinstall_held_counts_no_stem_another_writer_put_there_first(
     assert not [name for name in listing(out) if name.endswith(".part")]
 
 
+def test_call_sweep_says_so_of_a_receipt_path_that_names_no_file_and_exits_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    published[1].unlink()
+    text = (rec / RECEIPT).read_text(encoding="utf-8")
+    (rec / RECEIPT).write_text(text.replace('app.mp4"', 'app.mp4\\u0000"'), encoding="utf-8")
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert f"scribe: call-sweep: {rec / RECEIPT}: " in result.output
+    assert "\x00" not in result.output
+    assert listing(out) == sorted([MIC, "Call 20261118 0958.json"])
+
+
 def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

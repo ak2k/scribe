@@ -513,6 +513,9 @@ def _install_again(held: Path, final: Path, md5: str) -> bool:
         return False
     except OSError as exc:
         raise PublishError(f"cannot install {final} again: {exc.strerror or exc}") from exc
+    except ValueError as exc:
+        # A receipt path holding a NUL byte, which the message leaves out.
+        raise PublishError(f"a path in the receipt names no file: {exc}") from exc
     finally:
         if part is not None:
             part.unlink(missing_ok=True)
