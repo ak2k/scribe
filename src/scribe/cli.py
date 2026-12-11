@@ -10,6 +10,7 @@ import io
 import json
 import math
 import os
+import secrets
 import stat
 import sys
 import tempfile
@@ -1779,8 +1780,8 @@ def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
             # this open would take that one's close for end of file.
             except OSError as exc:
                 raise InputValidationError(f"cannot write {path}: {exc}") from exc
-            # A file put in the FIFO's place since the look is written through
-            # its path, which truncates it; this descriptor would not.
+            # A file put in the FIFO's place since the look is replaced through
+            # its path; this descriptor would keep the file's longer tail.
             if not fifo:
                 os.close(held.pop(label))
         prove_writable(
@@ -1792,12 +1793,57 @@ def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
             os.close(descriptor)
 
 
+def _open_special(path: Path) -> int | None:
+    """Open `path` for writing when it exists and is not a regular file; else None."""
+    try:
+        # Non-blocking: a FIFO put at `path` during the run may have no reader. Neither
+        # created nor truncated: an absent or regular output is replaced whole instead.
+        descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        return None
+    return descriptor
+
+
+def _write_whole(text: str, path: Path) -> int | None:
+    """Write `text` over `path` whole: a write that fails leaves `path` as it was.
+
+    Returns None, or, replacing nothing, an open special file found at `path` after the write.
+    """
+    target = path.resolve()
+    temporary = target.with_name(f".{target.name}.{secrets.token_hex(8)}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            mode: int | None = None
+            with suppress(FileNotFoundError):
+                mode = stat.S_IMODE(target.stat().st_mode)
+                # The umask's mode would otherwise replace the file's own.
+                os.fchmod(descriptor, mode)
+            stream.write(text)
+            stream.flush()
+            if mode is not None:
+                # Set again: the write clears a set-user-ID or set-group-ID bit.
+                os.fchmod(descriptor, mode)
+        # Looked at again: a FIFO put at the path during the write takes the transcript.
+        special = _open_special(target)
+        if special is None:
+            temporary.replace(target)
+        return special
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _dump(transcript: Transcript, path: Path, fifo: int | None) -> None:
     """Write `transcript` to `path` as Transcript.dump does, through `fifo` if one is held."""
     text = transcript.model_dump_json(indent=2) + "\n"
-    # Non-blocking: a FIFO put at `path` during the run may have no reader.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK
-    descriptor = os.open(path, flags, 0o666) if fifo is None else fifo
+    descriptor = _open_special(path) if fifo is None else fifo
+    if descriptor is None:
+        descriptor = _write_whole(text, path)
+        if descriptor is None:
+            return
     with os.fdopen(descriptor, "w", encoding="utf-8", closefd=fifo is None) as stream:
         os.set_blocking(descriptor, True)
         stream.write(text)
@@ -2563,7 +2609,9 @@ def parakeet(
         transcript = backend.transcribe(audio_path, source=source)
         try:
             transcript.dump(plan["--out"])
-        except OSError as exc:
+        # ValueError too: `model_dump_json` raises PydanticSerializationError, a
+        # ValueError, on a source path UTF-8 cannot encode.
+        except (OSError, ValueError) as exc:
             raise InputValidationError(
                 f"cannot write transcript to {plan['--out']}: {exc}"
             ) from exc
@@ -2812,8 +2860,9 @@ def call_finish_command(
     Publishes the pair as call-publish does, then transcribes the mic stem with
     --no-diarize and the app stem with the defaults, merges the two transcripts
     and runs turns on the merged file. Exits 0 when every step succeeds, or at
-    once when "<mic stem>.merged.json" is a file newer than the mic stem or, for a
-    call call-sweep finishes, newer than its "*.published.json" receipt. Exits 3,
+    once when "<mic stem>.merged.json" is a file newer than the call's
+    "*.published.json" receipt, which call-sweep passes, or, with no receipt, newer
+    than the mic stem. Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
     step when a transcript or the merged file it would write is a directory, a
     stem, or the other's path. A publish that fails
@@ -2955,13 +3004,14 @@ def call_sweep_command(
     A pair of "Call * mic.mp4" and "... app.mp4" stems whose mic stem was last
     modified at least 10 min ago is finished with --to, unless the call-watch marker of
     --session says its recording is on. A "*.published.json" receipt at most 7 days
-    old whose published mic stem has no "<mic stem>.merged.md" newer than it or the
+    old whose published mic stem has no "<mic stem>.merged.md" newer than the
     receipt is finished with its published paths. When the mic stem call-finish
-    leaves has a merged.json newer than it or the receipt and no merged.md newer
-    than either, turns runs on that merged.json. After a stranded pair publishes and its call-finish
-    succeeds, the transcripts, merged.json and merged.md a failed publish left
-    beside it are removed. One call's failure is logged, keeps those files, and
-    the sweep goes on. Exits 0, or 2 when FOLDER cannot be listed.
+    leaves has a merged.json newer than the receipt and no merged.md newer
+    than the receipt, turns runs on that merged.json. After a stranded pair
+    publishes and its call-finish succeeds, the transcripts, merged.json and
+    merged.md a failed publish left beside it are removed. One call's failure is
+    logged, keeps those files, and the sweep goes on. Exits 0, or 2 when FOLDER
+    cannot be listed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above

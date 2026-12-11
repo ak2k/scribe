@@ -632,3 +632,161 @@ def test_a_file_out_replaced_by_a_fifo_with_no_reader_during_the_merge_exits_2_n
     assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
     assert len(result.stderr.splitlines()) == 1
     assert result.stdout == ""
+
+
+def test_a_merge_write_that_fails_partway_leaves_the_previous_output_whole(
+    tmp_path: Path,
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    written = tmp_path / "call.mic.merged.json"
+    written.write_text("previous\n")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    # Ignored, SIGXFSZ turns a write past the cap into EFBIG, as a full disk fails a write.
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot write transcript to {written}" in result.stderr
+    assert written.read_text() == "previous\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [mic.name, app_path.name, written.name]
+    )
+
+
+def test_a_merge_write_that_fails_partway_with_no_previous_output_leaves_no_output(
+    tmp_path: Path,
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    written = tmp_path / "call.mic.merged.json"
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot write transcript to {written}" in result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted([mic.name, app_path.name])
+
+
+def test_a_merge_over_an_existing_output_keeps_its_mode_and_leaves_no_temporary_file(
+    tmp_path: Path,
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    written = tmp_path / "call.mic.merged.json"
+    written.write_text("previous\n")
+    written.chmod(0o640)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert result.exit_code == 0, result.output
+    assert stat.S_IMODE(written.stat().st_mode) == 0o640
+    assert written.read_text() != "previous\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [mic.name, app_path.name, written.name]
+    )
+
+
+def test_the_readme_says_a_failed_merge_write_leaves_the_output_as_it_was() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    flat = " ".join(readme.split())
+
+    assert (
+        "A write that fails partway (a full disk) leaves a regular output file as it was." in flat
+    )
+
+
+def test_an_out_that_becomes_a_file_after_the_look_is_not_cut_by_a_failed_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    out.symlink_to(os.devnull)
+    real_open = os.open
+    merged = False
+
+    def merging(mic: TrackFile, app: TrackFile, *, me: str, offset: float) -> Merged:
+        nonlocal merged
+        merged = True
+        return merge_tracks(mic, app, me=me, offset=offset)
+
+    # Another process puts a file at the path after the run proved it, before the write's open.
+    def replaced(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        if merged and os.fspath(path) == str(out) and out.is_symlink():
+            out.unlink()
+            out.write_text("previous\n")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr("scribe.cli.merge_tracks", merging)
+    monkeypatch.setattr(os, "open", replaced)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot write transcript to {out}" in result.stderr
+    assert out.read_text() == "previous\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [mic.name, app_path.name, out.name]
+    )
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_file_out_replaced_by_a_fifo_with_no_reader_during_the_write_exits_2_and_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    out.write_text("previous\n")
+    real_fchmod = os.fchmod
+
+    # Another process puts a FIFO at the path while the transcript is being written.
+    def a_fifo_takes_its_place(descriptor: int, mode: int) -> None:
+        real_fchmod(descriptor, mode)
+        if out.is_file():
+            out.unlink()
+            os.mkfifo(out)
+
+    monkeypatch.setattr(os, "fchmod", a_fifo_takes_its_place)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
+    assert stat.S_ISFIFO(out.lstat().st_mode)
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [mic.name, app_path.name, out.name]
+    )
+
+
+def test_a_merge_over_a_set_group_id_output_keeps_the_bit(tmp_path: Path) -> None:
+    mic, app_path = _pair(tmp_path)
+    written = tmp_path / "call.mic.merged.json"
+    written.write_text("previous\n")
+    try:
+        written.chmod(0o2750)
+    # The Nix build sandbox refuses every set-user-ID and set-group-ID bit.
+    except PermissionError:
+        pytest.skip("the sandbox refuses a set-group-ID bit")
+    assert stat.S_IMODE(written.stat().st_mode) == 0o2750
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert result.exit_code == 0, result.output
+    assert stat.S_IMODE(written.stat().st_mode) == 0o2750
+    assert written.read_text() != "previous\n"

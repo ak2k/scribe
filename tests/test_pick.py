@@ -1051,6 +1051,34 @@ def test_two_words_each_written_apart_one_matched_word_apart_are_no_spot() -> No
     assert (spots, back) == ([[], [], []], [[], [], []])
 
 
+def test_a_modal_have_or_will_contraction_against_its_expansion_is_no_spot() -> None:
+    # Each reads one way only, unlike "he'd" or "she's".
+    pairs = [
+        ("should've", "should have"),
+        ("could've", "could have"),
+        ("would've", "would have"),
+        ("might've", "might have"),
+        ("must've", "must have"),
+        ("mustn't", "must not"),
+        ("who'll", "who will"),
+        ("there'll", "there will"),
+        ("needn't", "need not"),
+        ("shan't", "shall not"),
+        ("mightn't", "might not"),
+        ("what'll", "what will"),
+        ("this'll", "this will"),
+    ]
+    found = [
+        (
+            contraction,
+            find_spots(_said("we", contraction, "gone"), _said("we", *expansion.split(), "gone")),
+        )
+        for contraction, expansion in pairs
+    ]
+
+    assert found == [(contraction, []) for contraction, _ in pairs]
+
+
 def test_a_percent_sign_written_as_a_word_against_percent_is_no_spot() -> None:
     # Parakeet writes some "%" apart; a spot that left it out would drop or double it when picked.
     pairs = [
