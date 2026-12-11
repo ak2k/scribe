@@ -1363,8 +1363,6 @@ def _folded(name: str) -> str:
 
 
 _SIBLING_ATTEMPTS = 100
-# Linux's MAXSYMLINKS: the links one path lookup follows.
-_MAX_LINKS = 40
 
 
 def _destination(path: Path) -> Path:
