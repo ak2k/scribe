@@ -24,7 +24,7 @@ from scribe.cli import app
 from scribe.coverage import fill_holes
 from scribe.disputes import find_disputes, render_disputes
 from scribe.errors import InputValidationError
-from scribe.pick import Side, find_spots
+from scribe.pick import Side, assemble, find_spots
 from scribe.schema import Engine, Source, Transcript, Word
 
 if TYPE_CHECKING:
@@ -156,6 +156,34 @@ def test_a_number_split_across_a_spots_edge_is_the_same_words_once_folded() -> N
     (entry,) = found.entries
     assert entry.band == "E"
     assert f"\n## E. {FOLDED} (1)\n" in render_disputes(found)
+
+
+def test_a_spot_on_a_word_that_ends_before_it_starts_is_listed() -> None:
+    # The schema allows a word that ends before it starts; the pick records a spot on it.
+    heard = _timed("we", "had", "hats", "today")
+    said = [*heard[:2], Word(text="cats", start=2.0, end=1.9), heard[3]]
+    reference = Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx", model="mlx-community/parakeet-tdt-0.6b-v3"),
+        duration=None,
+        text="",
+        words=heard,
+    )
+    spots = find_spots(said, heard)
+    sides: list[Side] = ["transcript"] * len(spots)
+    picked = assemble(_transcript(words=said), reference, spots, sides, {})
+
+    try:
+        entries = find_disputes(picked, Path("m.json")).entries
+    except InputValidationError as exc:
+        entries, refused = (), str(exc)
+    else:
+        refused = ""
+
+    assert refused == ""
+    assert [(entry.start, entry.delivered, entry.other) for entry in entries] == [
+        (2.0, "cats", "hats")
+    ]
 
 
 @pytest.mark.parametrize("side", SIDES)

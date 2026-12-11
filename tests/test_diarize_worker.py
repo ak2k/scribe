@@ -237,6 +237,31 @@ def test_a_model_that_cannot_load_is_one_line_naming_its_cause(
     assert not (tmp_path / "out.json").exists()
 
 
+def test_an_uncached_model_the_hub_answered_with_an_http_error_is_not_called_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    request = tmp_path / "in.json"
+    request.write_text(
+        json.dumps({"audio": "a.wav", "model": MODEL, "revision": "abc", "intervals": []}),
+        encoding="utf-8",
+    )
+    # The Hub answered each: a rate limit, and a revision it does not hold.
+    causes = [
+        HfHubHTTPError("429", status=429),
+        RevisionNotFoundError("404", status=404),
+    ]
+    lines: list[str] = []
+    for cause in causes:
+        _worker(monkeypatch, _uncached(cause))([str(request), str(tmp_path / "out.json")])
+        lines += capsys.readouterr().err.splitlines()
+
+    named = [
+        (status in line, "unreachable" in line)
+        for status, line in zip(["HTTP 429", "HTTP 404"], lines, strict=True)
+    ]
+    assert named == [(True, False), (True, False)]
+
+
 def test_a_failure_outside_the_hub_s_errors_that_quotes_the_token_does_not_show_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
