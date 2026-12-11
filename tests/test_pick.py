@@ -1049,3 +1049,18 @@ def test_two_words_each_written_apart_one_matched_word_apart_are_no_spot() -> No
     back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
 
     assert (spots, back) == ([[], [], []], [[], [], []])
+
+
+def test_an_ordinal_past_tenth_in_digits_or_words_is_no_spot() -> None:
+    pairs = [
+        (("12th",), ("twelfth",)),
+        (("21st",), ("twenty", "first")),
+        (("33rd",), ("thirty", "third")),
+    ]
+    found = [
+        find_spots(_said("the", *digits, "of", "May"), _said("the", *words, "of", "May"))
+        + find_spots(_said("the", *words, "of", "May"), _said("the", *digits, "of", "May"))
+        for digits, words in pairs
+    ]
+
+    assert found == [[], [], []]
