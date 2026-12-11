@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import stat
 from dataclasses import dataclass
@@ -146,9 +147,32 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
 
     It is newer than `receipt` when the call has one, else newer than `mic`: a mic stem whose
     recorder clock ran ahead keeps that mtime through publish, and a call published again
-    after its outputs has a receipt newer than they are.
+    after its outputs has a receipt newer than they are. With a receipt, a `mic` newer than
+    `output` counts only when its md5 is still the receipt's: a mic replaced after the outputs
+    has new bytes, a mic whose clock ran ahead has the same. An unreadable receipt or mic is
+    not finished.
     """
-    return _newer(output, mic if receipt is None else receipt)
+    if receipt is None:
+        return _newer(output, mic)
+    if not _newer(output, receipt):
+        return False
+    try:
+        if mic.stat().st_mtime_ns <= output.stat().st_mtime_ns:
+            return True
+        ticket = Receipt.model_validate_json(receipt.read_bytes())
+        return _md5(mic) == ticket.mic.md5
+    # A pydantic ValidationError is a ValueError, as is a path with a NUL.
+    except (OSError, ValueError):
+        return False
+
+
+def _md5(path: Path) -> str:
+    # md5 because the receipt records the published copy's md5, not for security.
+    digest = hashlib.new("md5", usedforsecurity=False)
+    with path.open("rb") as handle:
+        while block := handle.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _newer(path: Path, than: Path) -> bool:
