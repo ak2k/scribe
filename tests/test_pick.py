@@ -1141,3 +1141,65 @@ def test_an_ordinal_in_digits_after_a_count_against_a_time_or_year_is_a_spot() -
             [],
         ],
     )
+
+
+def test_a_hyphenated_false_start_after_a_spelled_out_contraction_is_a_spot() -> None:
+    # "not-" begins "notice": each transcript says "I do notice", each reference "I do not notice".
+    for transcript, reference in [
+        (_said("I", "do", "not-notice", "notice", "it"), _said("I", "I", "don't", "notice", "it")),
+        (_said("so", "I", "do", "not-notice", "it"), _said("so", "I", "don't", "notice", "it")),
+    ]:
+        assert find_spots(transcript, reference) != []
+        assert find_spots(reference, transcript) != []
+
+
+def test_a_hyphenated_false_start_in_a_spelled_out_contraction_after_a_repeat_is_a_spot() -> None:
+    # The repeat before the run folds first: the mark must stay on "not", not shift to "notice".
+    rows = [
+        ("I I do not-notice it", "I don't notice it"),
+        ("so so I do not-notice it", "so I don't notice it"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert ([len(found) for found in spots], [len(found) for found in back]) == ([1, 1], [1, 1])
+
+
+def test_a_hyphenated_false_start_in_a_spelled_out_contraction_after_a_filler_is_a_spot() -> None:
+    # The fillers before the run go before it is read: the mark must stay on "not".
+    rows = [
+        ("I um do not-notice it", "I don't notice it"),
+        ("I um uh do not-notice it", "I don't notice it"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert ([len(found) for found in spots], [len(found) for found in back]) == ([1, 1], [1, 1])
+
+
+def test_a_hyphen_in_a_spelled_out_contraction_leaves_its_other_parts_held() -> None:
+    # Only "kind" is written before the "-": "of" stays the part of "kinda", no false start.
+    rows = [
+        ("I am kind-of offended", "I am kinda off-offended"),
+        ("I am sort-of offended", "I am sorta off-offended"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], []], [[], []])
+
+
+def test_a_hyphen_before_a_filler_or_repeat_in_a_spelled_out_contraction_is_no_spot() -> None:
+    # The token after "not-" goes, so "not" begins no later word: it stays the part of "don't".
+    rows = [
+        ("I do not-uh notice notice it", "I don't notice it"),
+        ("I do not-not notice notice it", "I don't notice it"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == ([[], []], [[], []])
