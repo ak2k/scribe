@@ -1051,6 +1051,98 @@ def test_two_words_each_written_apart_one_matched_word_apart_are_no_spot() -> No
     assert (spots, back) == ([[], [], []], [[], [], []])
 
 
+def test_an_ordinal_past_tenth_in_digits_or_words_is_no_spot() -> None:
+    pairs = [
+        (("12th",), ("twelfth",)),
+        (("21st",), ("twenty", "first")),
+        (("33rd",), ("thirty", "third")),
+    ]
+    found = [
+        find_spots(_said("the", *digits, "of", "May"), _said("the", *words, "of", "May"))
+        + find_spots(_said("the", *words, "of", "May"), _said("the", *digits, "of", "May"))
+        for digits, words in pairs
+    ]
+
+    assert found == [[], [], []]
+
+
+def test_each_ordinal_through_99th_in_digits_against_its_words_is_no_spot() -> None:
+    # fmt: off
+    to_19 = (
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+        "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth",
+        "seventeenth", "eighteenth", "nineteenth",
+    )
+    # fmt: on
+    in_words = [[word] for word in to_19] + [
+        words
+        for stem in ("twent", "thirt", "fort", "fift", "sixt", "sevent", "eight", "ninet")
+        for words in ([f"{stem}ieth"], *([f"{stem}y", one] for one in to_19[:9]))
+    ]
+    # An ordinal in digits ends in the last two letters of its words: "21st", "twenty first".
+    spotted = [
+        (digits, words)
+        for number, words in enumerate(in_words, start=1)
+        for digits in [f"{number}{words[-1][-2:]}"]
+        if find_spots(_said("the", digits, "day"), _said("the", *words, "day"))
+        or find_spots(_said("the", *words, "day"), _said("the", digits, "day"))
+    ]
+
+    assert (len(in_words), spotted) == (99, [])
+
+
+def test_an_ordinal_after_a_count_in_digits_or_words_is_no_spot() -> None:
+    # A count stays a word before an ordinal in words ("two twelfth"), not before one in digits.
+    rows = [
+        ("the two 12th graders", "the two twelfth graders"),
+        ("we hung two 21st century painters", "we hung two twenty first century painters"),
+        ("those three 1st places", "those three first places"),
+        ("the two 12th graders", "the 2 twelfth graders"),
+        ("the 2 12th graders", "the two twelfth graders"),
+        ("the 2 21st graders", "the two twenty first graders"),
+        ("the 2 21st graders", "the two Twenty-First graders"),
+        ("we saw 21 3rd graders", "we saw twenty one third graders"),
+        ("we hung two 21st century painters", "we hung two twenty second century painters"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == (
+        [*[[]] * 8, [Spot(range(3, 4), range(3, 5))]],
+        [*[[]] * 8, [Spot(range(3, 5), range(3, 4))]],
+    )
+
+
+def test_an_ordinal_in_digits_after_a_count_against_a_time_or_year_is_a_spot() -> None:
+    # "two 21st" is said "two twenty first", which also reads as the time "2:20 first": in words
+    # alone it reads either way.
+    rows = [
+        ("the two 21st graders", "the 2:20 first graders"),
+        ("the twenty 22nd regiment", "the 2020 second regiment"),
+        ("the twenty 21st-place finishers", "the two thousand twenty um first-place finishers"),
+        ("the two twenty first graders", "the 2:20 1st graders"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == (
+        [
+            [Spot(range(1, 3), range(1, 3))],
+            [Spot(range(1, 3), range(1, 3))],
+            [Spot(range(1, 3), range(1, 6))],
+            [],
+        ],
+        [
+            [Spot(range(1, 3), range(1, 3))],
+            [Spot(range(1, 3), range(1, 3))],
+            [Spot(range(1, 6), range(1, 3))],
+            [],
+        ],
+    )
+
+
 def test_a_hyphenated_false_start_after_a_spelled_out_contraction_is_a_spot() -> None:
     # "not-" begins "notice": each transcript says "I do notice", each reference "I do not notice".
     for transcript, reference in [
