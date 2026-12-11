@@ -1623,6 +1623,22 @@ def test_a_prompt_a_stop_hook_read_before_its_own_hook_counts_its_terms_once(
     assert counts.get("kept_term") == 1
 
 
+def test_a_prompt_already_in_the_tail_counts_its_terms_once_after_an_earlier_one_was_held(
+    tmp_path: Path,
+) -> None:
+    _transcript(tmp_path, [])
+    _hook_counts(tmp_path, "UserPromptSubmit", _SAID, "see other_term")
+    _said(tmp_path, "see other_term")
+    _hook_counts(tmp_path, "Stop", _SAID + timedelta(milliseconds=500))
+    _said(tmp_path, "see other_term", "see kept_term")
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=2), "see kept_term"
+    )
+
+    assert counts == {"kept_term": 1, "other_term": 1}
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:
