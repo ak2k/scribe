@@ -451,6 +451,37 @@ def test_a_fifo_output_stays_a_fifo_and_its_reader_gets_the_markdown(tmp_path: P
     assert "Speaker 1" in received.decode()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
+def test_a_cut_short_rewrite_in_a_read_only_dir_leaves_the_output_as_it_was(
+    tmp_path: Path,
+) -> None:
+    staged = _staged(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    markdown = out / "transcript_two_speakers.md"
+    markdown.write_text("previous\n", encoding="utf-8")
+    before = markdown.stat()
+    out.chmod(0o555)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(
+            app,
+            ["turns", "--no-llm-speakers", str(staged), "--out-dir", str(out), "--format", "md"],
+        )
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+        out.chmod(0o755)
+
+    assert result.exit_code == 2, result.output
+    assert "cannot write artifacts" in result.stderr
+    assert markdown.read_text(encoding="utf-8") == "previous\n"
+    # call-sweep counts an output newer than its recording as done.
+    assert markdown.stat().st_mtime_ns == before.st_mtime_ns
+
+
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:
     staged = _staged(tmp_path)
     out = tmp_path / "read-only"

@@ -1407,32 +1407,49 @@ def _new_sibling(target: Path, mode: int) -> tuple[int, Path]:
     raise FileExistsError(errno.EEXIST, "no free temporary name", str(target.parent))
 
 
+def _rewrite(path: Path, text: str, existing: os.stat_result | None) -> None:
+    """Write `text` into the file at `path` itself, which `existing` describes.
+
+    A write that fails puts the file's bytes and times back: call-sweep counts
+    an output newer than its recording as done.
+    """
+    if existing is None:
+        path.write_text(text, encoding="utf-8")
+        return
+    previous = path.read_bytes()
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError:
+        path.write_bytes(previous)
+        os.utime(path, ns=(existing.st_atime_ns, existing.st_mtime_ns))
+        raise
+
+
 def _write_whole(path: Path, text: str) -> None:
     """Write `text` over `path` whole: a write that fails leaves `path` as it was."""
     try:
-        existing: int | None = path.stat().st_mode
+        existing: os.stat_result | None = path.stat()
     except FileNotFoundError:
         existing = None
     # A FIFO or a device takes the text as a stream, which replacing it would end.
-    if existing is not None and not stat.S_ISREG(existing):
+    if existing is not None and not stat.S_ISREG(existing.st_mode):
         path.write_text(text, encoding="utf-8")
         return
     # A link keeps pointing where it did; its target takes the text.
     target = _destination(path)
     # No more readable while it fills than the file it replaces; a new one takes the umask.
-    mode = 0o666 if existing is None else stat.S_IMODE(existing) & 0o777
+    mode = 0o666 if existing is None else stat.S_IMODE(existing.st_mode) & 0o777
     try:
         descriptor, temporary = _new_sibling(target, mode)
     except PermissionError:
-        # A directory that takes no new file can still hold a writable output,
-        # which is rewritten in place: the one write here that is not whole.
-        target.write_text(text, encoding="utf-8")
+        # A directory that takes no new file can still hold a writable output.
+        _rewrite(target, text, existing)
         return
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
         if existing is not None:
-            temporary.chmod(stat.S_IMODE(existing))
+            temporary.chmod(stat.S_IMODE(existing.st_mode))
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
