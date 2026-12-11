@@ -1051,6 +1051,130 @@ def test_two_words_each_written_apart_one_matched_word_apart_are_no_spot() -> No
     assert (spots, back) == ([[], [], []], [[], [], []])
 
 
+def test_a_modal_have_or_will_contraction_against_its_expansion_is_no_spot() -> None:
+    # Each reads one way only, unlike "he'd" or "she's".
+    pairs = [
+        ("should've", "should have"),
+        ("could've", "could have"),
+        ("would've", "would have"),
+        ("might've", "might have"),
+        ("must've", "must have"),
+        ("mustn't", "must not"),
+        ("who'll", "who will"),
+        ("there'll", "there will"),
+        ("needn't", "need not"),
+        ("shan't", "shall not"),
+        ("mightn't", "might not"),
+        ("what'll", "what will"),
+        ("this'll", "this will"),
+    ]
+    found = [
+        (
+            contraction,
+            find_spots(_said("we", contraction, "gone"), _said("we", *expansion.split(), "gone")),
+        )
+        for contraction, expansion in pairs
+    ]
+
+    assert found == [(contraction, []) for contraction, _ in pairs]
+
+
+def test_a_percent_sign_written_as_a_word_against_percent_is_no_spot() -> None:
+    # Parakeet writes some "%" apart; a spot that left it out would drop or double it when picked.
+    pairs = [
+        (_said("we", "are", "5", "%", "up"), _said("we", "are", "five", "percent", "up")),
+        (_said("ninety", "nine", "percent", "sure"), _said("99", "%", "sure")),
+    ]
+    found = [find_spots(said, heard) + find_spots(heard, said) for said, heard in pairs]
+
+    assert found == [[], []]
+
+
+def test_a_percent_sign_written_as_a_word_against_one_on_its_number_stays_out_of_a_spot() -> None:
+    # A spot that held the "%" written apart, against "5%", would drop or double it when picked.
+    apart = _timed(("grew", 0.0, 0.4), ("5", 0.5, 0.8), ("%", 0.8, 1.2), ("up", 1.3, 1.6))
+    joined = _timed(("grew", 0.0, 0.4), ("5%", 0.5, 1.2), ("down", 1.3, 1.6))
+    spaced = _timed(
+        ("grew", 0.0, 0.4), ("5", 0.5, 0.8), ("%", 0.8, 1.2), ("to", 1.3, 1.5), ("day", 1.5, 1.8)
+    )
+    whole = _timed(("grew", 0.0, 0.4), ("5%", 0.5, 1.2), ("today", 1.3, 1.8))
+
+    found = [
+        find_spots(apart, joined),
+        find_spots(joined, apart),
+        find_spots(spaced, whole) + find_spots(whole, spaced),
+    ]
+
+    assert found == [[Spot(range(3, 4), range(2, 3))], [Spot(range(2, 3), range(3, 4))], []]
+
+
+def test_a_percent_sign_written_as_a_word_with_punctuation_against_percent_is_no_spot() -> None:
+    # Parakeet joins a following comma or point onto the word before it, the "%" too.
+    pairs = [
+        (_said("we", "are", "5", "%.", "Up"), _said("we", "are", "five", "percent.", "Up")),
+        (_said("we", "are", "five", "percent,", "up"), _said("we", "are", "5", "%,", "up")),
+    ]
+    found = [find_spots(said, heard) + find_spots(heard, said) for said, heard in pairs]
+
+    assert found == [[], []]
+
+
+def test_a_percent_sign_on_its_number_neither_widens_nor_splits_a_spot() -> None:
+    # A "%" on its number is no word of its own: against a number without one it stays out of the
+    # spot beside it, and it parts no two differences one word apart.
+    rows = [
+        ("sales rose 5% today", "sales rose 5 yesterday"),
+        ("added 5% tax", "removed 5% discount"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    expected = [[Spot(range(3, 4), range(3, 4))], [Spot(range(3), range(3))]]
+    assert (spots, back) == (expected, expected)
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference", "spot"),
+    [
+        (
+            _said("rose", "5", "%", "today"),
+            _said("rose", "5", "yesterday"),
+            Spot(range(3, 4), range(2, 3)),
+        ),
+        (_said("type", "%%", "here"), _said("type", "there"), Spot(range(2, 3), range(1, 2))),
+        (
+            _said("grew", "5", "\u2019", "%", "up"),
+            _said("grew", "5%", "down"),
+            Spot(range(4, 5), range(2, 3)),
+        ),
+        (
+            _said("rates", "5", "%,", "7", "%", "today"),
+            _said("rates", "5%,", "7%", "yesterday"),
+            Spot(range(5, 6), range(3, 4)),
+        ),
+        (
+            _said("from", "5%", "to", "5", "flat"),
+            _said("from", "5", "to", "5", "%", "down"),
+            Spot(range(4, 5), range(5, 6)),
+        ),
+        (
+            _said("added", "5%", "tax"),
+            _said("removed", "5", "%", "discount"),
+            Spot(range(3), range(4)),
+        ),
+    ],
+    ids=["lacking", "double", "quote-between", "two-rates", "other-copy", "two-spots"],
+)
+def test_a_percent_sign_written_as_a_word_matched_nowhere_stays_out_of_a_spot(
+    transcript: list[Word], reference: list[Word], spot: Spot
+) -> None:
+    # In a spot, a "%" the other side has nowhere would be dropped or doubled when picked.
+    found = (find_spots(transcript, reference), find_spots(reference, transcript))
+
+    assert found == ([spot], [Spot(spot.reference, spot.transcript)])
+
+
 def test_an_ordinal_past_tenth_in_digits_or_words_is_no_spot() -> None:
     pairs = [
         (("12th",), ("twelfth",)),
