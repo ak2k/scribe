@@ -937,3 +937,31 @@ def test_a_probe_whose_close_fails_is_removed_and_the_run_exits_two_before_the_u
     )
     assert out.read_text() == "previous\n"
     assert [path.name for path in folder.iterdir()] == [out.name]
+
+
+def test_a_folder_whose_path_has_no_room_for_the_temporary_name_exits_two_before_the_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    limit = os.pathconf(tmp_path, "PC_PATH_MAX")
+    # 18 bytes short of the limit: room for a short --out, none for a slash and
+    # the 17-character name the whole write gives its temporary file.
+    folder = tmp_path
+    while (short := limit - 18 - len(os.fsencode(folder))) > 255:
+        folder /= "d" * 149
+    folder /= "d" * (short - 1)
+    folder.mkdir(parents=True)
+    out = folder / "a.json"
+    out.write_text("previous\n")
+
+    result = runner.invoke(app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert calls == [{"api_key": "key-from-the-environment"}]
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"cannot add a file to {folder}: {os.strerror(errno.ENAMETOOLONG)}\n"
+    )
+    assert out.read_text() == "previous\n"
+    assert [path.name for path in folder.iterdir()] == [out.name]

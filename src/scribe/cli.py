@@ -538,12 +538,14 @@ def _prove_room(out: Path) -> None:
     if _kept_as_is(out) is not None:
         return
     folder = out.resolve().parent
+    # Named as _write_whole names its temporary file, so a path too long for that fails here.
+    probe = folder / f".{secrets.token_hex(8)}"
     try:
-        handle, probe = tempfile.mkstemp(prefix=".", dir=folder)
+        handle = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             os.close(handle)
         finally:
-            Path(probe).unlink()
+            probe.unlink()
     except OSError as exc:
         # The error's own text names the probe, a file nobody asked for.
         raise InputValidationError(
