@@ -1817,10 +1817,16 @@ def _write_whole(text: str, path: Path) -> int | None:
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            mode: int | None = None
             with suppress(FileNotFoundError):
+                mode = stat.S_IMODE(target.stat().st_mode)
                 # The umask's mode would otherwise replace the file's own.
-                os.fchmod(descriptor, stat.S_IMODE(target.stat().st_mode))
+                os.fchmod(descriptor, mode)
             stream.write(text)
+            stream.flush()
+            if mode is not None:
+                # Set again: the write clears a set-user-ID or set-group-ID bit.
+                os.fchmod(descriptor, mode)
         # Looked at again: a FIFO put at the path during the write takes the transcript.
         special = _open_special(target)
         if special is None:

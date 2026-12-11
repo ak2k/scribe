@@ -772,3 +772,17 @@ def test_a_file_out_replaced_by_a_fifo_with_no_reader_during_the_write_exits_2_a
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
         [mic.name, app_path.name, out.name]
     )
+
+
+def test_a_merge_over_a_set_group_id_output_keeps_the_bit(tmp_path: Path) -> None:
+    mic, app_path = _pair(tmp_path)
+    written = tmp_path / "call.mic.merged.json"
+    written.write_text("previous\n")
+    written.chmod(0o2750)
+    assert stat.S_IMODE(written.stat().st_mode) == 0o2750
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert result.exit_code == 0, result.output
+    assert stat.S_IMODE(written.stat().st_mode) == 0o2750
+    assert written.read_text() != "previous\n"
