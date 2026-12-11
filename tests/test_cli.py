@@ -5,6 +5,7 @@ import os
 import resource
 import shutil
 import signal
+import stat
 from pathlib import Path
 
 import pytest
@@ -403,6 +404,34 @@ def test_a_link_through_a_missing_directory_exits_two(tmp_path: Path) -> None:
     assert "cannot write artifacts" in result.stderr
     assert link.is_symlink()
     assert sorted(p.name for p in tmp_path.iterdir()) == [staged.name, link.name]
+
+
+def test_a_private_output_is_never_staged_where_others_can_read_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = _staged(tmp_path)
+    markdown = tmp_path / "transcript_two_speakers.md"
+    markdown.write_text("previous\n", encoding="utf-8")
+    markdown.chmod(0o600)
+    # A sibling's mode as its final one is applied, when it already holds the whole text.
+    modes: list[int] = []
+    chmod = Path.chmod
+
+    def spy(self: Path, mode: int, *, follow_symlinks: bool = True) -> None:
+        modes.append(stat.S_IMODE(self.stat().st_mode))
+        chmod(self, mode, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "chmod", spy)
+    umask = os.umask(0o022)
+    try:
+        result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+    finally:
+        os.umask(umask)
+
+    assert result.exit_code == 0, result.output
+    assert modes
+    assert all(mode & ~0o600 == 0 for mode in modes), [oct(mode) for mode in modes]
+    assert stat.S_IMODE(markdown.stat().st_mode) == 0o600
 
 
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:

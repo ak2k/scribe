@@ -1382,8 +1382,10 @@ def _destination(path: Path) -> Path:
     raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
 
 
-def _new_sibling(target: Path) -> tuple[int, Path]:
+def _new_sibling(target: Path, mode: int) -> tuple[int, Path]:
     """Create a hidden file beside `target` at a name nothing holds, and open it to write.
+
+    The file's mode is `mode` less the umask.
 
     Raises:
         FileExistsError: Every name tried is taken.
@@ -1396,7 +1398,7 @@ def _new_sibling(target: Path) -> tuple[int, Path]:
         temporary = target.with_name(f"{prefix}.{tag}.tmp")
         try:
             # O_EXCL: a file or a link already at the name is not this run's to write.
-            return os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), temporary
+            return os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), temporary
         except FileExistsError:
             attempt += 1
         except OSError as exc:
@@ -1409,10 +1411,16 @@ def _new_sibling(target: Path) -> tuple[int, Path]:
 
 def _write_whole(path: Path, text: str) -> None:
     """Write `text` over `path` whole: a write that fails leaves `path` as it was."""
+    try:
+        existing: int | None = path.stat().st_mode
+    except FileNotFoundError:
+        existing = None
     # A link keeps pointing where it did; its target takes the text.
     target = _destination(path)
+    # No more readable while it fills than the file it replaces; a new one takes the umask.
+    mode = 0o666 if existing is None else stat.S_IMODE(existing) & 0o777
     try:
-        descriptor, temporary = _new_sibling(target)
+        descriptor, temporary = _new_sibling(target, mode)
     except PermissionError:
         # A directory that takes no new file can still hold a writable output,
         # which is rewritten in place: the one write here that is not whole.
@@ -1421,8 +1429,8 @@ def _write_whole(path: Path, text: str) -> None:
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
-        with suppress(FileNotFoundError):
-            temporary.chmod(stat.S_IMODE(target.stat().st_mode))
+        if existing is not None:
+            temporary.chmod(stat.S_IMODE(existing))
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
