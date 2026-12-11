@@ -1362,6 +1362,28 @@ def _folded(name: str) -> str:
     return unicodedata.normalize("NFD", name).casefold()
 
 
+def _write_whole(path: Path, text: str) -> None:
+    """Write `text` over `path` whole: a write that fails leaves `path` as it was."""
+    # A link keeps pointing where it did; its target takes the text.
+    target = path.resolve()
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        handle = temporary.open("w", encoding="utf-8")
+    except PermissionError:
+        # A directory that takes no new file can still hold a writable output,
+        # which is rewritten in place: the one write here that is not whole.
+        target.write_text(text, encoding="utf-8")
+        return
+    try:
+        with handle:
+            handle.write(text)
+        with suppress(FileNotFoundError):
+            temporary.chmod(stat.S_IMODE(target.stat().st_mode))
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _write_turn_artifacts(
     plan: OutputPlan,
     directory: Path,
@@ -1374,17 +1396,17 @@ def _write_turn_artifacts(
 ) -> None:
     try:
         if Format.json in formats:
-            built.dump(plan[Format.json])
+            _write_whole(plan[Format.json], built.model_dump_json(indent=2) + "\n")
         if Format.md in formats:
-            plan[Format.md].write_text(to_markdown(built), encoding="utf-8")
+            _write_whole(plan[Format.md], to_markdown(built))
         if Format.srt in formats:
-            plan[Format.srt].write_text(to_srt(built), encoding="utf-8")
+            _write_whole(plan[Format.srt], to_srt(built))
         if Format.vtt in formats:
-            plan[Format.vtt].write_text(to_vtt(built), encoding="utf-8")
+            _write_whole(plan[Format.vtt], to_vtt(built))
         if relabeled is not None:
-            plan[_SPEAKERS_SIDECAR].write_text(
+            _write_whole(
+                plan[_SPEAKERS_SIDECAR],
                 _speakers_metadata(*relabeled, words=words, naming=naming),
-                encoding="utf-8",
             )
     except OSError as exc:
         _fail(InputValidationError(f"cannot write artifacts to {directory}: {exc}"))

@@ -315,6 +315,23 @@ def test_a_write_that_fails_partway_leaves_each_other_format_whole(tmp_path: Pat
         signal.signal(signal.SIGXFSZ, handler)
 
 
+def test_a_linked_output_is_written_through_its_link(tmp_path: Path) -> None:
+    staged = _staged(tmp_path)
+    store = tmp_path / "store"
+    store.mkdir()
+    target = store / "notes.md"
+    target.write_text("previous\n", encoding="utf-8")
+    link = tmp_path / "transcript_two_speakers.md"
+    link.symlink_to(target)
+
+    result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+
+    assert result.exit_code == 0, result.output
+    assert link.is_symlink()
+    assert "Speaker 1" in target.read_text(encoding="utf-8")
+    assert [p.name for p in store.iterdir()] == [target.name]
+
+
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:
     staged = _staged(tmp_path)
     out = tmp_path / "read-only"
