@@ -1550,6 +1550,109 @@ def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_sa
     ) in " ".join(readme.split())
 
 
+def test_call_sweep_installs_a_cancelled_drive_stem_again_from_its_held_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    want = md5(far)
+    published = publish(mic, far, out, run=ffprobe())
+    held = rec / "published"
+    # Drive cancelled the app stem's upload and deleted its copy.
+    published[1].unlink()
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "call-sweep left the cancelled Drive stem missing"
+    assert md5(published[1]) == want
+    assert md5(published[0]) == md5(held / MIC)
+    assert listing(held) == sorted([MIC, APP])
+    assert md5(held / APP) == want
+    assert not [name for name in listing(out) if name.endswith(".part")]
+
+
+def test_call_sweep_installs_no_stem_again_from_a_held_original_that_is_not_the_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    (rec / "published" / APP).write_bytes(b"another recording")
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert "scribe: call-sweep:" not in result.output
+    assert not published[1].exists()
+    assert (rec / "published" / APP).read_bytes() == b"another recording"
+
+
+def test_call_sweep_leaves_a_drive_stem_that_is_there_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].write_bytes(b"still uploading")
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert published[1].read_bytes() == b"still uploading"
+    assert not [name for name in listing(out) if name.endswith(".part")]
+
+
+def test_call_sweep_says_in_its_help_and_the_readme_it_installs_a_cancelled_stem_again() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8").split()
+    )
+    doc = " ".join((inspect.getdoc(scribe_cli.call_sweep_command) or "").split())
+
+    assert (
+        "A published stem missing from its folder is copied back from its held original in "
+        "`FOLDER/published/` when that file's md5 is the receipt's, whatever the receipt's age; "
+        "the held originals stay."
+    ) in readme
+    assert (
+        "A published stem missing from its folder is copied back from its held original in "
+        "FOLDER/published/ when that file's md5 is the receipt's, whatever the receipt's age; "
+        "the held originals stay."
+    ) in doc
+
+
+def test_call_sweep_installs_no_copy_that_is_not_the_receipts_and_leaves_no_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    held = md5(rec / "published" / APP)
+
+    def torn_copy(source: Path, part: Path) -> None:
+        part.write_bytes(source.read_bytes()[:-1])
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", torn_copy)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert f"scribe: call-sweep: {rec / RECEIPT}: " in result.output
+    assert not published[1].exists()
+    assert not [name for name in listing(out) if name.endswith(".part")]
+    assert md5(rec / "published" / APP) == held
+
+
 def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
