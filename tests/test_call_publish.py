@@ -1542,8 +1542,8 @@ def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_sa
     assert seen == [(*published, None)]
     assert (
         "receipt at most 7 days old (by its own modification time) whose mic source is gone "
-        "from FOLDER and whose published mic file has no `.merged.md` newer than the "
-        "receipt is finished"
+        "from FOLDER and whose published mic file has no `.merged.md` that counts as done is "
+        "finished"
     ) in " ".join(readme.split())
     assert (
         "with a receipt an output counts as done only when it is newer than the receipt"
@@ -2378,3 +2378,28 @@ def test_call_sweep_finishes_again_a_call_whose_published_mic_was_replaced_after
 
     assert again.exit_code == 0, again.output
     assert len(calls) == 4
+
+
+def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8").split()
+    )
+    doc = " ".join((inspect.getdoc(scribe_cli.call_sweep_command) or "").split())
+
+    # An output newer than the receipt is not done when the mic was replaced after it.
+    for stale in (
+        "`.merged.json` is newer than its receipt",
+        "`.merged.md` newer than the receipt",
+    ):
+        assert stale not in readme
+    for stale in ("merged.json newer than the receipt", 'merged.md" newer than the'):
+        assert stale not in doc
+    assert (
+        "`call-finish` skips a call whose `.merged.json` counts as done by that rule (with no "
+        "receipt, when it is newer than its mic file), so when the mic file it leaves has such "
+        "a `.merged.json` and no `.merged.md` that counts as done, the sweep runs `turns`"
+    ) in readme
+    assert (
+        "an output counts as done when it is newer than the receipt and, when the mic stem is "
+        "newer than the output, the mic stem's md5 is still the receipt's"
+    ) in doc

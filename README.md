@@ -339,7 +339,7 @@ is finished with `--to DIR`, unless the call-watch marker of `--session`
 (default `Call`) reads `sent` or `confirmed`, which means a recording is on. A
 `*.published.json` receipt at most 7 days old (by its own modification time)
 whose mic source is gone from FOLDER and whose published mic file has no
-`.merged.md` newer than the receipt is finished where the receipt
+`.merged.md` that counts as done is finished where the receipt
 says, with no `--to`. A recorder clock that ran ahead dates the mic file past
 every output, and a call published again after its outputs has a receipt newer
 than they are, so with a receipt an output counts as done only when it is newer
@@ -347,10 +347,10 @@ than the receipt. When the published mic file is newer than that output, the
 output counts as done only when the mic file's md5 is still the receipt's: a
 mic file replaced after its outputs (new bytes) is finished again, and one
 whose clock ran ahead (same bytes) is not. `call-finish` skips a call whose
-`.merged.json` is newer than
-its receipt (than its mic file when it has none), so when the mic file it
-leaves has such a `.merged.json` and no `.merged.md` newer than the receipt,
-the sweep runs `turns` on that `.merged.json`. One call's failure
+`.merged.json` counts as done by that rule (with no receipt, when it is newer
+than its mic file), so when the mic file it leaves has such a `.merged.json`
+and no `.merged.md` that counts as done, the sweep runs `turns` on that
+`.merged.json`. One call's failure
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless
