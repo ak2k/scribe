@@ -2291,3 +2291,47 @@ def test_call_sweep_finishes_again_a_call_republished_after_its_outputs_whose_mi
 
     assert swept.exit_code == 0, swept.output
     assert transcribed == [mic, far, mic, far]
+
+
+def test_call_sweep_finishes_again_a_republished_call_whose_mic_is_older_than_its_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(rec)
+    # The recorder clock caught up: the mic is dated after the first receipt, before the outputs.
+    at = time.time_ns() - 30 * 10**9
+    os.utime(mic, ns=(at, at))
+    mic, far = publish(mic, far, out, run=ffprobe())
+    first = time.time_ns() - 60 * 10**9
+    os.utime(rec / RECEIPT, ns=(first, first))
+    transcribed = _transcribes(monkeypatch, {MIC: "hello"})
+
+    def turns(input_path: Path) -> None:
+        input_path.with_suffix(".md").write_text("hello\n")
+
+    monkeypatch.setattr(scribe_cli, "turns", turns)
+
+    done = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert done.exit_code == 0, done.output
+    assert transcribed == [mic, far]
+
+    merged = [mic.with_suffix(suffix) for suffix in (".merged.json", ".merged.md")]
+    # Dated back so a coarse file clock cannot tie them with the receipt the next publish writes.
+    written = time.time_ns() - 10 * 10**9
+    for path in merged:
+        os.utime(path, ns=(written, written))
+    for name in (MIC, APP):
+        (rec / "published" / name).rename(rec / name)
+    # The previous pass's invokes closed the stderr the logger still writes to.
+    with capture_logs():
+        publish(rec / MIC, rec / APP, out, run=ffprobe())
+    assert [path.stat().st_mtime_ns for path in merged] == [written, written]
+    assert (rec / RECEIPT).stat().st_mtime_ns > written > mic.stat().st_mtime_ns > first
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert transcribed == [mic, far, mic, far]
