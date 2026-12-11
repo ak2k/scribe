@@ -266,16 +266,33 @@ def _unclipped_words(words: Sequence[Word]) -> list[Word]:
     # Parakeet writes some punctuation as a word: a quote alone can be the apostrophe of the
     # word after it, or close a quotation around the word before it.
     quotes = ["", *("" if word.text.strip("'\u2018\u2019") else word.text for word in words), ""]
-    # Every "%", written apart or on its number, reads as "percent", as `_read` reads it: a "%"
-    # with no token on one side only would leave "percent" unmatched beside a real difference.
+    # A "%" written as a word ("%", "%.") has no token of its own, so it reads as "percent", as
+    # `_read` reads it.
     return [
         word.model_copy(
             update={
-                "text": _unclipped(quotes[index] + word.text + quotes[index + 2]).replace(
-                    "%", " percent"
-                )
+                "text": "percent"
+                if _percent_apart(word)
+                else _unclipped(quotes[index] + word.text + quotes[index + 2])
             }
         )
+        for index, word in enumerate(words)
+    ]
+
+
+def _percent_apart(word: Word) -> bool:
+    return "%" in word.text and not norm_tokens(word.text)
+
+
+def _percent_apart_after(words: Sequence[Word], index: int) -> bool:
+    return index + 1 < len(words) and _percent_apart(words[index + 1])
+
+
+def _percent_on(words: Sequence[Word], on: set[int]) -> list[Word]:
+    return [
+        word.model_copy(update={"text": word.text.replace("%", " percent")})
+        if index in on
+        else word
         for index, word in enumerate(words)
     ]
 
@@ -626,6 +643,29 @@ def spot_contexts(
     # "because" do.
     said_as, heard_as = _unclipped_words(transcript), _unclipped_words(reference)
     aligned = _Alignment.of(said_as, heard_as)
+    # A "%" on its number ("5%") gives no token, so against the same number with its "%" written
+    # apart ("5 %") "percent" would be unmatched on one side and join a spot beside it. There, and
+    # only there, the "%" on the number reads as "percent" too: elsewhere a "5%" spots as "5" does.
+    pairs = [
+        (said, heard)
+        for token, said, heard in zip(
+            aligned.matched, aligned.transcript, aligned.reference, strict=True
+        )
+        if token is not None and said is not None and heard is not None
+    ]
+    said_on = {
+        said
+        for said, heard in pairs
+        if "%" in said_as[said].text and _percent_apart_after(reference, heard)
+    }
+    heard_on = {
+        heard
+        for said, heard in pairs
+        if "%" in heard_as[heard].text and _percent_apart_after(transcript, said)
+    }
+    if said_on or heard_on:
+        said_as, heard_as = _percent_on(said_as, said_on), _percent_on(heard_as, heard_on)
+        aligned = _Alignment.of(said_as, heard_as)
     spots: dict[Spot, tuple[list[str], list[str]]] = {}
     for start, stop in aligned.spans():
         spot = Spot(_words(aligned.transcript[start:stop]), _words(aligned.reference[start:stop]))

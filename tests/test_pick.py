@@ -1089,3 +1089,18 @@ def test_a_percent_sign_written_as_a_word_with_punctuation_against_percent_is_no
     found = [find_spots(said, heard) + find_spots(heard, said) for said, heard in pairs]
 
     assert found == [[], []]
+
+
+def test_a_percent_sign_on_its_number_neither_widens_nor_splits_a_spot() -> None:
+    # A "%" on its number is no word of its own: against a number without one it stays out of the
+    # spot beside it, and it parts no two differences one word apart.
+    rows = [
+        ("sales rose 5% today", "sales rose 5 yesterday"),
+        ("added 5% tax", "removed 5% discount"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    expected = [[Spot(range(3, 4), range(3, 4))], [Spot(range(3), range(3))]]
+    assert (spots, back) == (expected, expected)
