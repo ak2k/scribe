@@ -561,6 +561,22 @@ def test_a_replaced_output_keeps_its_group(tmp_path: Path) -> None:
     assert sorted(p.name for p in tmp_path.iterdir()) == [staged.name, markdown.name]
 
 
+@pytest.mark.parametrize("body", ["notes.md/", "notes.md/.", "hop/"])
+def test_a_link_that_names_a_directory_is_not_written_as_a_file(tmp_path: Path, body: str) -> None:
+    staged = _staged(tmp_path)
+    (tmp_path / "hop").symlink_to("notes.md")
+    link = tmp_path / "transcript_two_speakers.md"
+    # The kernel reads a trailing "/" or "." as a directory, which a file written there is not.
+    link.symlink_to(body)
+
+    result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+
+    assert result.exit_code == 2, result.output
+    assert "cannot write artifacts" in result.stderr
+    assert link.is_symlink()
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([staged.name, "hop", link.name])
+
+
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:
     staged = _staged(tmp_path)
     out = tmp_path / "read-only"

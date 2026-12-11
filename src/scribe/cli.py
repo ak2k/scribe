@@ -1369,14 +1369,20 @@ def _destination(path: Path) -> Path:
     """The file a write through `path` lands on, found as the kernel finds it.
 
     Raises:
-        OSError: A directory on the way is missing, or the links loop.
+        OSError: A directory on the way is missing, a link names a directory, or the links loop.
 
     """
+    directory = False
     for _ in range(_MAX_LINKS):
         if not path.is_symlink():
+            if directory:
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
             # Strict: the kernel cannot pass a missing directory that a ".." follows.
             return path.parent.resolve(strict=True) / path.name
-        path = path.parent / path.readlink()
+        # The kernel takes a link that ends in "/", "." or ".." to name a directory.
+        text = os.readlink(path)  # noqa: PTH115 - Path.readlink drops a trailing "/" or "."
+        directory = directory or text.rpartition("/")[2] in {"", ".", ".."}
+        path = path.parent / text
     raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
 
 
