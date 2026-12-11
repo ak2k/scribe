@@ -744,3 +744,31 @@ def test_an_out_that_becomes_a_file_after_the_look_is_not_cut_by_a_failed_write(
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
         [mic.name, app_path.name, out.name]
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_file_out_replaced_by_a_fifo_with_no_reader_during_the_write_exits_2_and_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    out.write_text("previous\n")
+    real_fchmod = os.fchmod
+
+    # Another process puts a FIFO at the path while the transcript is being written.
+    def a_fifo_takes_its_place(descriptor: int, mode: int) -> None:
+        real_fchmod(descriptor, mode)
+        if out.is_file():
+            out.unlink()
+            os.mkfifo(out)
+
+    monkeypatch.setattr(os, "fchmod", a_fifo_takes_its_place)
+    with _hang_fails():
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
+    assert stat.S_ISFIFO(out.lstat().st_mode)
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [mic.name, app_path.name, out.name]
+    )

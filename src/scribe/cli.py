@@ -1807,8 +1807,11 @@ def _open_special(path: Path) -> int | None:
     return descriptor
 
 
-def _write_whole(text: str, path: Path) -> None:
-    """Write `text` over `path` whole: a write that fails leaves `path` as it was."""
+def _write_whole(text: str, path: Path) -> int | None:
+    """Write `text` over `path` whole: a write that fails leaves `path` as it was.
+
+    Returns None, or, replacing nothing, an open special file found at `path` after the write.
+    """
     target = path.resolve()
     temporary = target.with_name(f".{target.name}.{secrets.token_hex(8)}")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
@@ -1818,7 +1821,11 @@ def _write_whole(text: str, path: Path) -> None:
                 # The umask's mode would otherwise replace the file's own.
                 os.fchmod(descriptor, stat.S_IMODE(target.stat().st_mode))
             stream.write(text)
-        temporary.replace(target)
+        # Looked at again: a FIFO put at the path during the write takes the transcript.
+        special = _open_special(target)
+        if special is None:
+            temporary.replace(target)
+        return special
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1828,8 +1835,9 @@ def _dump(transcript: Transcript, path: Path, fifo: int | None) -> None:
     text = transcript.model_dump_json(indent=2) + "\n"
     descriptor = _open_special(path) if fifo is None else fifo
     if descriptor is None:
-        _write_whole(text, path)
-        return
+        descriptor = _write_whole(text, path)
+        if descriptor is None:
+            return
     with os.fdopen(descriptor, "w", encoding="utf-8", closefd=fifo is None) as stream:
         os.set_blocking(descriptor, True)
         stream.write(text)
