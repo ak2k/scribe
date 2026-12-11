@@ -658,6 +658,25 @@ def test_a_merge_write_that_fails_partway_leaves_the_previous_output_whole(
     )
 
 
+def test_a_merge_write_that_fails_partway_with_no_previous_output_leaves_no_output(
+    tmp_path: Path,
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    written = tmp_path / "call.mic.merged.json"
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot write transcript to {written}" in result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted([mic.name, app_path.name])
+
+
 def test_a_merge_over_an_existing_output_keeps_its_mode_and_leaves_no_temporary_file(
     tmp_path: Path,
 ) -> None:
