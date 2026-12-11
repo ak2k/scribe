@@ -1362,27 +1362,47 @@ def _folded(name: str) -> str:
     return unicodedata.normalize("NFD", name).casefold()
 
 
+_SIBLING_ATTEMPTS = 100
+
+
+def _new_sibling(target: Path) -> tuple[int, Path]:
+    """Create a hidden file beside `target` at a name nothing holds, and open it to write.
+
+    Raises:
+        FileExistsError: Every name tried is taken.
+
+    """
+    prefix = f".{target.name}"
+    attempt = 0
+    while attempt < _SIBLING_ATTEMPTS:
+        tag = f"{os.getpid()}" if attempt == 0 else f"{os.getpid()}.{attempt}"
+        temporary = target.with_name(f"{prefix}.{tag}.tmp")
+        try:
+            # O_EXCL: a file or a link already at the name is not this run's to write.
+            return os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666), temporary
+        except FileExistsError:
+            attempt += 1
+        except OSError as exc:
+            if exc.errno != errno.ENAMETOOLONG or prefix == ".scribe":
+                raise
+            # An output's name near the length limit leaves no room for the suffix.
+            prefix = ".scribe"
+    raise FileExistsError(errno.EEXIST, "no free temporary name", str(target.parent))
+
+
 def _write_whole(path: Path, text: str) -> None:
     """Write `text` over `path` whole: a write that fails leaves `path` as it was."""
     # A link keeps pointing where it did; its target takes the text.
     target = path.resolve()
-    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     try:
-        try:
-            handle = temporary.open("w", encoding="utf-8")
-        except OSError as exc:
-            if exc.errno != errno.ENAMETOOLONG:
-                raise
-            # An output's name near the length limit leaves no room for the suffix.
-            temporary = target.with_name(f".scribe.{os.getpid()}.tmp")
-            handle = temporary.open("w", encoding="utf-8")
+        descriptor, temporary = _new_sibling(target)
     except PermissionError:
         # A directory that takes no new file can still hold a writable output,
         # which is rewritten in place: the one write here that is not whole.
         target.write_text(text, encoding="utf-8")
         return
     try:
-        with handle:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
         with suppress(FileNotFoundError):
             temporary.chmod(stat.S_IMODE(target.stat().st_mode))

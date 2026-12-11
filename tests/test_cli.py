@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import resource
 import shutil
 import signal
@@ -356,6 +357,38 @@ def test_an_output_name_near_the_length_limit_is_written_whole(tmp_path: Path) -
     assert written.exit_code == 0, written.output
     Transcript.model_validate_json(output.read_text(encoding="utf-8"))
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([staged.name, output.name])
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o444], ids=["writable", "read-only"])
+def test_a_file_at_the_temporary_name_is_left_alone(tmp_path: Path, mode: int) -> None:
+    staged = _staged(tmp_path)
+    markdown = tmp_path / "transcript_two_speakers.md"
+    markdown.write_text("previous\n", encoding="utf-8")
+    # The name the writer tries first: a file already there is not this run's.
+    occupant = tmp_path / f".{markdown.name}.{os.getpid()}.tmp"
+    occupant.write_text("unrelated\n", encoding="utf-8")
+    occupant.chmod(mode)
+    command = ["turns", "--no-llm-speakers", str(staged), "--format", "md"]
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        cut = runner.invoke(app, command)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert cut.exit_code == 2, cut.output
+    assert markdown.read_text(encoding="utf-8") == "previous\n"
+
+    written = runner.invoke(app, command)
+
+    assert written.exit_code == 0, written.output
+    assert "Speaker 1" in markdown.read_text(encoding="utf-8")
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [staged.name, markdown.name, occupant.name]
+    )
+    assert occupant.read_text(encoding="utf-8") == "unrelated\n"
 
 
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:
