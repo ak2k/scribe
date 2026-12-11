@@ -1263,7 +1263,11 @@ def test_call_sweep_finishes_each_call_the_recorder_folder_left_unfinished(
 
     unmerged = publish(*pair("Call 20261116 0900"), out, run=ffprobe())
     merged = publish(*pair("Call 20261117 0900"), out, run=ffprobe())
-    (out / "Call 20261117 0900 mic.merged.md").write_text("turns\n")
+    turns = out / "Call 20261117 0900 mic.merged.md"
+    turns.write_text("turns\n")
+    # A coarse file clock can date the turns the same tick as the receipt just written.
+    stamp = (rec / "Call 20261117 0900.published.json").stat().st_mtime_ns + 10**9
+    os.utime(turns, ns=(stamp, stamp))
     stranded = pair("Call 20261118 0958")
     live = pair("Call 20261202 1700")
     for path in live:
@@ -1538,8 +1542,11 @@ def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_sa
     assert seen == [(*published, None)]
     assert (
         "receipt at most 7 days old (by its own modification time) whose mic source is gone "
-        "from FOLDER and whose published mic file has no `.merged.md` newer than it or than the "
+        "from FOLDER and whose published mic file has no `.merged.md` newer than the "
         "receipt is finished"
+    ) in " ".join(readme.split())
+    assert (
+        "with a receipt an output counts as done only when it is newer than the receipt"
     ) in " ".join(readme.split())
 
 
@@ -1622,7 +1629,7 @@ def test_call_sweep_checks_each_call_again_just_before_it_finishes_it(
             case "merged":
                 turns = published[0].with_suffix(".merged.md")
                 turns.write_text("turns\n")
-                stamp = published[0].stat().st_mtime_ns + 1
+                stamp = (rec / "Call 20261110 0900.published.json").stat().st_mtime_ns + 1
                 os.utime(turns, ns=(stamp, stamp))
             case _:
                 assert_never(change)
@@ -1739,7 +1746,7 @@ def test_call_sweep_runs_turns_on_a_published_pair_whose_merge_is_done_and_turns
     # The merge of an earlier call-finish ran and its turns step failed.
     merged = mic.with_suffix(".merged.json")
     merged.write_text("{}")
-    stamp = mic.stat().st_mtime_ns + 10**9
+    stamp = (rec / RECEIPT).stat().st_mtime_ns + 10**9
     os.utime(merged, ns=(stamp, stamp))
     calls = _steps(monkeypatch, "transcribe", "merge", "turns")
 
