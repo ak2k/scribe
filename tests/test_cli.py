@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 
 from scribe.cli import app, terms_app
 from scribe.schema import Engine, Source, Transcript, Word
+from scribe.writers import to_markdown
 
 FIXTURES = Path(__file__).parent / "fixtures"
 runner = CliRunner()
@@ -598,6 +599,31 @@ def test_an_output_forty_links_away_is_written_through_them(tmp_path: Path) -> N
     assert result.exit_code == 0, result.output
     assert "Speaker 1" in target.read_text(encoding="utf-8")
     assert (tmp_path / "transcript_two_speakers.md").is_symlink()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
+def test_an_output_made_read_only_after_the_check_is_left_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = _staged(tmp_path)
+    markdown = tmp_path / "transcript_two_speakers.md"
+    markdown.write_text("previous\n", encoding="utf-8")
+
+    def protect(built: Transcript) -> str:
+        # The speaker passes take minutes after the pre-check, time enough to protect the file.
+        markdown.chmod(0o444)
+        return to_markdown(built)
+
+    monkeypatch.setattr("scribe.cli.to_markdown", protect)
+    try:
+        result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+    finally:
+        markdown.chmod(0o644)
+
+    assert result.exit_code == 2, result.output
+    assert "cannot write artifacts" in result.stderr
+    assert markdown.read_text(encoding="utf-8") == "previous\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [staged.name, markdown.name]
 
 
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:

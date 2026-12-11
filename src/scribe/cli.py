@@ -1467,6 +1467,9 @@ def _write_whole(path: Path, text: str) -> None:
         return
     # A link keeps pointing where it did; its target takes the text.
     target = _destination(path)
+    if existing is not None:
+        # A rename never asks whether the file itself may be written, as a write does.
+        os.close(os.open(target, os.O_WRONLY))
     # No more readable while it fills than the file it replaces; a new one takes the umask.
     mode = 0o666 if existing is None else stat.S_IMODE(existing.st_mode) & 0o777
     try:
