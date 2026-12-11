@@ -1792,6 +1792,26 @@ def test_reinstall_held_obeys_the_receipt_a_publish_wrote_while_it_waited_on_the
     assert not published[1].exists()
 
 
+def test_call_sweep_says_so_when_it_cannot_list_the_folder_for_its_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe())
+    seen: list[tuple[Path, Path, Path | None]] = []
+    # The folder stops being listable after the finishes' own listing.
+    _sweep_fake(monkeypatch, seen, lambda _mic, _app: rec.chmod(0o300))
+
+    try:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    finally:
+        rec.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(out / MIC, out / APP, None)]
+    assert f"scribe: call-sweep: cannot list {rec}: " in result.output
+
+
 def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

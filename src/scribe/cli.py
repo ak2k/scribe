@@ -3031,7 +3031,9 @@ def _reinstall_held(folder: Path) -> None:
     from scribe import call_publish  # noqa: PLC0415  # see above
 
     try:
-        receipts = sorted(folder.glob(f"*{call_publish.RECEIPT_SUFFIX}"))
+        # Not glob, which passes over a folder it cannot list without a word.
+        names = sorted(folder.iterdir())
+        receipts = [path for path in names if path.name.endswith(call_publish.RECEIPT_SUFFIX)]
     except OSError as exc:
         typer.echo(f"scribe: call-sweep: cannot list {folder}: {exc}", err=True)
         return
