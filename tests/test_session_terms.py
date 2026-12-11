@@ -1657,6 +1657,40 @@ def test_a_prompt_sharing_the_time_of_the_held_prompt_counts_its_terms_once(
     assert counts == {"kept_term": 1, "other_term": 1}
 
 
+def test_a_repeated_prompt_counts_again_when_its_first_hook_ran_before_its_row_was_stamped(
+    tmp_path: Path,
+) -> None:
+    _transcript(tmp_path, [])
+    _hook_counts(tmp_path, "UserPromptSubmit", _SAID - timedelta(milliseconds=1), "see kept_term")
+    _said(tmp_path, "see kept_term")
+    _hook_counts(tmp_path, "Stop", _SAID + timedelta(milliseconds=500))
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=1), "see kept_term"
+    )
+
+    assert counts == {"kept_term": 2}
+
+
+def test_a_prompt_two_hooks_read_before_its_own_hook_counts_its_terms_once(
+    tmp_path: Path,
+) -> None:
+    _said(tmp_path, "see other_term")
+    _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(milliseconds=500), "see other_term"
+    )
+    _said(tmp_path, "see other_term", "see kept_term")
+    # A session start and a Stop both run after the prompt reached the tail, before its hook.
+    _hook_counts(tmp_path, "SessionStart", _SAID + timedelta(milliseconds=1500))
+    _hook_counts(tmp_path, "Stop", _SAID + timedelta(milliseconds=1600))
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=2), "see kept_term"
+    )
+
+    assert counts == {"kept_term": 1, "other_term": 1}
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:
