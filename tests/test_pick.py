@@ -1104,3 +1104,28 @@ def test_a_percent_sign_on_its_number_neither_widens_nor_splits_a_spot() -> None
 
     expected = [[Spot(range(3, 4), range(3, 4))], [Spot(range(3), range(3))]]
     assert (spots, back) == (expected, expected)
+
+
+@pytest.mark.parametrize(
+    ("transcript", "reference", "spot"),
+    [
+        (
+            _said("rose", "5", "%", "today"),
+            _said("rose", "5", "yesterday"),
+            Spot(range(3, 4), range(2, 3)),
+        ),
+        (
+            _said("added", "5%", "tax"),
+            _said("removed", "5", "%", "discount"),
+            Spot(range(3), range(4)),
+        ),
+    ],
+    ids=["lacking", "two-spots"],
+)
+def test_a_percent_sign_written_as_a_word_matched_nowhere_stays_out_of_a_spot(
+    transcript: list[Word], reference: list[Word], spot: Spot
+) -> None:
+    # In a spot, a "%" the other side has nowhere would be dropped or doubled when picked.
+    found = (find_spots(transcript, reference), find_spots(reference, transcript))
+
+    assert found == ([spot], [Spot(spot.reference, spot.transcript)])

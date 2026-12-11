@@ -262,17 +262,15 @@ def _unclipped(text: str) -> str:
     )
 
 
-def _unclipped_words(words: Sequence[Word]) -> list[Word]:
+def _unclipped_words(words: Sequence[Word], percent: Collection[int]) -> list[Word]:
     # Parakeet writes some punctuation as a word: a quote alone can be the apostrophe of the
     # word after it, or close a quotation around the word before it.
     quotes = ["", *("" if word.text.strip("'\u2018\u2019") else word.text for word in words), ""]
-    # A "%" written as a word ("%", "%.") has no token of its own, so it reads as "percent", as
-    # `_read` reads it.
     return [
         word.model_copy(
             update={
                 "text": "percent"
-                if _percent_apart(word)
+                if index in percent
                 else _unclipped(quotes[index] + word.text + quotes[index + 2])
             }
         )
@@ -280,21 +278,11 @@ def _unclipped_words(words: Sequence[Word]) -> list[Word]:
     ]
 
 
-def _percent_apart(word: Word) -> bool:
-    return "%" in word.text and not norm_tokens(word.text)
-
-
-def _percent_apart_after(words: Sequence[Word], index: int) -> bool:
-    return index + 1 < len(words) and _percent_apart(words[index + 1])
-
-
-def _percent_on(words: Sequence[Word], on: set[int]) -> list[Word]:
-    return [
-        word.model_copy(update={"text": word.text.replace("%", " percent")})
-        if index in on
-        else word
-        for index, word in enumerate(words)
-    ]
+def _percents_apart(words: Sequence[Word]) -> set[int]:
+    """Return the words that are a "%" written apart ("%", "%."): they give no token."""
+    return {
+        index for index, word in enumerate(words) if "%" in word.text and not norm_tokens(word.text)
+    }
 
 
 def _read(text: str) -> list[str]:
@@ -539,6 +527,14 @@ class _Alignment:
         said, heard = [word for _, word, _ in steps], [word for _, _, word in steps]
         return cls(matched, said, heard, _extents(said), _extents(heard))
 
+    def held(self, side: Sequence[int | None]) -> set[int]:
+        """Return the words of `side`, one of this alignment's lists, that a matched step takes."""
+        return {
+            word
+            for token, word in zip(self.matched, side, strict=True)
+            if token is not None and word is not None
+        }
+
     def _runs(self) -> list[tuple[int, int]]:
         """Return each maximal run of unmatched steps."""
         runs: list[tuple[int, int]] = []
@@ -640,32 +636,18 @@ def spot_contexts(
 ) -> dict[Spot, tuple[list[str], list[str]]]:
     """Find the spots `find_spots` does, each with the matched tokens before and after it."""
     # Aligned and read as compared: the name "Em" and "'em" do not match, and "'cause" and
-    # "because" do.
-    said_as, heard_as = _unclipped_words(transcript), _unclipped_words(reference)
-    aligned = _Alignment.of(said_as, heard_as)
-    # A "%" on its number ("5%") gives no token, so against the same number with its "%" written
-    # apart ("5 %") "percent" would be unmatched on one side and join a spot beside it. There, and
-    # only there, the "%" on the number reads as "percent" too: elsewhere a "5%" spots as "5" does.
-    pairs = [
-        (said, heard)
-        for token, said, heard in zip(
-            aligned.matched, aligned.transcript, aligned.reference, strict=True
-        )
-        if token is not None and said is not None and heard is not None
-    ]
-    said_on = {
-        said
-        for said, heard in pairs
-        if "%" in said_as[said].text and _percent_apart_after(reference, heard)
-    }
-    heard_on = {
-        heard
-        for said, heard in pairs
-        if "%" in heard_as[heard].text and _percent_apart_after(transcript, said)
-    }
-    if said_on or heard_on:
-        said_as, heard_as = _percent_on(said_as, said_on), _percent_on(heard_as, heard_on)
+    # "because" do. A "%" written apart reads as "percent", as `_read` reads it, where that token
+    # matches the other side. Matched nowhere it would join the spot beside it, and a pick would
+    # drop or double it: there it has no token, as a "%" on its number ("5%") has none.
+    said_on, heard_on = _percents_apart(transcript), _percents_apart(reference)
+    while True:
+        said_as = _unclipped_words(transcript, said_on)
+        heard_as = _unclipped_words(reference, heard_on)
         aligned = _Alignment.of(said_as, heard_as)
+        said_held, heard_held = aligned.held(aligned.transcript), aligned.held(aligned.reference)
+        if said_on <= said_held and heard_on <= heard_held:
+            break
+        said_on, heard_on = said_on & said_held, heard_on & heard_held
     spots: dict[Spot, tuple[list[str], list[str]]] = {}
     for start, stop in aligned.spans():
         spot = Spot(_words(aligned.transcript[start:stop]), _words(aligned.reference[start:stop]))
