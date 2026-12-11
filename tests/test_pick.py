@@ -1098,6 +1098,10 @@ def test_an_ordinal_after_a_count_in_digits_or_words_is_no_spot() -> None:
         ("we hung two 21st century painters", "we hung two twenty first century painters"),
         ("those three 1st places", "those three first places"),
         ("the two 12th graders", "the 2 twelfth graders"),
+        ("the 2 12th graders", "the two twelfth graders"),
+        ("the 2 21st graders", "the two twenty first graders"),
+        ("the 2 21st graders", "the two Twenty-First graders"),
+        ("we saw 21 3rd graders", "we saw twenty one third graders"),
         ("we hung two 21st century painters", "we hung two twenty second century painters"),
     ]
 
@@ -1105,8 +1109,8 @@ def test_an_ordinal_after_a_count_in_digits_or_words_is_no_spot() -> None:
     back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
 
     assert (spots, back) == (
-        [[], [], [], [], [Spot(range(3, 4), range(3, 5))]],
-        [[], [], [], [], [Spot(range(3, 5), range(3, 4))]],
+        [*[[]] * 8, [Spot(range(3, 4), range(3, 5))]],
+        [*[[]] * 8, [Spot(range(3, 5), range(3, 4))]],
     )
 
 
