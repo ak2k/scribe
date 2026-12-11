@@ -10,6 +10,7 @@ import io
 import json
 import math
 import os
+import secrets
 import stat
 import sys
 import tempfile
@@ -1779,8 +1780,8 @@ def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
             # this open would take that one's close for end of file.
             except OSError as exc:
                 raise InputValidationError(f"cannot write {path}: {exc}") from exc
-            # A file put in the FIFO's place since the look is written through
-            # its path, which truncates it; this descriptor would not.
+            # A file put in the FIFO's place since the look is replaced through
+            # its path; this descriptor would keep the file's longer tail.
             if not fifo:
                 os.close(held.pop(label))
         prove_writable(
@@ -1792,12 +1793,57 @@ def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
             os.close(descriptor)
 
 
+def _open_special(path: Path) -> int | None:
+    """Open `path` for writing when it exists and is not a regular file; else None."""
+    try:
+        # Non-blocking: a FIFO put at `path` during the run may have no reader. Neither
+        # created nor truncated: an absent or regular output is replaced whole instead.
+        descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        return None
+    return descriptor
+
+
+def _write_whole(text: str, path: Path) -> int | None:
+    """Write `text` over `path` whole: a write that fails leaves `path` as it was.
+
+    Returns None, or, replacing nothing, an open special file found at `path` after the write.
+    """
+    target = path.resolve()
+    temporary = target.with_name(f".{target.name}.{secrets.token_hex(8)}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            mode: int | None = None
+            with suppress(FileNotFoundError):
+                mode = stat.S_IMODE(target.stat().st_mode)
+                # The umask's mode would otherwise replace the file's own.
+                os.fchmod(descriptor, mode)
+            stream.write(text)
+            stream.flush()
+            if mode is not None:
+                # Set again: the write clears a set-user-ID or set-group-ID bit.
+                os.fchmod(descriptor, mode)
+        # Looked at again: a FIFO put at the path during the write takes the transcript.
+        special = _open_special(target)
+        if special is None:
+            temporary.replace(target)
+        return special
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _dump(transcript: Transcript, path: Path, fifo: int | None) -> None:
     """Write `transcript` to `path` as Transcript.dump does, through `fifo` if one is held."""
     text = transcript.model_dump_json(indent=2) + "\n"
-    # Non-blocking: a FIFO put at `path` during the run may have no reader.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK
-    descriptor = os.open(path, flags, 0o666) if fifo is None else fifo
+    descriptor = _open_special(path) if fifo is None else fifo
+    if descriptor is None:
+        descriptor = _write_whole(text, path)
+        if descriptor is None:
+            return
     with os.fdopen(descriptor, "w", encoding="utf-8", closefd=fifo is None) as stream:
         os.set_blocking(descriptor, True)
         stream.write(text)
