@@ -537,8 +537,10 @@ def _prove_room(out: Path) -> None:
     folder = out.resolve().parent
     try:
         handle, probe = tempfile.mkstemp(prefix=".", dir=folder)
-        os.close(handle)
-        Path(probe).unlink()
+        try:
+            os.close(handle)
+        finally:
+            Path(probe).unlink()
     except OSError as exc:
         # The error's own text names the probe, a file nobody asked for.
         raise InputValidationError(

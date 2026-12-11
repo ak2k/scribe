@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import inspect
 import os
@@ -900,3 +901,34 @@ def test_a_fifo_out_in_a_folder_that_takes_no_new_file_gets_the_transcript(
 
     assert result.exit_code == 0, result.output
     assert Transcript.model_validate_json(sent).text.startswith("In the beginning")
+
+
+def test_a_probe_whose_close_fails_is_removed_and_the_run_exits_two_before_the_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    folder = tmp_path / "out"
+    folder.mkdir()
+    out = folder / "clip.transcript.json"
+    out.write_text("previous\n")
+    real_close = os.close
+
+    def close(descriptor: int) -> None:
+        opened = os.fstat(descriptor)
+        real_close(descriptor)
+        added = (path.stat() for path in folder.iterdir() if path != out)
+        if any((entry.st_dev, entry.st_ino) == (opened.st_dev, opened.st_ino) for entry in added):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(os, "close", close)
+    result = runner.invoke(app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert calls == [{"api_key": "key-from-the-environment"}]
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"cannot add a file to {folder}: {os.strerror(errno.EIO)}\n"
+    )
+    assert out.read_text() == "previous\n"
+    assert [path.name for path in folder.iterdir()] == [out.name]
