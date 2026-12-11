@@ -266,13 +266,14 @@ def _unclipped_words(words: Sequence[Word]) -> list[Word]:
     # Parakeet writes some punctuation as a word: a quote alone can be the apostrophe of the
     # word after it, or close a quotation around the word before it.
     quotes = ["", *("" if word.text.strip("'\u2018\u2019") else word.text for word in words), ""]
-    # A bare "%" word has no token of its own, so it reads as "percent", as `_read` reads it.
+    # Every "%", written apart or on its number, reads as "percent", as `_read` reads it: a "%"
+    # with no token on one side only would leave "percent" unmatched beside a real difference.
     return [
         word.model_copy(
             update={
-                "text": "percent"
-                if word.text.strip() == "%"
-                else _unclipped(quotes[index] + word.text + quotes[index + 2])
+                "text": _unclipped(quotes[index] + word.text + quotes[index + 2]).replace(
+                    "%", " percent"
+                )
             }
         )
         for index, word in enumerate(words)

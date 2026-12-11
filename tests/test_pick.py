@@ -1060,3 +1060,21 @@ def test_a_percent_sign_written_as_a_word_against_percent_is_no_spot() -> None:
     found = [find_spots(said, heard) + find_spots(heard, said) for said, heard in pairs]
 
     assert found == [[], []]
+
+
+def test_a_percent_sign_written_as_a_word_against_one_on_its_number_stays_out_of_a_spot() -> None:
+    # A spot that held the "%" written apart, against "5%", would drop or double it when picked.
+    apart = _timed(("grew", 0.0, 0.4), ("5", 0.5, 0.8), ("%", 0.8, 1.2), ("up", 1.3, 1.6))
+    joined = _timed(("grew", 0.0, 0.4), ("5%", 0.5, 1.2), ("down", 1.3, 1.6))
+    spaced = _timed(
+        ("grew", 0.0, 0.4), ("5", 0.5, 0.8), ("%", 0.8, 1.2), ("to", 1.3, 1.5), ("day", 1.5, 1.8)
+    )
+    whole = _timed(("grew", 0.0, 0.4), ("5%", 0.5, 1.2), ("today", 1.3, 1.8))
+
+    found = [
+        find_spots(apart, joined),
+        find_spots(joined, apart),
+        find_spots(spaced, whole) + find_spots(whole, spaced),
+    ]
+
+    assert found == [[Spot(range(3, 4), range(2, 3))], [Spot(range(2, 3), range(3, 4))], []]
