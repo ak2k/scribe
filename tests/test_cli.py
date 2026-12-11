@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import resource
 import shutil
+import signal
 from pathlib import Path
 
 import pytest
@@ -257,6 +259,60 @@ def test_an_out_dir_below_a_regular_file_exits_two_without_a_traceback(tmp_path:
     assert "Traceback" not in result.output
     assert len(result.output.strip().splitlines()) == 1
     assert sorted(p.name for p in tmp_path.iterdir()) == ["blocker", staged.name]
+
+
+def test_a_write_that_fails_partway_leaves_the_previous_output_whole(tmp_path: Path) -> None:
+    # A full disk: the write stops after a prefix. call-sweep counts an output
+    # newer than its recording as done, so a truncated file must never land.
+    staged = _staged(tmp_path)
+    markdown = tmp_path / "transcript_two_speakers.md"
+    markdown.write_text("previous\n", encoding="utf-8")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert result.exit_code == 2, result.output
+    assert "cannot write artifacts" in result.stderr
+    assert markdown.read_text(encoding="utf-8") == "previous\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [staged.name, markdown.name]
+
+
+def test_a_write_that_fails_partway_leaves_each_other_format_whole(tmp_path: Path) -> None:
+    staged = _staged(tmp_path)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    try:
+        for extension, suffix in (("json", ".turns.json"), ("srt", ".srt"), ("vtt", ".vtt")):
+            out = tmp_path / extension
+            out.mkdir()
+            previous = out / f"transcript_two_speakers{suffix}"
+            previous.write_text("previous\n", encoding="utf-8")
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+            try:
+                result = runner.invoke(
+                    app,
+                    [
+                        "turns",
+                        "--no-llm-speakers",
+                        str(staged),
+                        "--out-dir",
+                        str(out),
+                        "--format",
+                        extension,
+                    ],
+                )
+            finally:
+                resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+            assert result.exit_code == 2, result.output
+            assert previous.read_text(encoding="utf-8") == "previous\n", extension
+            assert [p.name for p in out.iterdir()] == [previous.name], extension
+    finally:
+        signal.signal(signal.SIGXFSZ, handler)
 
 
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:
