@@ -97,6 +97,11 @@ _CONTRACTIONS = {
     "shouldn't": "should not", "couldn't": "could not", "isn't": "is not", "aren't": "are not",
     "wasn't": "was not", "weren't": "were not", "haven't": "have not", "hasn't": "has not",
     "hadn't": "had not", "ain't": "is not", "there're": "there are", "what're": "what are",
+    "should've": "should have", "could've": "could have", "would've": "would have",
+    "might've": "might have", "must've": "must have", "mustn't": "must not",
+    "who'll": "who will", "there'll": "there will", "needn't": "need not",
+    "shan't": "shall not", "mightn't": "might not", "what'll": "what will",
+    "this'll": "this will",
     "gotcha": "got you", "alright": "all right", "ok": "okay", "yeah": "yes",
     "yep": "yes", "yup": "yes", "yea": "yes", "yah": "yes", "nope": "no", "nah": "no",
 }
