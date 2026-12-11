@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
 import hashlib
@@ -36,7 +37,7 @@ from scribe.errors import (
 from scribe.schema import Engine, Source, Transcript, Word
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator
 
 cli = CliRunner()
 
@@ -1764,6 +1765,31 @@ def test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name(
     assert results[0][0] == 0, results[0][1]
     assert f"scribe: call-sweep: {fifo}: " in results[0][1]
     assert published[1].is_file()
+
+
+def test_reinstall_held_obeys_the_receipt_a_publish_wrote_while_it_waited_on_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, later = tmp_path / "rec", tmp_path / "Calls", tmp_path / "Later"
+    out.mkdir()
+    later.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    published[1].unlink()
+    publish(*recorded(tmp_path / "rec2", call=b"other call "), later, run=ffprobe())
+    real = call_publish._locked  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    @contextlib.contextmanager
+    def waited(path: Path, timeout: float) -> Generator[None]:
+        # Another publish replaces the receipt while this run waits for the lock.
+        with real(path, timeout):
+            (rec / RECEIPT).write_bytes((tmp_path / "rec2" / RECEIPT).read_bytes())
+        with real(path, timeout):
+            yield
+
+    monkeypatch.setattr("scribe.call_publish._locked", waited)
+
+    assert call_publish.reinstall_held(rec / RECEIPT) == []
+    assert not published[1].exists()
 
 
 def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(

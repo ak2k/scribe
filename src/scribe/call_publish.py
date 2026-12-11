@@ -483,12 +483,13 @@ def reinstall_held(
     base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
     if base is None:
         return []
-    ticket = _read_receipt(receipt)
-    stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
     home = state if state is not None else state_dir(os.environ, home=Path.home())
     wait = lock_timeout if lock_timeout is not None else LOCK_SECONDS
     installed: list[Side] = []
     with _locked(home / "call-publish.lock", wait):
+        # Read under the lock, so a publish that replaced the receipt meanwhile is the one obeyed.
+        ticket = _read_receipt(receipt)
+        stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
         for side in SIDES:
             final = Path(stems[side].path)
             held = receipt.parent / HELD / f"{base[1]} {side}{base[2] or ''}.mp4"
