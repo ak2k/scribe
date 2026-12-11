@@ -481,20 +481,14 @@ def transcribe(
             # Accepted, rather than holding a 500 MB upload in memory to hash it.
             digest = _sha256(audio_path)
             transcript = xai(Source(kind="audio", ref=str(audio_path), sha256=digest))
-            # Told before the write: a FIFO's reader can remove its name once it has read.
-            kept = _kept_as_is(plan["--out"]) if cross_check else None
             try:
-                # Whole for a regular file; a FIFO is written through, as it was.
-                _dump(transcript, plan["--out"], None)
+                kept = _write_out(transcript, plan["--out"], cross_check=cross_check)
             # ValueError too: `model_dump_json` raises PydanticSerializationError, a
             # ValueError, on upstream text that UTF-8 cannot encode.
             except (OSError, ValueError) as exc:
                 raise InputValidationError(
                     f"cannot write transcript to {plan['--out']}: {exc}"
                 ) from exc
-            # Told again after: a FIFO put at the path during the write took the transcript.
-            if cross_check and kept is None:
-                kept = _kept_as_is(plan["--out"])
         except AppError as exc:
             _fail(exc)
 
@@ -530,6 +524,18 @@ def _kept_as_is(out: Path) -> str | None:
     except OSError as exc:
         return f"cannot look up {shown}: {exc}"
     return None if stat.S_ISREG(mode) else f"{shown} is not a regular file"
+
+
+def _write_out(transcript: Transcript, out: Path, *, cross_check: bool) -> str | None:
+    """Write `transcript` to `out`; say in one line why the cross-check must leave it, or None."""
+    # Told before the write: a FIFO's reader can remove its name once it has read.
+    kept = _kept_as_is(out) if cross_check else None
+    # Whole for a regular file; a FIFO is written through, as it was.
+    _dump(transcript, out, None)
+    if cross_check and kept is None:
+        # Told again after: a FIFO put at the path during the write took the transcript.
+        kept = _kept_as_is(out)
+    return kept
 
 
 def _prove_room(out: Path) -> None:
