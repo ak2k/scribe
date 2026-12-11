@@ -1049,3 +1049,14 @@ def test_two_words_each_written_apart_one_matched_word_apart_are_no_spot() -> No
     back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
 
     assert (spots, back) == ([[], [], []], [[], [], []])
+
+
+def test_a_percent_sign_written_as_a_word_against_percent_is_no_spot() -> None:
+    # Parakeet writes some "%" apart; a spot that left it out would drop or double it when picked.
+    pairs = [
+        (_said("we", "are", "5", "%", "up"), _said("we", "are", "five", "percent", "up")),
+        (_said("ninety", "nine", "percent", "sure"), _said("99", "%", "sure")),
+    ]
+    found = [find_spots(said, heard) + find_spots(heard, said) for said, heard in pairs]
+
+    assert found == [[], []]
