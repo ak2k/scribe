@@ -345,7 +345,10 @@ than they are, so with a receipt an output counts as done only when it is newer
 than the receipt. `call-finish` skips a call whose `.merged.json` is newer than
 its receipt (than its mic file when it has none), so when the mic file it
 leaves has such a `.merged.json` and no `.merged.md` newer than the receipt,
-the sweep runs `turns` on that `.merged.json`. One call's failure
+the sweep runs `turns` on that `.merged.json`. A call whose `.merged.json` or
+`.merged.md` is the same file as its mic or app stem (a hard link or symlink) runs
+no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
+stderr and goes on. One call's failure
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless

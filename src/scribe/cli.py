@@ -3007,7 +3007,9 @@ def call_sweep_command(
     old whose published mic stem has no "<mic stem>.merged.md" newer than the
     receipt is finished with its published paths. When the mic stem call-finish
     leaves has a merged.json newer than the receipt and no merged.md newer
-    than the receipt, turns runs on that merged.json. After a stranded pair
+    than the receipt, turns runs on that merged.json. A call whose merged.json or
+    merged.md is the same file as its mic or app stem runs no step: one stderr line
+    says "<output> is MIC" (or "is APP"). After a stranded pair
     publishes and its call-finish succeeds, the transcripts, merged.json and
     merged.md a failed publish left beside it are removed. One call's failure is
     logged, keeps those files, and the sweep goes on. Exits 0, or 2 when FOLDER
@@ -3047,6 +3049,21 @@ def call_sweep_command(
         # Each call-finish before this one can take minutes, in which a call can start, a stem
         # be written, or another Stop finish this call.
         if not call_sweep.due(job, now_ns=time.time_ns(), recording=recording()):
+            continue
+        # An output that is a stem is never a step's output, and a step would write through it.
+        clash = next(
+            (
+                (output, label)
+                for output in (
+                    job.mic.with_suffix(".merged.json"),
+                    job.mic.with_suffix(".merged.md"),
+                )
+                if (label := call_sweep.aliased(job, output)) is not None
+            ),
+            None,
+        )
+        if clash is not None:
+            typer.echo(f"scribe: call-sweep: {clash[0]} is {clash[1]}", err=True)
             continue
         try:
             _call_with_defaults(
