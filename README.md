@@ -291,8 +291,8 @@ script, runs `scribe call-finish MIC APP` (with `--to PUBLISH_TO` when that is
 set), which publishes the call's two files as `call-publish` does, transcribes
 and merges them, and writes its turns. It exits 0 when every step succeeds or
 the pair is already merged (its mic file's `.merged.json` is a file newer than
-the mic file or, for a call `call-sweep` finishes, newer than its receipt), 3
-when another publish holds the lock (nothing done), 2 before
+the call's receipt, which `call-sweep` passes, or, with no receipt, newer than
+the mic file), 3 when another publish holds the lock (nothing done), 2 before
 any step when a transcript or merged path it would write is a directory, a
 recording or the other's path, and otherwise with the exit code of the step
 that failed. A publish that fails for another reason
@@ -337,13 +337,14 @@ is finished with `--to DIR`, unless the call-watch marker of `--session`
 (default `Call`) reads `sent` or `confirmed`, which means a recording is on. A
 `*.published.json` receipt at most 7 days old (by its own modification time)
 whose mic source is gone from FOLDER and whose published mic file has no
-`.merged.md` newer than it or than the receipt is finished where the receipt
+`.merged.md` newer than the receipt is finished where the receipt
 says, with no `--to`. A recorder clock that ran ahead dates the mic file past
-every output, so an output newer than the receipt also counts as done.
-`call-finish` skips a call whose `.merged.json` is newer than its mic file or
-its receipt, so when the mic file it leaves has such a `.merged.json` and no
-`.merged.md` newer than the mic or the receipt, the sweep runs `turns` on that
-`.merged.json`. One call's failure
+every output, and a call published again after its outputs has a receipt newer
+than they are, so with a receipt an output counts as done only when it is newer
+than the receipt. `call-finish` skips a call whose `.merged.json` is newer than
+its receipt (than its mic file when it has none), so when the mic file it
+leaves has such a `.merged.json` and no `.merged.md` newer than the receipt,
+the sweep runs `turns` on that `.merged.json`. One call's failure
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless

@@ -2890,8 +2890,9 @@ def call_finish_command(
     Publishes the pair as call-publish does, then transcribes the mic stem with
     --no-diarize and the app stem with the defaults, merges the two transcripts
     and runs turns on the merged file. Exits 0 when every step succeeds, or at
-    once when "<mic stem>.merged.json" is a file newer than the mic stem or, for a
-    call call-sweep finishes, newer than its "*.published.json" receipt. Exits 3,
+    once when "<mic stem>.merged.json" is a file newer than the call's
+    "*.published.json" receipt, which call-sweep passes, or, with no receipt, newer
+    than the mic stem. Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
     step when a transcript or the merged file it would write is a directory, a
     stem, or the other's path. A publish that fails
@@ -3033,13 +3034,14 @@ def call_sweep_command(
     A pair of "Call * mic.mp4" and "... app.mp4" stems whose mic stem was last
     modified at least 10 min ago is finished with --to, unless the call-watch marker of
     --session says its recording is on. A "*.published.json" receipt at most 7 days
-    old whose published mic stem has no "<mic stem>.merged.md" newer than it or the
+    old whose published mic stem has no "<mic stem>.merged.md" newer than the
     receipt is finished with its published paths. When the mic stem call-finish
-    leaves has a merged.json newer than it or the receipt and no merged.md newer
-    than either, turns runs on that merged.json. After a stranded pair publishes and its call-finish
-    succeeds, the transcripts, merged.json and merged.md a failed publish left
-    beside it are removed. One call's failure is logged, keeps those files, and
-    the sweep goes on. Exits 0, or 2 when FOLDER cannot be listed.
+    leaves has a merged.json newer than the receipt and no merged.md newer
+    than the receipt, turns runs on that merged.json. After a stranded pair
+    publishes and its call-finish succeeds, the transcripts, merged.json and
+    merged.md a failed publish left beside it are removed. One call's failure is
+    logged, keeps those files, and the sweep goes on. Exits 0, or 2 when FOLDER
+    cannot be listed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above
