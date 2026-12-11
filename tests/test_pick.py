@@ -1126,12 +1126,17 @@ def test_a_percent_sign_on_its_number_neither_widens_nor_splits_a_spot() -> None
             Spot(range(5, 6), range(3, 4)),
         ),
         (
+            _said("from", "5%", "to", "5", "flat"),
+            _said("from", "5", "to", "5", "%", "down"),
+            Spot(range(4, 5), range(5, 6)),
+        ),
+        (
             _said("added", "5%", "tax"),
             _said("removed", "5", "%", "discount"),
             Spot(range(3), range(4)),
         ),
     ],
-    ids=["lacking", "double", "quote-between", "two-rates", "two-spots"],
+    ids=["lacking", "double", "quote-between", "two-rates", "other-copy", "two-spots"],
 )
 def test_a_percent_sign_written_as_a_word_matched_nowhere_stays_out_of_a_spot(
     transcript: list[Word], reference: list[Word], spot: Spot
