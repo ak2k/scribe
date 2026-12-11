@@ -114,6 +114,7 @@ from scribe.writers import to_markdown, to_srt, to_vtt
 from scribe.xai_stt import (
     DEFAULT_MODEL,
     DEFAULT_VAD_THRESHOLD,
+    INVISIBLE_KEYTERM_CHARS,
     MAX_KEYTERM_CHARS,
     MAX_UPLOAD_BYTES,
     XaiStt,
@@ -232,9 +233,11 @@ def _keyterms(items: list[str], path: Path | None) -> list[str]:
             # sentence must not reach a log.
             if any(unicodedata.category(char) == "Cc" for char in line):
                 rule = "holds a control character"
-            # Not Cc, but check_keyterms would refuse it by quoting the line.
+            # Not Cc, but check_keyterms would refuse these by quoting the line.
             elif any(unicodedata.category(char) in {"Zl", "Zp"} for char in line):
                 rule = "holds a line or paragraph separator"
+            elif any(char in INVISIBLE_KEYTERM_CHARS for char in line):
+                rule = "holds an invisible zero-width character"
             elif len(line) > MAX_KEYTERM_CHARS:
                 rule = f"is {len(line)} characters; xAI accepts at most {MAX_KEYTERM_CHARS}"
             else:
@@ -2609,6 +2612,8 @@ def gemini(
     try:
         anchor = _one_track(Transcript.load(anchor_path), f"the --anchor transcript {anchor_path}")
         api_key = gemini_stt.resolve_api_key()
+        # Before the hash opens it: reading a FIFO or a character device blocks.
+        check_input(audio_path, sys.maxsize)
         destination = audio_path.with_name(f"{audio_path.stem}.gemini.json") if out is None else out
         plan = plan_outputs(
             {"--out": destination},
