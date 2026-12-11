@@ -292,7 +292,9 @@ set), which publishes the call's two files as `call-publish` does, transcribes
 and merges them, and writes its turns. It exits 0 when every step succeeds or
 the pair is already merged (its mic file's `.merged.json` is a file newer than
 the call's receipt, which `call-sweep` passes, or, with no receipt, newer than
-the mic file), 3 when another publish holds the lock (nothing done), 2 before
+the mic file; when the mic file is newer than that `.merged.json`, its md5
+must still be the receipt's), 3 when another publish holds the lock (nothing
+done), 2 before
 any step when a transcript or merged path it would write is a directory, a
 recording or the other's path, and otherwise with the exit code of the step
 that failed. A publish that fails for another reason
@@ -341,7 +343,11 @@ whose mic source is gone from FOLDER and whose published mic file has no
 says, with no `--to`. A recorder clock that ran ahead dates the mic file past
 every output, and a call published again after its outputs has a receipt newer
 than they are, so with a receipt an output counts as done only when it is newer
-than the receipt. `call-finish` skips a call whose `.merged.json` is newer than
+than the receipt. When the published mic file is newer than that output, the
+output counts as done only when the mic file's md5 is still the receipt's: a
+mic file replaced after its outputs (new bytes) is finished again, and one
+whose clock ran ahead (same bytes) is not. `call-finish` skips a call whose
+`.merged.json` is newer than
 its receipt (than its mic file when it has none), so when the mic file it
 leaves has such a `.merged.json` and no `.merged.md` newer than the receipt,
 the sweep runs `turns` on that `.merged.json`. One call's failure

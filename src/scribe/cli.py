@@ -2816,7 +2816,8 @@ def call_finish_command(
     and runs turns on the merged file. Exits 0 when every step succeeds, or at
     once when "<mic stem>.merged.json" is a file newer than the call's
     "*.published.json" receipt, which call-sweep passes, or, with no receipt, newer
-    than the mic stem. Exits 3,
+    than the mic stem (when the mic stem is newer than that file, its md5 must still
+    be the receipt's). Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
     step when a transcript or the merged file it would write is a directory, a
     stem, or the other's path. A publish that fails
