@@ -1780,8 +1780,8 @@ def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
             # this open would take that one's close for end of file.
             except OSError as exc:
                 raise InputValidationError(f"cannot write {path}: {exc}") from exc
-            # A file put in the FIFO's place since the look is written through
-            # its path, which truncates it; this descriptor would not.
+            # A file put in the FIFO's place since the look is replaced through
+            # its path; this descriptor would keep the file's longer tail.
             if not fifo:
                 os.close(held.pop(label))
         prove_writable(
@@ -1793,12 +1793,18 @@ def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
             os.close(descriptor)
 
 
-def _is_plain(path: Path) -> bool:
-    """True when `path` is absent or a regular file, so a swapped-in copy may replace it."""
+def _open_special(path: Path) -> int | None:
+    """Open `path` for writing when it exists and is not a regular file; else None."""
     try:
-        return stat.S_ISREG(path.stat().st_mode)
+        # Non-blocking: a FIFO put at `path` during the run may have no reader. Neither
+        # created nor truncated: an absent or regular output is replaced whole instead.
+        descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
     except FileNotFoundError:
-        return True
+        return None
+    if stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        return None
+    return descriptor
 
 
 def _write_whole(text: str, path: Path) -> None:
@@ -1820,12 +1826,10 @@ def _write_whole(text: str, path: Path) -> None:
 def _dump(transcript: Transcript, path: Path, fifo: int | None) -> None:
     """Write `transcript` to `path` as Transcript.dump does, through `fifo` if one is held."""
     text = transcript.model_dump_json(indent=2) + "\n"
-    if fifo is None and _is_plain(path):
+    descriptor = _open_special(path) if fifo is None else fifo
+    if descriptor is None:
         _write_whole(text, path)
         return
-    # Non-blocking: a FIFO put at `path` during the run may have no reader.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK
-    descriptor = os.open(path, flags, 0o666) if fifo is None else fifo
     with os.fdopen(descriptor, "w", encoding="utf-8", closefd=fifo is None) as stream:
         os.set_blocking(descriptor, True)
         stream.write(text)

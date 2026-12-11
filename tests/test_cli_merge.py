@@ -702,3 +702,45 @@ def test_the_readme_says_a_failed_merge_write_leaves_the_output_as_it_was() -> N
     assert (
         "A write that fails partway (a full disk) leaves a regular output file as it was." in flat
     )
+
+
+def test_an_out_that_becomes_a_file_after_the_look_is_not_cut_by_a_failed_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    out = tmp_path / "merged.json"
+    out.symlink_to(os.devnull)
+    real_open = os.open
+    merged = False
+
+    def merging(mic: TrackFile, app: TrackFile, *, me: str, offset: float) -> Merged:
+        nonlocal merged
+        merged = True
+        return merge_tracks(mic, app, me=me, offset=offset)
+
+    # Another process puts a file at the path after the run proved it, before the write's open.
+    def replaced(
+        path: str | os.PathLike[str], flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        if merged and os.fspath(path) == str(out) and out.is_symlink():
+            out.unlink()
+            out.write_text("previous\n")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr("scribe.cli.merge_tracks", merging)
+    monkeypatch.setattr(os, "open", replaced)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot write transcript to {out}" in result.stderr
+    assert out.read_text() == "previous\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [mic.name, app_path.name, out.name]
+    )
