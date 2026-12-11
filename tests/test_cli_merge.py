@@ -632,3 +632,36 @@ def test_a_file_out_replaced_by_a_fifo_with_no_reader_during_the_merge_exits_2_n
     assert result.stderr.startswith(f"scribe: cannot write transcript to {out}: "), result.stderr
     assert len(result.stderr.splitlines()) == 1
     assert result.stdout == ""
+
+
+def test_a_merge_write_that_fails_partway_leaves_the_previous_output_whole(
+    tmp_path: Path,
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    written = tmp_path / "call.mic.merged.json"
+    written.write_text("previous\n")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    # Ignored, SIGXFSZ turns a write past the cap into EFBIG, as a full disk fails a write.
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot write transcript to {written}" in result.stderr
+    assert written.read_text() == "previous\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [mic.name, app_path.name, written.name]
+    )
+
+
+def test_the_readme_says_a_failed_merge_write_leaves_the_output_as_it_was() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    flat = " ".join(readme.split())
+
+    assert (
+        "A write that fails partway (a full disk) leaves a regular output file as it was." in flat
+    )
