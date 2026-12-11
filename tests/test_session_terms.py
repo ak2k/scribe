@@ -1691,6 +1691,19 @@ def test_a_prompt_two_hooks_read_before_its_own_hook_counts_its_terms_once(
     assert counts == {"kept_term": 1, "other_term": 1}
 
 
+def test_identical_prompts_sharing_a_time_count_their_terms_once_each(tmp_path: Path) -> None:
+    said: dict[str, object] = {"type": "user", "timestamp": "2026-10-05T11:00:00Z"}
+    said |= {"origin": _HUMAN, "message": {"content": "see kept_term"}}
+    counts: list[int] = []
+    for copies in (1, 2, 3):
+        _transcript(tmp_path, [said] * copies)
+        at = _SAID + timedelta(seconds=copies)
+        counts.append(_hook_counts(tmp_path, "UserPromptSubmit", at, "see kept_term")["kept_term"])
+        counts.append(_hook_counts(tmp_path, "Stop", at + timedelta(milliseconds=500))["kept_term"])
+
+    assert counts == [1, 1, 2, 2, 3, 3]
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:

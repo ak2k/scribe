@@ -127,11 +127,13 @@ class SessionRecord(BaseModel):
     cwd: str
     updated: AwareDatetime
     ranked: AwareDatetime | None = None
-    # The newest operator prompt in the tail a hook has counted: when it was written and a
-    # digest of its text, as two prompts can share a time; None before any. The next hook
-    # compares them to tell a prompt already counted from a repeat.
+    # The newest operator prompt in the tail a hook has counted: when it was written, a
+    # digest of its text, and how many prompts up to it match both, as two prompts can share
+    # a time and a text; None before any. The next hook compares them to tell a prompt
+    # already counted from a repeat.
     prompt_at: AwareDatetime | None = None
     prompt_key: str | None = None
+    prompt_copies: int = 0
     # A digest of the prompt whose hook ran before the tail held it.
     pending: str | None = None
     entrypoint: str | None = None
@@ -535,9 +537,11 @@ def _session_record(
     # pending prompt's text is that prompt, counted with every prompt before it.
     rows = [(when, _digest(text)) for when, text in found.prompts]
     held = (previous.prompt_at, previous.prompt_key) if previous is not None else (None, None)
+    copies = previous.prompt_copies if previous is not None else 0
     pending = previous.pending if previous is not None else None
-    last = [i + 1 for i, row in enumerate(rows) if held[0] is not None and row == held]
-    counted = last[-1] if last else 0
+    # Fewer copies than recorded means the older ones left the tail.
+    equal = [i + 1 for i, row in enumerate(rows) if held[0] is not None and row == held]
+    counted = equal[min(copies, len(equal)) - 1] if equal else 0
     match = next((i for i in range(counted, len(rows)) if rows[i][1] == pending), None)
     if match is not None:
         counted, pending = match + 1, None
@@ -550,10 +554,9 @@ def _session_record(
         texts[found.prompt_at] = (texts[found.prompt_at][0], "")
     if hook.prompt is not None:
         # Every prompt the tail holds at a prompt's own hook was sent no later than it.
-        held = rows[-1] if rows else held
-        pending = None if own else _digest(hook.prompt)
-    elif counted:
-        held = rows[counted - 1]
+        counted, pending = len(rows), None if own else _digest(hook.prompt)
+    if counted:
+        held, copies = rows[counted - 1], rows[:counted].count(rows[counted - 1])
     texts.append((now, hook.prompt or ""))
     extracted = [extract_terms(text) for _, text in texts]
     named = [repo_name(Path(hook.cwd)), *([found.branch] if found.branch else [])]
@@ -594,6 +597,7 @@ def _session_record(
         ranked=ranked,
         prompt_at=held[0],
         prompt_key=held[1],
+        prompt_copies=copies,
         pending=pending,
         entrypoint=found.entrypoint or (previous.entrypoint if previous is not None else None),
         terms=_rank(tallies, seen, order),
