@@ -2533,3 +2533,72 @@ def test_call_sweep_renders_the_words_of_a_replaced_mic_once_with_the_real_merge
 
     assert again.exit_code == 0, again.output
     assert len(transcribed) == 4
+
+
+@pytest.mark.parametrize("suffix", [".merged.json", ".merged.md"])
+def test_call_sweep_runs_no_step_on_a_call_whose_output_is_its_own_mic_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(rec)
+    ahead = time.time_ns() + 2 * 3600 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+    mic, _far = publish(mic, far, out, run=ffprobe())
+    published = time.time_ns() - 60 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    # A link at the output's path makes it the recording, newer than the receipt.
+    alias = mic.with_suffix(suffix)
+    os.link(mic, alias)
+    said = mic.read_bytes()
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    assert f"{alias} is MIC" in result.output
+    assert mic.read_bytes() == said
+
+
+def test_call_sweep_help_and_readme_say_an_output_that_is_a_stem_runs_no_step() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8").split()
+    )
+    doc = " ".join((inspect.getdoc(scribe_cli.call_sweep_command) or "").split())
+
+    assert (
+        "A call whose `.merged.json` or `.merged.md` is the same file as its mic or app stem "
+        "(a hard link or symlink) runs no step: the sweep writes "
+        "`scribe: call-sweep: <output> is MIC` (or `APP`) to stderr and goes on."
+    ) in readme
+    assert (
+        "A call whose merged.json or merged.md is the same file as its mic or app stem runs no "
+        'step: one stderr line says "<output> is MIC" (or "is APP").'
+    ) in doc
+
+
+def test_call_sweep_runs_no_step_on_a_call_whose_output_is_its_own_app_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(rec)
+    ahead = time.time_ns() + 2 * 3600 * 10**9
+    os.utime(far, ns=(ahead, ahead))
+    mic, far = publish(mic, far, out, run=ffprobe())
+    published = time.time_ns() - 60 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    alias = mic.with_suffix(".merged.md")
+    os.link(far, alias)
+    said = far.read_bytes()
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+    assert f"{alias} is APP" in result.output
+    assert far.read_bytes() == said

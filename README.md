@@ -257,7 +257,8 @@ side was muted or missed by the recording, as when the Application block names
 the wrong app. Files from one Audio Hijack session need no offset; for files
 recorded apart, `--offset SECONDS` gives how much later the microphone runs.
 It writes `call-mic.merged.json` beside the microphone's transcript, or the
-path `--out` gives, and prints a line counting the words kept and dropped. On
+path `--out` gives, and prints a line counting the words kept and dropped. A write
+that fails partway (a full disk) leaves a regular output file as it was. On
 a merged transcript, `turns` runs its speaker pass and its audio naming on the
 call app's words alone, the audio naming in `call-app.mp4` (read from where
 `transcribe` was run, or given as `--audio`); the microphone's words keep the
@@ -350,7 +351,10 @@ whose clock ran ahead (same bytes) is not. `call-finish` skips a call whose
 `.merged.json` counts as done by that rule (with no receipt, when it is newer
 than its mic file), so when the mic file it leaves has such a `.merged.json`
 and no `.merged.md` that counts as done, the sweep runs `turns` on that
-`.merged.json`. One call's failure
+`.merged.json`. A call whose `.merged.json` or
+`.merged.md` is the same file as its mic or app stem (a hard link or symlink) runs
+no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
+stderr and goes on. One call's failure
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless
