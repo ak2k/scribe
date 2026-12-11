@@ -1704,6 +1704,20 @@ def test_identical_prompts_sharing_a_time_count_their_terms_once_each(tmp_path: 
     assert counts == [1, 1, 2, 2, 3, 3]
 
 
+def test_a_prompt_whose_hook_ran_after_the_next_prompt_reached_the_tail_counts_its_terms_once(
+    tmp_path: Path,
+) -> None:
+    _said(tmp_path, "see other_term", "see kept_term")
+
+    counts = [
+        _hook_counts(tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=2), "see other_term"),
+        _hook_counts(tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=3), "see kept_term"),
+        _hook_counts(tmp_path, "Stop", _SAID + timedelta(seconds=4)),
+    ]
+
+    assert counts == [{"kept_term": 1, "other_term": 1}] * 3
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:

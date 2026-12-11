@@ -184,14 +184,9 @@ class _Transcript:
     branch: str | None = None
     entrypoint: str | None = None
     drifted: int = 0
-    # The operator's newest prompt in the tail.
-    prompt: str | None = None
-    # Where that prompt sits in `texts`.
-    prompt_at: int | None = None
-    # That prompt record's own timestamp, taken as UTC when it names no zone.
-    prompt_when: datetime | None = None
-    # Every operator prompt in the tail with its record's timestamp, oldest first.
-    prompts: list[tuple[datetime | None, str]] = field(default_factory=list)
+    # Every operator prompt in the tail, oldest first: where it sits in `texts`, its record's
+    # timestamp (taken as UTC when it names no zone) and its text.
+    prompts: list[tuple[int, datetime | None, str]] = field(default_factory=list)
     # Oldest first, as the transcript holds them.
     custom_titles: list[str] = field(default_factory=list[str])
     ai_titles: list[str] = field(default_factory=list[str])
@@ -462,10 +457,7 @@ def _read_transcript(lines: list[str]) -> _Transcript:
             when = when.replace(tzinfo=UTC)
         found.texts.extend((when, text) for text in texts)
         if record.type == "user" and texts:
-            found.prompt = texts[-1]
-            found.prompt_at = len(found.texts) - 1
-            found.prompt_when = when
-            found.prompts.append((when, texts[-1]))
+            found.prompts.append((len(found.texts) - 1, when, texts[-1]))
         if record.type == "custom-title" and record.custom_title:
             found.custom_titles.append(record.custom_title)
         elif record.type == "ai-title" and record.ai_title:
@@ -520,6 +512,41 @@ def _recent(seen: list[str], carried: list[str]) -> list[str]:
     return list(dict.fromkeys([*reversed(seen), *carried]))[:MAX_TITLES]
 
 
+def _match_prompts(
+    prompts: list[tuple[int, datetime | None, str]],
+    previous: SessionRecord | None,
+    prompt: str | None,
+) -> tuple[int | None, tuple[datetime | None, str | None], int, str | None]:
+    """Where in `texts` the tail holds the hook's `prompt`, and what the record holds next.
+
+    A counted prompt is not blanked, so a repeat of it counts. The tail is only appended to
+    and a prompt's hook runs after those of the prompts sent before it, so the prompts after
+    the one the previous hook held are new (all are, once it left the tail). The first new
+    one with the pending prompt's text is that prompt, and the first after it with the hook's
+    prompt is the hook's own; each is counted with every prompt before it, and later ones
+    wait for their own hooks.
+    """
+    rows = [(when, _digest(text)) for _, when, text in prompts]
+    held = (previous.prompt_at, previous.prompt_key) if previous is not None else (None, None)
+    copies = previous.prompt_copies if previous is not None else 0
+    pending = previous.pending if previous is not None else None
+    # Fewer copies than recorded means the older ones left the tail.
+    equal = [i + 1 for i, row in enumerate(rows) if held[0] is not None and row == held]
+    counted = equal[min(copies, len(equal)) - 1] if equal else 0
+    match = next((i for i in range(counted, len(rows)) if rows[i][1] == pending), None)
+    if match is not None:
+        counted, pending = match + 1, None
+    own = None
+    if prompt is not None:
+        key = _digest(prompt)
+        own = next((i for i in range(counted, len(rows)) if rows[i][1] == key), None)
+        # Every prompt the tail holds was sent before one it does not hold yet.
+        counted, pending = (len(rows), key) if own is None else (own + 1, None)
+    if counted:
+        held, copies = rows[counted - 1], rows[:counted].count(rows[counted - 1])
+    return (prompts[own][0] if own is not None else None), held, copies, pending
+
+
 def _session_record(
     hook: HookInput, terms_dir: Path, now: datetime, previous: SessionRecord | None
 ) -> SessionRecord:
@@ -531,32 +558,10 @@ def _session_record(
         current = when if when is not None else current
         texts.append((current, text))
     # The hook runs async, so the tail may already hold the prompt it was given: the hook's
-    # copy counts, at `now`, and the tail's is blanked. A counted prompt is not blanked, so a
-    # repeat of it counts. The tail is only appended to, so the prompts after the one the
-    # previous hook held are new (all are, once it left the tail). The first new one with the
-    # pending prompt's text is that prompt, counted with every prompt before it.
-    rows = [(when, _digest(text)) for when, text in found.prompts]
-    held = (previous.prompt_at, previous.prompt_key) if previous is not None else (None, None)
-    copies = previous.prompt_copies if previous is not None else 0
-    pending = previous.pending if previous is not None else None
-    # Fewer copies than recorded means the older ones left the tail.
-    equal = [i + 1 for i, row in enumerate(rows) if held[0] is not None and row == held]
-    counted = equal[min(copies, len(equal)) - 1] if equal else 0
-    match = next((i for i in range(counted, len(rows)) if rows[i][1] == pending), None)
-    if match is not None:
-        counted, pending = match + 1, None
-    own = (
-        hook.prompt is not None
-        and hook.prompt == found.prompt
-        and (found.prompt_when is None or counted < len(rows))
-    )
-    if own and found.prompt_at is not None:
-        texts[found.prompt_at] = (texts[found.prompt_at][0], "")
-    if hook.prompt is not None:
-        # Every prompt the tail holds at a prompt's own hook was sent no later than it.
-        counted, pending = len(rows), None if own else _digest(hook.prompt)
-    if counted:
-        held, copies = rows[counted - 1], rows[:counted].count(rows[counted - 1])
+    # copy counts, at `now`, and the tail's is blanked.
+    own, held, copies, pending = _match_prompts(found.prompts, previous, hook.prompt)
+    if own is not None:
+        texts[own] = (texts[own][0], "")
     texts.append((now, hook.prompt or ""))
     extracted = [extract_terms(text) for _, text in texts]
     named = [repo_name(Path(hook.cwd)), *([found.branch] if found.branch else [])]
