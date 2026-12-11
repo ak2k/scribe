@@ -354,7 +354,9 @@ and no `.merged.md` that counts as done, the sweep runs `turns` on that
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless
-pair whose publish failed is still tried again at every sweep. Once a pair
+pair whose publish failed is still tried again at every sweep. Before it
+writes that line, `call-finish` removes the `.merged.json` and the `turns` files
+an earlier recording left beside it. Once a pair
 whose publish failed has
 published and its `call-finish` has succeeded, the `.transcript.json`,
 `.merged.json` and `.merged.md` files a run in place left beside it in FOLDER are

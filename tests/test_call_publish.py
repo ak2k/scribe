@@ -2004,6 +2004,14 @@ def test_call_finish_says_in_its_help_and_the_readme_that_a_wordless_call_leaves
         'When neither transcript has words, "<mic stem>.merged.md" is written first, holding one '
         "line that says so, and merge then refuses with exit 2 as before"
     ) in " ".join(doc.split())
+    assert (
+        "Before it writes that line, `call-finish` removes the `.merged.json` and the `turns` "
+        "files an earlier recording left beside it."
+    ) in " ".join(readme.split())
+    assert (
+        "Before that line is written, the merged.json and the turns files an earlier recording "
+        "left beside it are removed."
+    ) in " ".join(doc.split())
 
 
 def test_call_finish_help_and_readme_say_only_a_published_wordless_call_stops_being_retried() -> (
@@ -2403,3 +2411,80 @@ def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() 
         "an output counts as done when it is newer than the receipt and, when the mic stem is "
         "newer than the output, the mic stem's md5 is still the receipt's"
     ) in doc
+
+
+def _merged_then_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: dict[str, str]
+) -> tuple[Path, Path, Path, list[Path]]:
+    """Finish a call whose mic says ORIGINAL, outputs after its receipt, then replace its mic.
+
+    Merge runs as it is, and turns writes the merged words to each file the real one writes.
+    """
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(rec)
+    before = time.time_ns() - 3600 * 10**9
+    os.utime(mic, ns=(before, before))
+    mic, far = publish(mic, far, out, run=ffprobe())
+    published = time.time_ns() - 60 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    said[MIC] = "ORIGINAL"
+    transcribed = _transcribes(monkeypatch, said)
+
+    def turns(input_path: Path) -> None:
+        words = " ".join(word.text for word in Transcript.load(input_path).words)
+        for suffix in (".turns.json", ".md", ".speakers.json"):
+            input_path.with_name(f"{input_path.stem}{suffix}").write_text(words)
+
+    monkeypatch.setattr(scribe_cli, "turns", turns)
+
+    first = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert first.exit_code == 0, first.output
+    stamp = published + 10**9
+    for suffix in (".merged.json", ".merged.turns.json", ".merged.md", ".merged.speakers.json"):
+        os.utime(mic.with_suffix(suffix), ns=(stamp, stamp))
+    mic.write_bytes(b"corrected recording")
+    return rec, out, mic, transcribed
+
+
+def test_call_finish_removes_no_stem_at_the_path_of_an_earlier_turns_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec", far=MIC.replace(".mp4", ".merged.turns.json"))
+    kept = far.read_bytes()
+    _transcribes(monkeypatch, {})
+    _steps(monkeypatch, "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert "neither has words" in result.output
+    assert far.is_file()
+    assert far.read_bytes() == kept
+
+
+def _holding(folder: Path, words: bytes) -> list[str]:
+    return sorted(path.name for path in folder.iterdir() if words in path.read_bytes())
+
+
+def test_call_sweep_leaves_no_earlier_words_beside_the_note_of_a_mic_replaced_with_silence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said.clear()
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert len(transcribed) == 4
+    assert _holding(out, b"ORIGINAL") == []
+    assert _holding(out, b"Neither side") == [mic.with_suffix(".merged.md").name]
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(transcribed) == 4

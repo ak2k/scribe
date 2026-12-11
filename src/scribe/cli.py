@@ -2826,7 +2826,8 @@ def call_finish_command(
     When neither transcript has words, "<mic stem>.merged.md" is written first,
     holding one line that says so, and merge then refuses with exit 2 as before:
     call-sweep reads that file as a published call finished, and still retries a
-    wordless pair whose publish failed.
+    wordless pair whose publish failed. Before that line is written, the merged.json
+    and the turns files an earlier recording left beside it are removed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish, call_sweep  # noqa: PLC0415  # see above
@@ -2874,7 +2875,7 @@ def call_finish_command(
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
     if note is not None:
-        _mark_wordless_call(note, mic_transcript, app_transcript)
+        _mark_wordless_call(note, mic_path, app_path)
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
 
@@ -2904,19 +2905,42 @@ def _wordless_note(mic_path: Path, app_path: Path) -> Path | None:
     return note
 
 
-def _mark_wordless_call(note: Path, mic_transcript: Path, app_transcript: Path) -> None:
+def _mark_wordless_call(note: Path, mic_path: Path, app_path: Path) -> None:
     """Write `note` when neither transcript has words: call-sweep reads it as done.
 
     A call with no words never gets a merged.json or turns, so without this file call-sweep
-    would finish it again at every stop for the length of a receipt. Either transcript
-    unreadable leaves it to merge to report.
+    would finish it again at every stop for the length of a receipt. The merged.json and the
+    files turns wrote from it go first: an earlier recording's words are in them. Either
+    transcript unreadable, or one of those files that cannot go, leaves it to merge to report.
     """
+    mic_transcript = mic_path.with_suffix(".transcript.json")
+    app_transcript = app_path.with_suffix(".transcript.json")
     try:
         if Transcript.load(mic_transcript).words or Transcript.load(app_transcript).words:
             return
     except AppError:
         return
+    merged = mic_path.with_suffix(".merged.json")
+    ends = (*_SUFFIXES.values(), ".speakers.json")
     try:
+        # The note replaces its own path. A link goes, never what it points to.
+        earlier = {
+            f"the earlier {path.name}": path
+            for path in (merged, *(merged.with_name(f"{merged.stem}{end}") for end in ends))
+            if path != note and (path.is_symlink() or path.is_file())
+        }
+        # A stem or a transcript at one of those paths stays, and the call is not done.
+        plan_outputs(
+            earlier,
+            {
+                "MIC": mic_path,
+                "APP": app_path,
+                "the mic transcript": mic_transcript,
+                "the app transcript": app_transcript,
+            },
+        )
+        for path in earlier.values():
+            path.unlink(missing_ok=True)
         handle, name = tempfile.mkstemp(prefix=f".{note.name}.", dir=note.parent)
         os.close(handle)
         temporary = Path(name)
@@ -2926,8 +2950,9 @@ def _mark_wordless_call(note: Path, mic_transcript: Path, app_transcript: Path) 
             temporary.replace(note)
         finally:
             temporary.unlink(missing_ok=True)
-    # An unwritable note costs only a later retry; merge reports the call's own failure.
-    except OSError:
+    # A note or an earlier file that cannot be written or removed costs only a later retry;
+    # merge reports the call's own failure. RuntimeError: resolving a link that loops.
+    except (AppError, OSError, RuntimeError):
         return
 
 
