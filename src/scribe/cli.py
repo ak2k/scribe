@@ -180,6 +180,8 @@ class Format(StrEnum):
 
 
 _SUFFIXES = {Format.json: ".turns.json", Format.md: ".md", Format.srt: ".srt", Format.vtt: ".vtt"}
+# What turns writes when no --format is given, as call-finish runs it.
+_DEFAULT_FORMATS = (Format.json, Format.md)
 _SPEAKERS_SIDECAR = "speakers sidecar"
 # Distinct from 2 (nothing was run) and 3 (cleanup drift): the artifacts exist,
 # but no model call behind them succeeded.
@@ -881,7 +883,7 @@ def turns(
         None, "--out-dir", help="Where to write artifacts. Default: beside the input."
     ),
     formats: list[Format] = typer.Option(
-        [Format.json, Format.md], "--format", help="Artifact to write; repeat for more than one."
+        list(_DEFAULT_FORMATS), "--format", help="Artifact to write; repeat for more than one."
     ),
     min_turn_seconds: float = typer.Option(
         DEFAULT_MIN_TURN_SECONDS,
@@ -2826,8 +2828,8 @@ def call_finish_command(
     When neither transcript has words, "<mic stem>.merged.md" is written first,
     holding one line that says so, and merge then refuses with exit 2 as before:
     call-sweep reads that file as a published call finished, and still retries a
-    wordless pair whose publish failed. Before that line is written, the merged.json
-    and the turns files an earlier recording left beside it are removed.
+    wordless pair whose publish failed. Before that line is written, an earlier
+    recording's merged.json and the turns files call-finish wrote from it are removed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish, call_sweep  # noqa: PLC0415  # see above
@@ -2910,8 +2912,9 @@ def _mark_wordless_call(note: Path, mic_path: Path, app_path: Path) -> None:
 
     A call with no words never gets a merged.json or turns, so without this file call-sweep
     would finish it again at every stop for the length of a receipt. The merged.json and the
-    files turns wrote from it go first: an earlier recording's words are in them. Either
-    transcript unreadable, or one of those files that cannot go, leaves it to merge to report.
+    files call-finish's turns wrote from it go first: an earlier recording's words are in them.
+    A caption file stays, since call-finish never writes one. Either transcript unreadable, or
+    one of those files that cannot go, leaves it to merge to report.
     """
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
@@ -2921,7 +2924,7 @@ def _mark_wordless_call(note: Path, mic_path: Path, app_path: Path) -> None:
     except AppError:
         return
     merged = mic_path.with_suffix(".merged.json")
-    ends = (*_SUFFIXES.values(), ".speakers.json")
+    ends = (*(_SUFFIXES[fmt] for fmt in _DEFAULT_FORMATS), ".speakers.json")
     try:
         # The note replaces its own path. A link goes, never what it points to.
         earlier = {

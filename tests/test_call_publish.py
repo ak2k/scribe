@@ -2005,12 +2005,13 @@ def test_call_finish_says_in_its_help_and_the_readme_that_a_wordless_call_leaves
         "line that says so, and merge then refuses with exit 2 as before"
     ) in " ".join(doc.split())
     assert (
-        "Before it writes that line, `call-finish` removes the `.merged.json` and the `turns` "
-        "files an earlier recording left beside it."
+        "Before it writes that line, `call-finish` removes an earlier recording's `.merged.json` "
+        "and the `turns` files it wrote from it; an `.srt` or `.vtt` file, which it never writes, "
+        "stays."
     ) in " ".join(readme.split())
     assert (
-        "Before that line is written, the merged.json and the turns files an earlier recording "
-        "left beside it are removed."
+        "Before that line is written, an earlier recording's merged.json and the turns files "
+        "call-finish wrote from it are removed."
     ) in " ".join(doc.split())
 
 
@@ -2464,6 +2465,31 @@ def test_call_finish_removes_no_stem_at_the_path_of_an_earlier_turns_file(
     assert "neither has words" in result.output
     assert far.is_file()
     assert far.read_bytes() == kept
+
+
+@pytest.mark.parametrize("merged_before", [False, True])
+def test_call_finish_keeps_the_captions_it_never_writes_beside_a_wordless_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged_before: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    if merged_before:
+        merged = mic.with_suffix(".merged.json")
+        merged.write_text("{}")
+        os.utime(merged, ns=(MIC_MTIME_NS - 10**9, MIC_MTIME_NS - 10**9))
+    # Hand-written: call-finish runs turns with its default formats, which are neither.
+    captions = sorted(mic.with_suffix(f".merged{end}").name for end in (".srt", ".vtt"))
+    for name in captions:
+        (mic.parent / name).write_text("[Door closes]")
+    _transcribes(monkeypatch, {})
+    _steps(monkeypatch, "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert "neither has words" in result.output
+    assert _holding(mic.parent, b"[Door closes]") == captions
+    assert not mic.with_suffix(".merged.json").exists()
 
 
 def _holding(folder: Path, words: bytes) -> list[str]:
