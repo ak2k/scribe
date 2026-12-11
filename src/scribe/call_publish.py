@@ -492,10 +492,10 @@ def reinstall_held(
         stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
         for side in SIDES:
             final = Path(stems[side].path)
-            held = receipt.parent / HELD / f"{base[1]} {side}{base[2] or ''}.mp4"
-            if final.is_symlink() or final.exists() or held.is_symlink() or not held.is_file():
+            if final.is_symlink() or final.exists():
                 continue
-            if _md5_of(held) != stems[side].md5:
+            held = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
+            if held is None:
                 continue
             _own_slot(receipt, ticket)
             if not _install_again(held, final, stems[side].md5):
@@ -503,6 +503,22 @@ def reinstall_held(
             _logger().info("call stem installed again", side=side, path=str(final))
             installed.append(side)
     return installed
+
+
+def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> Path | None:
+    # A recorder name can spell its number "02", which the receipt's name gives as " 2".
+    try:
+        names = sorted(folder.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    want = (call[1], side, int(call[2] or 1))
+    for path in names:
+        stem = STEM.fullmatch(path.name)
+        if stem is None or (stem[1], stem[2], int(stem[3] or 1)) != want:
+            continue
+        if not path.is_symlink() and path.is_file() and _md5_of(path) == md5:
+            return path
+    return None
 
 
 def _own_slot(receipt: Path, ticket: Receipt) -> None:

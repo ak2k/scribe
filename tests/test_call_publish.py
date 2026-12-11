@@ -1812,6 +1812,24 @@ def test_call_sweep_says_so_when_it_cannot_list_the_folder_for_its_receipts(
     assert f"scribe: call-sweep: cannot list {rec}: " in result.output
 
 
+def test_call_sweep_installs_again_a_stem_held_with_a_zero_padded_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec, "Call 20261118 0958 mic 02.mp4", "Call 20261118 0958 app 02.mp4")
+    want = md5(far)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "call-sweep left the stem held as app 02 missing"
+    assert md5(published[1]) == want
+
+
 def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
