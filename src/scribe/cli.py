@@ -2547,7 +2547,13 @@ def recheck_command(
             except OSError as exc:
                 raise InputValidationError(f"cannot remove {plan['--out']}: {exc}") from exc
             raise typer.Exit(_EXIT_NO_VOTE)
-        _write_text(plan["--out"], checked.model_dump_json(indent=2) + "\n")
+        try:
+            text = checked.model_dump_json(indent=2) + "\n"
+        # ValueError: `model_dump_json` raises PydanticSerializationError on a
+        # reply text UTF-8 cannot encode, which `_write_text` never sees.
+        except ValueError as exc:
+            raise InputValidationError(f"cannot write {plan['--out']}: {exc}") from exc
+        _write_text(plan["--out"], text)
     except AppError as exc:
         _fail(exc)
 
