@@ -1566,6 +1566,28 @@ def test_a_prompt_already_in_the_tail_is_seen_last_when_the_hook_ran(tmp_path: P
     assert [(t.term, t.count, t.last_seen) for t in record.terms] == [("kept_term", 1, NOW)]
 
 
+def test_a_repeated_prompt_the_tail_does_not_hold_yet_counts_its_terms_again(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript(tmp_path, [])
+    first = NOW - timedelta(hours=1)
+
+    def hook(event: str, at: datetime, **extra: object) -> None:
+        payload = {"session_id": "s1", "hook_event_name": event, "cwd": "/x"}
+        payload |= {"transcript_path": str(transcript), **extra}
+        run_hook(json.dumps(payload).encode(), state=tmp_path, now=at, clock=lambda: at, host="b")
+
+    hook("UserPromptSubmit", first, prompt="see kept_term")
+    _said(tmp_path, "see kept_term")
+    hook("Stop", first + timedelta(minutes=1))
+    hook("UserPromptSubmit", NOW, prompt="see kept_term")
+
+    record = SessionRecord.model_validate_json(
+        (tmp_path / "terms" / "sessions" / "s1.json").read_text()
+    )
+    assert [(t.term, t.count) for t in record.terms] == [("kept_term", 2)]
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:
