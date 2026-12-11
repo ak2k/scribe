@@ -1397,6 +1397,138 @@ def _folded(name: str) -> str:
     return unicodedata.normalize("NFD", name).casefold()
 
 
+_SIBLING_ATTEMPTS = 100
+
+
+def _destination(path: Path) -> Path:
+    """The file a write through `path` lands on, found as the kernel finds it.
+
+    Raises:
+        OSError: A directory on the way is missing, a link names a directory, or the links loop.
+
+    """
+    directory = False
+    # One look more than the links followed: the last link's target is checked too.
+    for _ in range(_MAX_LINKS + 1):
+        if not path.is_symlink():
+            if directory:
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+            # Strict: the kernel cannot pass a missing directory that a ".." follows.
+            return path.parent.resolve(strict=True) / path.name
+        # The kernel takes a link that ends in "/", "." or ".." to name a directory.
+        text = os.readlink(path)  # noqa: PTH115 - Path.readlink drops a trailing "/" or "."
+        directory = directory or text.rpartition("/")[2] in {"", ".", ".."}
+        path = path.parent / text
+    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+
+
+def _new_sibling(target: Path, mode: int) -> tuple[int, Path]:
+    """Create a hidden file beside `target` at a name nothing holds, and open it to write.
+
+    The file's mode is `mode` less the umask.
+
+    Raises:
+        FileExistsError: Every name tried is taken.
+
+    """
+    prefix = f".{target.name}"
+    attempt = 0
+    while attempt < _SIBLING_ATTEMPTS:
+        tag = f"{os.getpid()}" if attempt == 0 else f"{os.getpid()}.{attempt}"
+        temporary = target.with_name(f"{prefix}.{tag}.tmp")
+        try:
+            # O_EXCL: a file or a link already at the name is not this run's to write.
+            return os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), temporary
+        except FileExistsError:
+            attempt += 1
+        except OSError as exc:
+            if exc.errno != errno.ENAMETOOLONG or prefix == ".scribe":
+                raise
+            # An output's name near the length limit leaves no room for the suffix.
+            prefix = ".scribe"
+    raise FileExistsError(errno.EEXIST, "no free temporary name", str(target.parent))
+
+
+def _has_access_acl(file: int | Path) -> bool:
+    """Whether `file` carries a POSIX access ACL, which can let in whom its mode does not show."""
+    if sys.platform != "linux":
+        return False
+    try:
+        os.getxattr(file, "system.posix_acl_access")
+    except OSError as exc:
+        if exc.errno in {errno.ENODATA, errno.ENOTSUP}:
+            return False
+        raise
+    return True
+
+
+def _same_access(descriptor: int, existing: os.stat_result, target: Path) -> bool:
+    """Whether the new file at `descriptor` lets in whom the file at `target` does, mode aside."""
+    made = os.fstat(descriptor)
+    return (
+        (made.st_uid, made.st_gid) == (existing.st_uid, existing.st_gid)
+        and not _has_access_acl(descriptor)
+        and not _has_access_acl(target)
+    )
+
+
+def _rewrite(path: Path, text: str, existing: os.stat_result | None) -> None:
+    """Write `text` into the file at `path` itself, which `existing` describes.
+
+    A write that fails puts the file's bytes and times back: call-sweep counts
+    an output newer than its recording as done.
+    """
+    if existing is None:
+        path.write_text(text, encoding="utf-8")
+        return
+    previous = path.read_bytes()
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError:
+        path.write_bytes(previous)
+        os.utime(path, ns=(existing.st_atime_ns, existing.st_mtime_ns))
+        raise
+
+
+def _write_artifact(path: Path, text: str) -> None:
+    """Write `text` over `path` whole: a write that fails leaves `path` as it was."""
+    try:
+        existing: os.stat_result | None = path.stat()
+    except FileNotFoundError:
+        existing = None
+    # A FIFO or a device takes the text as a stream, which replacing it would end.
+    if existing is not None and not stat.S_ISREG(existing.st_mode):
+        path.write_text(text, encoding="utf-8")
+        return
+    # A link keeps pointing where it did; its target takes the text.
+    target = _destination(path)
+    if existing is not None:
+        # A rename never asks whether the file itself may be written, as a write does.
+        os.close(os.open(target, os.O_WRONLY))
+    # No more readable while it fills than the file it replaces; a new one takes the umask.
+    mode = 0o666 if existing is None else stat.S_IMODE(existing.st_mode) & 0o777
+    try:
+        descriptor, temporary = _new_sibling(target, mode)
+    except PermissionError:
+        # A directory that takes no new file can still hold a writable output.
+        _rewrite(target, text, existing)
+        return
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            replacing = existing is None or _same_access(descriptor, existing, target)
+            if replacing:
+                handle.write(text)
+        if not replacing:
+            # A new file cannot take another owner's or group's place, or an ACL's.
+            _rewrite(target, text, existing)
+            return
+        if existing is not None:
+            temporary.chmod(stat.S_IMODE(existing.st_mode))
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _write_turn_artifacts(
     plan: OutputPlan,
     directory: Path,
@@ -1409,17 +1541,17 @@ def _write_turn_artifacts(
 ) -> None:
     try:
         if Format.json in formats:
-            built.dump(plan[Format.json])
+            _write_artifact(plan[Format.json], built.model_dump_json(indent=2) + "\n")
         if Format.md in formats:
-            plan[Format.md].write_text(to_markdown(built), encoding="utf-8")
+            _write_artifact(plan[Format.md], to_markdown(built))
         if Format.srt in formats:
-            plan[Format.srt].write_text(to_srt(built), encoding="utf-8")
+            _write_artifact(plan[Format.srt], to_srt(built))
         if Format.vtt in formats:
-            plan[Format.vtt].write_text(to_vtt(built), encoding="utf-8")
+            _write_artifact(plan[Format.vtt], to_vtt(built))
         if relabeled is not None:
-            plan[_SPEAKERS_SIDECAR].write_text(
+            _write_artifact(
+                plan[_SPEAKERS_SIDECAR],
                 _speakers_metadata(*relabeled, words=words, naming=naming),
-                encoding="utf-8",
             )
     except OSError as exc:
         _fail(InputValidationError(f"cannot write artifacts to {directory}: {exc}"))
