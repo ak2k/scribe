@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import stat
 from collections import Counter
 from typing import TYPE_CHECKING
 
@@ -893,6 +895,30 @@ def test_fill_that_cannot_write_its_result_exits_two(
     assert (result.exit_code, result.stdout) == (2, "")
     out = tmp_path / "board.filled.json"
     assert result.stderr == f"scribe: cannot write transcript to {out}: disk full\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_fill_with_an_out_that_is_a_fifo_with_no_reader_exits_2_not_a_hang(
+    tmp_path: Path,
+) -> None:
+    own, reference = _files(tmp_path)
+    out = tmp_path / "filled.json"
+    os.mkfifo(out)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(20)
+    try:
+        result = runner.invoke(app, ["fill", str(own), str(reference), "--out", str(out)])
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert stat.S_ISFIFO(out.lstat().st_mode)
 
 
 def test_a_second_fill_keeps_the_first_fills_spans_in_its_record() -> None:
