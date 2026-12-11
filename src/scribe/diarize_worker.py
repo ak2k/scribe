@@ -40,6 +40,7 @@ _RATE = 16000
 _DIGITS = 3
 # The Hub's answer to no token, a rejected one, or one whose account has not accepted the terms.
 _REFUSED = (401, 403)
+_SERVER_ERROR = 500  # the first status that is the Hub failing, not the Hub answering
 # Where scribe hands this worker the Hugging Face token: scribe.diarizer.TOKEN_NAMES.
 TOKEN_NAMES = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_TOKEN_PATH")
 
@@ -76,7 +77,9 @@ def _load_failure(exc: HfHubHTTPError | LocalEntryNotFoundError, model: str, rev
             f"`hf auth login`, must hold a token whose account accepted its terms at "
             f"https://hf.co/{model}"
         )
-    if isinstance(exc, LocalEntryNotFoundError):
+    # Without an answer, or with the Hub's 5xx, the Hub could not be reached; a 4xx
+    # (429, 404) came from the Hub itself and is named below.
+    if isinstance(exc, LocalEntryNotFoundError) and (status is None or status >= _SERVER_ERROR):
         return (
             f"{where}: it is not in the Hugging Face cache, and the Hub is unreachable "
             f"({type(exc).__name__})"
