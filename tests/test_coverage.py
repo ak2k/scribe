@@ -885,10 +885,10 @@ def test_fill_that_cannot_write_its_result_exits_two(
 ) -> None:
     own, reference = _files(tmp_path)
 
-    def refuse(self: Transcript, path: Path) -> None:
+    def refuse(transcript: Transcript, path: Path, fifo: int | None) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(Transcript, "dump", refuse)
+    monkeypatch.setattr("scribe.cli._dump", refuse)
 
     result = runner.invoke(app, ["fill", str(own), str(reference)])
 
