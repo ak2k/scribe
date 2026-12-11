@@ -492,6 +492,9 @@ def transcribe(
                 raise InputValidationError(
                     f"cannot write transcript to {plan['--out']}: {exc}"
                 ) from exc
+            # Told again after: a FIFO put at the path during the write took the transcript.
+            if cross_check and kept is None:
+                kept = _kept_as_is(plan["--out"])
         except AppError as exc:
             _fail(exc)
 
