@@ -2342,3 +2342,39 @@ def test_call_sweep_finishes_again_a_republished_call_whose_mic_is_older_than_it
 
     assert swept.exit_code == 0, swept.output
     assert transcribed == [mic, far, mic, far]
+
+
+def test_call_sweep_finishes_again_a_call_whose_published_mic_was_replaced_after_its_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(rec)
+    before = time.time_ns() - 3600 * 10**9
+    os.utime(mic, ns=(before, before))
+    mic, _far = publish(mic, far, out, run=ffprobe())
+    published = time.time_ns() - 60 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    stamp = published + 10**9
+    for suffix in (".merged.json", ".merged.md"):
+        output = mic.with_suffix(suffix)
+        output.write_text("{}")
+        os.utime(output, ns=(stamp, stamp))
+    # New bytes over the published mic: its md5 is no longer the receipt's.
+    mic.write_bytes(b"corrected recording")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+    # The rerun's steps write both outputs again after the corrected mic, so it is finished now.
+    for suffix in (".merged.json", ".merged.md"):
+        mic.with_suffix(suffix).write_text("{}")
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(calls) == 4
