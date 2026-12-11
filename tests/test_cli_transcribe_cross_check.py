@@ -21,7 +21,7 @@ from scribe.cli import app
 from scribe.errors import InputValidationError
 from scribe.outputs import sibling
 from scribe.parakeet import ParakeetMlx
-from scribe.schema import Transcript, Word
+from scribe.schema import Engine, Source, Transcript, Word
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -640,6 +640,33 @@ def test_a_fifo_put_at_out_once_the_run_looked_gets_the_transcript_and_is_not_cr
     assert Transcript.model_validate_json(sent).text == "Hello there. Bye."
     skipped = f"scribe: not cross-checking: {fifo} is not a regular file"
     assert skipped in result.stderr.splitlines(), result.stderr
+
+
+def test_the_out_writer_says_to_leave_a_fifo_put_at_out_during_its_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_out = cli._write_out  # pyright: ignore[reportPrivateUsage]  # the helper under test
+    written = cli._dump  # pyright: ignore[reportPrivateUsage]  # wraps the writer it calls
+    source, engine = Source(kind="audio", ref="clip.wav"), Engine(name="xai-stt")
+    transcript = Transcript(source=source, engine=engine, text="Hello.")
+    fifo = tmp_path / "out.json"
+    readers: list[int] = []
+
+    def fifo_then_dump(value: Transcript, path: Path, held: int | None) -> None:
+        os.mkfifo(path)
+        readers.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+        written(value, path, held)
+
+    monkeypatch.setattr(cli, "_dump", fifo_then_dump)
+    try:
+        kept = write_out(transcript, fifo, cross_check=True)
+        sent = b"".join(iter(partial(os.read, readers[0], 65536), b""))
+    finally:
+        for reader in readers:
+            os.close(reader)
+
+    assert kept == f"{fifo} is not a regular file"
+    assert Transcript.model_validate_json(sent) == transcript
 
 
 def test_the_skip_line_names_the_fifo_out_as_it_is_spelled_on_one_line(
