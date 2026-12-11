@@ -391,6 +391,20 @@ def test_a_file_at_the_temporary_name_is_left_alone(tmp_path: Path, mode: int) -
     assert occupant.read_text(encoding="utf-8") == "unrelated\n"
 
 
+def test_a_link_through_a_missing_directory_exits_two(tmp_path: Path) -> None:
+    staged = _staged(tmp_path)
+    link = tmp_path / "transcript_two_speakers.md"
+    # The kernel cannot pass through the missing "retired", so no write goes through the link.
+    link.symlink_to(Path("retired", "..", "notes.md"))
+
+    result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+
+    assert result.exit_code == 2, result.output
+    assert "cannot write artifacts" in result.stderr
+    assert link.is_symlink()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [staged.name, link.name]
+
+
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:
     staged = _staged(tmp_path)
     out = tmp_path / "read-only"

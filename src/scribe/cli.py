@@ -1363,6 +1363,23 @@ def _folded(name: str) -> str:
 
 
 _SIBLING_ATTEMPTS = 100
+# Linux's MAXSYMLINKS: the links one path lookup follows.
+_MAX_LINKS = 40
+
+
+def _destination(path: Path) -> Path:
+    """The file a write through `path` lands on, found as the kernel finds it.
+
+    Raises:
+        OSError: A directory on the way is missing, or the links loop.
+
+    """
+    for _ in range(_MAX_LINKS):
+        if not path.is_symlink():
+            # Strict: the kernel cannot pass a missing directory that a ".." follows.
+            return path.parent.resolve(strict=True) / path.name
+        path = path.parent / path.readlink()
+    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
 
 
 def _new_sibling(target: Path) -> tuple[int, Path]:
@@ -1393,7 +1410,7 @@ def _new_sibling(target: Path) -> tuple[int, Path]:
 def _write_whole(path: Path, text: str) -> None:
     """Write `text` over `path` whole: a write that fails leaves `path` as it was."""
     # A link keeps pointing where it did; its target takes the text.
-    target = path.resolve()
+    target = _destination(path)
     try:
         descriptor, temporary = _new_sibling(target)
     except PermissionError:
