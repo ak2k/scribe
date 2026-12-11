@@ -429,6 +429,23 @@ def test_out_names_the_file_written(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert Transcript.load(out).words == SAMPLE_WORDS
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS file names are always UTF-8")
+def test_an_audio_name_that_is_not_utf8_exits_two_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _swap(monkeypatch, _backend(FakeParakeet()))
+    # The byte decodes to a lone surrogate, which the transcript's source path
+    # cannot carry into UTF-8 JSON.
+    clip = Path(os.fsdecode(os.fsencode(tmp_path) + b"/\xffclip.wav"))
+    clip.write_bytes(b"pretend this is audio")
+
+    result = runner.invoke(app, ["parakeet", str(clip)])
+
+    assert (result.exit_code, result.stdout) == (2, ""), result.exception
+    errors = [line for line in result.stderr.splitlines() if line.startswith("scribe:")]
+    assert len(errors) == 1, result.stderr
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
 def test_a_read_only_output_is_refused_before_spawning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
