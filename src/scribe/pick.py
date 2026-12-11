@@ -115,11 +115,35 @@ _CLIPPED_AT = re.compile(
     r"(?<![\w'\u2018\u2019])(['\u2018\u2019]+)(?ai:(cause|cos|em|til))"
     r"(?=(['\u2018\u2019]*))(?!['\u2018\u2019]*\w)"
 )
-# `digitize` leaves ordinals as written, so "1st" and "first" would differ.
-_ORDINALS = {
-    "1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth",
-    "6th": "sixth", "7th": "seventh", "8th": "eighth", "9th": "ninth", "10th": "tenth",
-}
+# `digitize` leaves ordinals as written, so "1st" and "first" would differ. The table runs through
+# "99th", where "21st" reads as the two words "twenty first".
+_ORDINAL_TO_19 = (
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
+    "eighteenth", "nineteenth",
+)
+_TENS_ORDINAL = (
+    "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth",
+    "ninetieth",
+)
+_TENS_CARDINAL = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd"}
+_FIRST_TENS = 2  # "20th" is the first ordinal written as tens and ones
+
+
+def _ordinal_row(number: int) -> tuple[str, str]:
+    tens, ones = divmod(number, 10)
+    suffix = "th" if tens == 1 else _ORDINAL_SUFFIX.get(ones, "th")
+    if tens < _FIRST_TENS:
+        words = _ORDINAL_TO_19[number - 1]
+    elif ones == 0:
+        words = _TENS_ORDINAL[tens - _FIRST_TENS]
+    else:
+        words = f"{_TENS_CARDINAL[tens - _FIRST_TENS]} {_ORDINAL_TO_19[ones - 1]}"
+    return f"{number}{suffix}", words
+
+
+_ORDINALS = dict(map(_ordinal_row, range(1, 100)))
 # fmt: on
 _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "oh", "like"}
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
