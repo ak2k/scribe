@@ -814,7 +814,7 @@ def test_a_keyterm_file_line_with_a_zero_width_character_is_named_by_its_number_
 def test_a_transcript_write_that_fails_partway_leaves_the_previous_out_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _stub_client(monkeypatch)
+    calls = _stub_client(monkeypatch)
     clip = _clip(tmp_path)
     folder = tmp_path / "out"
     folder.mkdir()
@@ -833,7 +833,12 @@ def test_a_transcript_write_that_fails_partway_leaves_the_previous_out_whole(
         signal.signal(signal.SIGXFSZ, handler)
 
     assert result.exit_code == 2, result.output
-    assert f"cannot write transcript to {out}" in result.output
+    # The upload ran and the cap's error is named: the write itself failed, not a check before it.
+    assert len(calls) == 2
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"[Errno {errno.EFBIG}] {os.strerror(errno.EFBIG)}\n"
+    )
     assert out.read_text() == "previous\n"
     assert [path.name for path in folder.iterdir()] == [out.name]
 
