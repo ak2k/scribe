@@ -2488,3 +2488,22 @@ def test_call_sweep_leaves_no_earlier_words_beside_the_note_of_a_mic_replaced_wi
 
     assert again.exit_code == 0, again.output
     assert len(transcribed) == 4
+
+
+def test_call_sweep_renders_the_words_of_a_replaced_mic_once_with_the_real_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert mic.with_suffix(".merged.md").read_text() == "CORRECTED"
+    assert _holding(out, b"ORIGINAL") == []
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(transcribed) == 4
