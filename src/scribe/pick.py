@@ -1207,9 +1207,10 @@ def _params(
 def _row(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> tuple[float, float, str, str]:
     """Return a spot's pick_record row but its side: start, end, transcript and reference words."""
     held = said[spot.transcript.start : spot.transcript.stop]
+    # A word can end before it starts; the row still ends no earlier than it starts.
     return (
         held[0].start,
-        max(word.end for word in held),
+        max(held[0].start, *(word.end for word in held)),
         _joined(held),
         _joined(heard[spot.reference.start : spot.reference.stop]),
     )
