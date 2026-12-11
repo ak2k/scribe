@@ -17,7 +17,8 @@ Batch transcription costs $0.10 per audio hour. `--out` picks the path,
 `--language ""` drops number formatting, `--no-diarize` drops speaker ids.
 `--vad-threshold` sets xAI's voice-activity gate from 0 to 1; the default, 0,
 turns it off, because the API's own default of 0.5 skipped long stretches of
-clear speech.
+clear speech. Without `--vote`, a write that fails
+partway (a full disk) leaves a regular `--out` file as it was.
 
 `--vote` adds two engines, Parakeet TDT v3 run locally and Gemini, and changes
 or adds a word of xAI's only where both agree. Three or more words added in a

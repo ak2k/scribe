@@ -483,7 +483,8 @@ def transcribe(
             # Told before the write: a FIFO's reader can remove its name once it has read.
             kept = _kept_as_is(plan["--out"]) if cross_check else None
             try:
-                transcript.dump(plan["--out"])
+                # Whole for a regular file; a FIFO is written through, as it was.
+                _dump(transcript, plan["--out"], None)
             # ValueError too: `model_dump_json` raises PydanticSerializationError, a
             # ValueError, on upstream text that UTF-8 cannot encode.
             except (OSError, ValueError) as exc:
@@ -1813,7 +1814,8 @@ def _write_whole(text: str, path: Path) -> int | None:
     Returns None, or, replacing nothing, an open special file found at `path` after the write.
     """
     target = path.resolve()
-    temporary = target.with_name(f".{target.name}.{secrets.token_hex(8)}")
+    # Not named for `target`: a name near the limit would have no room for a longer one.
+    temporary = target.with_name(f".{secrets.token_hex(8)}")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:

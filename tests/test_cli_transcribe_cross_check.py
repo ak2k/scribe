@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, NoReturn
 import pytest
 from typer.testing import CliRunner
 
-from scribe import gaps, parakeet
+from scribe import cli, gaps, parakeet
 from scribe.cli import app
 from scribe.errors import InputValidationError
 from scribe.outputs import sibling
@@ -591,15 +591,15 @@ def test_a_fifo_out_whose_reader_removes_it_once_written_is_not_cross_checked(
 ) -> None:
     calls = _setup(monkeypatch)
     fifo = tmp_path / "out.json"
-    dump = Transcript.dump
+    written = cli._dump  # pyright: ignore[reportPrivateUsage]  # wraps the writer under test
 
-    def dump_then_remove(self: Transcript, path: Path) -> None:
-        dump(self, path)
+    def dump_then_remove(transcript: Transcript, path: Path, held: int | None) -> None:
+        written(transcript, path, held)
         # The reader holds its end open and removes the name it no longer needs.
         if path == fifo:
             path.unlink()
 
-    monkeypatch.setattr(Transcript, "dump", dump_then_remove)
+    monkeypatch.setattr(cli, "_dump", dump_then_remove)
 
     result, sent = _transcribe_to_fifo(tmp_path, fifo)
 
