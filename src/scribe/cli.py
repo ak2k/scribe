@@ -10,6 +10,7 @@ import io
 import json
 import math
 import os
+import secrets
 import stat
 import sys
 import tempfile
@@ -1792,9 +1793,36 @@ def _proven_outputs(plan: OutputPlan) -> Generator[Mapping[str, int]]:
             os.close(descriptor)
 
 
+def _is_plain(path: Path) -> bool:
+    """True when `path` is absent or a regular file, so a swapped-in copy may replace it."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError:
+        return True
+
+
+def _write_whole(text: str, path: Path) -> None:
+    """Write `text` over `path` whole: a write that fails leaves `path` as it was."""
+    target = path.resolve()
+    temporary = target.with_name(f".{target.name}.{secrets.token_hex(8)}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            with suppress(FileNotFoundError):
+                # The umask's mode would otherwise replace the file's own.
+                os.fchmod(descriptor, stat.S_IMODE(target.stat().st_mode))
+            stream.write(text)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _dump(transcript: Transcript, path: Path, fifo: int | None) -> None:
     """Write `transcript` to `path` as Transcript.dump does, through `fifo` if one is held."""
     text = transcript.model_dump_json(indent=2) + "\n"
+    if fifo is None and _is_plain(path):
+        _write_whole(text, path)
+        return
     # Non-blocking: a FIFO put at `path` during the run may have no reader.
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NONBLOCK
     descriptor = os.open(path, flags, 0o666) if fifo is None else fifo

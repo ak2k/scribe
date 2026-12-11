@@ -658,6 +658,24 @@ def test_a_merge_write_that_fails_partway_leaves_the_previous_output_whole(
     )
 
 
+def test_a_merge_over_an_existing_output_keeps_its_mode_and_leaves_no_temporary_file(
+    tmp_path: Path,
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    written = tmp_path / "call.mic.merged.json"
+    written.write_text("previous\n")
+    written.chmod(0o640)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert result.exit_code == 0, result.output
+    assert stat.S_IMODE(written.stat().st_mode) == 0o640
+    assert written.read_text() != "previous\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        [mic.name, app_path.name, written.name]
+    )
+
+
 def test_the_readme_says_a_failed_merge_write_leaves_the_output_as_it_was() -> None:
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     flat = " ".join(readme.split())
