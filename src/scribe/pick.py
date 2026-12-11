@@ -156,7 +156,13 @@ _SPLIT_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
-_DIGIT_ORDINAL = re.compile(r"(?ai)\b\d+(?:st|nd|rd|th)\b")
+_IN_DIGITS = {words: digits for digits, words in _ORDINALS.items()}
+_WORD_ORDINAL = re.compile(
+    rf"(?i)\b(?:({'|'.join(_TENS_CARDINAL)})[\s\u2010\u2011-]+({'|'.join(_ORDINAL_TO_19[:9])})"
+    rf"|({'|'.join((*_ORDINAL_TO_19, *_TENS_ORDINAL))}))\b"
+)
+# The unit separator, which no word holds and `_WORD_ORDINAL` reads as a space.
+_WORD_APART = "\x1f"
 
 
 @dataclass(frozen=True)
@@ -306,12 +312,14 @@ def _parts(token: str) -> list[str]:
     return _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
 
 
-def _written_out(said: Sequence[str]) -> list[str]:
-    """Write each ordinal in digits through "99th" as its words: "21st" as "twenty first"."""
-    return [
-        _DIGIT_ORDINAL.sub(lambda found: _ORDINALS.get(found[0].lower(), found[0]), text)
-        for text in said
-    ]
+def _in_digits(said: Sequence[str]) -> list[str]:
+    """Write each ordinal in words through "ninety-ninth" in digits: "twenty", "first" as "21st"."""
+    # Each word led by the separator splits back out as one, and an empty reading stays empty.
+    joined = _WORD_ORDINAL.sub(
+        lambda found: _IN_DIGITS[(found[3] or f"{found[1]} {found[2]}").lower()],
+        "".join(_WORD_APART + text for text in said),
+    )
+    return joined.split(_WORD_APART)[1:]
 
 
 def _spoken_whole(text: str) -> tuple[list[str], list[bool]]:
@@ -458,10 +466,10 @@ def alike(
 ) -> bool:
     """Whether two readings between the same matched tokens say the same, as spots compare them."""
     # A count stays a word before an ordinal in words ("two twelfth") and is read as a number before
-    # one in digits ("2 12th"), so readings are compared as written and with every ordinal written
-    # out: "two 12th" is "two twelfth" and also "2 twelfth".
+    # one in digits ("2 12th"), so readings are also compared with every ordinal in digits, as one
+    # token the number reader joins to no time or year ("two twenty first" reads as "2:20 first").
     return _alike(first, second, before, after) or _alike(
-        *(_written_out(side) for side in (first, second, before, after))
+        *(_in_digits(side) for side in (first, second, before, after))
     )
 
 

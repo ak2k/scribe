@@ -1108,3 +1108,32 @@ def test_an_ordinal_after_a_count_in_digits_or_words_is_no_spot() -> None:
         [[], [], [], [], [Spot(range(3, 4), range(3, 5))]],
         [[], [], [], [], [Spot(range(3, 5), range(3, 4))]],
     )
+
+
+def test_an_ordinal_in_digits_after_a_count_against_a_time_or_year_is_a_spot() -> None:
+    # "two 21st" is said "two twenty first", which also reads as the time "2:20 first": in words
+    # alone it reads either way.
+    rows = [
+        ("the two 21st graders", "the 2:20 first graders"),
+        ("the twenty 22nd regiment", "the 2020 second regiment"),
+        ("the twenty 21st-place finishers", "the two thousand twenty um first-place finishers"),
+        ("the two twenty first graders", "the 2:20 1st graders"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == (
+        [
+            [Spot(range(1, 3), range(1, 3))],
+            [Spot(range(1, 3), range(1, 3))],
+            [Spot(range(1, 3), range(1, 6))],
+            [],
+        ],
+        [
+            [Spot(range(1, 3), range(1, 3))],
+            [Spot(range(1, 3), range(1, 3))],
+            [Spot(range(1, 6), range(1, 3))],
+            [],
+        ],
+    )
