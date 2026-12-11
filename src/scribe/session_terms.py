@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import fcntl
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -126,9 +127,11 @@ class SessionRecord(BaseModel):
     cwd: str
     updated: AwareDatetime
     ranked: AwareDatetime | None = None
-    # When the newest operator prompt the tail held at this hook was written; None when it
-    # held none. The next hook compares it to tell a prompt it already held from a repeat.
+    # When the newest operator prompt the tail held at this hook was written, and a digest of
+    # its text, as two prompts can share a time; None when it held none. The next hook
+    # compares them to tell a prompt it already held from a repeat.
     prompt_at: AwareDatetime | None = None
+    prompt_key: str | None = None
     entrypoint: str | None = None
     terms: list[TermCount]
     # Newest first; a title record can fall out of the tail, so both carry over.
@@ -465,6 +468,10 @@ def _read_transcript(lines: list[str]) -> _Transcript:
     return found
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode(errors="backslashreplace")).hexdigest()
+
+
 def _rank(
     tallies: Counter[str], seen: dict[str, datetime], order: dict[str, int]
 ) -> list[TermCount]:
@@ -517,21 +524,22 @@ def _session_record(
         current = when if when is not None else current
         texts.append((current, text))
     # The hook runs async, so the tail may already hold the prompt it was given: the hook's
-    # copy counts, at `now`, and the tail's is blanked. A tail prompt stamped as at the previous
-    # hook is a copy it already held, so a repeat of its text is a new prompt: nothing is blanked.
-    held = previous.prompt_at if previous is not None else None
+    # copy counts, at `now`, and the tail's is blanked. A tail prompt with the time and text the
+    # previous hook held is a copy it already held, so a repeat of it is new: nothing is blanked.
+    held = (previous.prompt_at, previous.prompt_key) if previous is not None else (None, None)
+    tail = (found.prompt_when, None if found.prompt is None else _digest(found.prompt))
     if (
         hook.prompt is not None
         and hook.prompt == found.prompt
         and found.prompt_at is not None
-        and (found.prompt_when is None or found.prompt_when != held)
+        and (found.prompt_when is None or tail != held)
     ):
         texts[found.prompt_at] = (texts[found.prompt_at][0], "")
     # A late Stop hook can read the next prompt before that prompt's own hook runs, so the
     # record keeps the tail's stamp only at that prompt's own hook or once a hook ran after it.
-    stamp = found.prompt_when
+    stamp = tail
     if hook.prompt != found.prompt and (
-        previous is None or (stamp is not None and stamp > previous.updated)
+        previous is None or (tail[0] is not None and tail[0] > previous.updated)
     ):
         stamp = held
     texts.append((now, hook.prompt or ""))
@@ -572,7 +580,8 @@ def _session_record(
         cwd=hook.cwd,
         updated=now,
         ranked=ranked,
-        prompt_at=stamp,
+        prompt_at=stamp[0],
+        prompt_key=stamp[1],
         entrypoint=found.entrypoint or (previous.entrypoint if previous is not None else None),
         terms=_rank(tallies, seen, order),
         custom_titles=_recent(found.custom_titles, previous.custom_titles if previous else []),

@@ -1639,6 +1639,24 @@ def test_a_prompt_already_in_the_tail_counts_its_terms_once_after_an_earlier_one
     assert counts == {"kept_term": 1, "other_term": 1}
 
 
+def test_a_prompt_sharing_the_time_of_the_held_prompt_counts_its_terms_once(
+    tmp_path: Path,
+) -> None:
+    records: list[dict[str, object]] = [
+        {"type": "user", "timestamp": "2026-10-05T11:00:00Z", "origin": _HUMAN, "message": m}
+        for m in ({"content": "see other_term"}, {"content": "see kept_term"})
+    ]
+    _transcript(tmp_path, records[:1])
+    _hook_counts(tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=1), "see other_term")
+    _transcript(tmp_path, records)
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=2), "see kept_term"
+    )
+
+    assert counts == {"kept_term": 1, "other_term": 1}
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:
