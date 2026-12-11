@@ -845,3 +845,58 @@ def test_the_readme_says_a_failed_transcript_write_leaves_the_out_as_it_was() ->
         "Without `--vote`, a write that fails partway (a full disk) leaves a regular `--out` "
         "file as it was." in flat
     )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
+def test_a_regular_out_in_a_folder_that_takes_no_new_file_exits_two_before_the_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    out = folder / "clip.transcript.json"
+    out.write_text("previous\n")
+    folder.chmod(0o555)
+    try:
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)]
+        )
+    finally:
+        folder.chmod(0o755)
+
+    assert result.exit_code == 2, result.output
+    assert calls == [{"api_key": "key-from-the-environment"}]
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"cannot add a file to {folder}: Permission denied\n"
+    )
+    assert out.read_text() == "previous\n"
+    assert [path.name for path in folder.iterdir()] == [out.name]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_in_a_folder_that_takes_no_new_file_gets_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    fifo = folder / "out.json"
+    os.mkfifo(fifo)
+    folder.chmod(0o555)
+    # Without an open reader, the command's open of the FIFO for writing fails.
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--no-cross-check", "--out", str(fifo)]
+        )
+        sent = os.read(reader, 1 << 16)
+    finally:
+        os.close(reader)
+        folder.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert Transcript.model_validate_json(sent).text.startswith("In the beginning")

@@ -474,6 +474,7 @@ def transcribe(
                 typer.echo(str(voted))
                 return
             plan = plan_outputs({"--out": destination}, inputs)
+            _prove_room(plan["--out"])
             # The hash and the upload read the file separately, so a file that
             # changes between them (or between upload retries) is sent as bytes the
             # recorded digest does not describe: it names the bytes read here.
@@ -526,6 +527,23 @@ def _kept_as_is(out: Path) -> str | None:
     except OSError as exc:
         return f"cannot look up {shown}: {exc}"
     return None if stat.S_ISREG(mode) else f"{shown} is not a regular file"
+
+
+def _prove_room(out: Path) -> None:
+    """Refuse, before the upload, an `out` whose folder cannot take the file a whole write adds."""
+    # A FIFO or a device is written through and adds no file.
+    if _kept_as_is(out) is not None:
+        return
+    folder = out.resolve().parent
+    try:
+        handle, probe = tempfile.mkstemp(prefix=".", dir=folder)
+        os.close(handle)
+        Path(probe).unlink()
+    except OSError as exc:
+        # The error's own text names the probe, a file nobody asked for.
+        raise InputValidationError(
+            f"cannot write transcript to {out}: cannot add a file to {folder}: {exc.strerror}"
+        ) from exc
 
 
 def _replace(transcript: Transcript, path: Path) -> None:
