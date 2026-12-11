@@ -248,6 +248,28 @@ def test_a_lone_surrogate_in_a_reply_ends_in_a_documented_exit_not_a_traceback(
     assert not out.exists()
 
 
+def test_a_reply_utf8_cannot_encode_exits_2_saying_it_cannot_write_the_out_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fakes(monkeypatch)
+    body = rb'{"text": "a\ud800b", "duration": 9.0, "words": []}'
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        request.read()
+        return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+
+    monkeypatch.setattr("scribe.cli.XaiStt", partial(XaiStt, transport=httpx.MockTransport(answer)))
+    transcript, audio = _meeting(tmp_path)
+    out = tmp_path / "meeting.recheck.json"
+
+    result = _invoke(transcript, audio, out)
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"scribe: cannot write {out}: "), result.stderr
+    assert result.stdout == ""
+    assert not out.exists()
+
+
 def test_no_spans_writes_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _fakes(monkeypatch)
     transcript, audio = _meeting(tmp_path, fills=(), unresolved=())
