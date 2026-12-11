@@ -577,6 +577,29 @@ def test_a_link_that_names_a_directory_is_not_written_as_a_file(tmp_path: Path, 
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([staged.name, "hop", link.name])
 
 
+def test_an_output_forty_links_away_is_written_through_them(tmp_path: Path) -> None:
+    if sys.platform != "linux":
+        pytest.skip("macOS follows at most 32 links in one lookup")
+    staged = _staged(tmp_path)
+    store = tmp_path / "store"
+    store.mkdir()
+    target = store / "notes.md"
+    target.write_text("previous\n", encoding="utf-8")
+    # Linux follows 40 links in one lookup: the chain and the output's own link.
+    reached = target
+    for index in range(39):
+        link = store / f"link{index}"
+        link.symlink_to(reached)
+        reached = link
+    (tmp_path / "transcript_two_speakers.md").symlink_to(reached)
+
+    result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+
+    assert result.exit_code == 0, result.output
+    assert "Speaker 1" in target.read_text(encoding="utf-8")
+    assert (tmp_path / "transcript_two_speakers.md").is_symlink()
+
+
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:
     staged = _staged(tmp_path)
     out = tmp_path / "read-only"

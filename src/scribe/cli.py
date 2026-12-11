@@ -1373,7 +1373,8 @@ def _destination(path: Path) -> Path:
 
     """
     directory = False
-    for _ in range(_MAX_LINKS):
+    # One look more than the links followed: the last link's target is checked too.
+    for _ in range(_MAX_LINKS + 1):
         if not path.is_symlink():
             if directory:
                 raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
