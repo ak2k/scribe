@@ -2592,7 +2592,9 @@ def parakeet(
         transcript = backend.transcribe(audio_path, source=source)
         try:
             transcript.dump(plan["--out"])
-        except OSError as exc:
+        # ValueError too: `model_dump_json` raises PydanticSerializationError, a
+        # ValueError, on a source path UTF-8 cannot encode.
+        except (OSError, ValueError) as exc:
             raise InputValidationError(
                 f"cannot write transcript to {plan['--out']}: {exc}"
             ) from exc
