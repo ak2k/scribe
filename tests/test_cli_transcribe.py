@@ -808,3 +808,40 @@ def test_a_keyterm_file_line_with_a_zero_width_character_is_named_by_its_number_
         assert f"{terms}:2: holds an invisible zero-width character" in result.output
         assert "quarterly" not in result.output
     assert calls == []
+
+
+def test_a_transcript_write_that_fails_partway_leaves_the_previous_out_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    folder = tmp_path / "out"
+    folder.mkdir()
+    out = folder / "clip.transcript.json"
+    out.write_text("previous\n")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    # Ignored, SIGXFSZ turns a write past the cap into EFBIG, as a full disk fails a write.
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)]
+        )
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot write transcript to {out}" in result.output
+    assert out.read_text() == "previous\n"
+    assert [path.name for path in folder.iterdir()] == [out.name]
+
+
+def test_the_readme_says_a_failed_transcript_write_leaves_the_out_as_it_was() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    flat = " ".join(readme.split())
+
+    assert (
+        "Without `--vote`, a write that fails partway (a full disk) leaves a regular `--out` "
+        "file as it was." in flat
+    )
