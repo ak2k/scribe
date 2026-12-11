@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import stat
 from dataclasses import dataclass
@@ -122,7 +123,23 @@ def unrendered(job: Unfinished) -> bool:
 
 
 def _merged(job: Unfinished) -> bool:
-    return finished(job.mic.with_suffix(".merged.md"), job.mic, job.receipt)
+    output = job.mic.with_suffix(".merged.md")
+    return finished(output, job.mic, job.receipt) and not aliased(job, output)
+
+
+def aliased(job: Unfinished, output: Path) -> str | None:
+    """Return "MIC" or "APP" when `output` is the same file as that stem of `job`, else None.
+
+    A link at the path of a step's output makes the recording the output, newer than the receipt
+    when the recorder's clock ran ahead; such an output is never a step's, so no step runs for it.
+    """
+    for label, stem in (("MIC", job.mic), ("APP", job.app)):
+        try:
+            if output.samefile(stem):
+                return label
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
@@ -130,9 +147,32 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
 
     It is newer than `receipt` when the call has one, else newer than `mic`: a mic stem whose
     recorder clock ran ahead keeps that mtime through publish, and a call published again
-    after its outputs has a receipt newer than they are.
+    after its outputs has a receipt newer than they are. With a receipt, a `mic` newer than
+    `output` counts only when its md5 is still the receipt's: a mic replaced after the outputs
+    has new bytes, a mic whose clock ran ahead has the same. An unreadable receipt or mic is
+    not finished.
     """
-    return _newer(output, mic if receipt is None else receipt)
+    if receipt is None:
+        return _newer(output, mic)
+    if not _newer(output, receipt):
+        return False
+    try:
+        if mic.stat().st_mtime_ns <= output.stat().st_mtime_ns:
+            return True
+        ticket = Receipt.model_validate_json(receipt.read_bytes())
+        return _md5(mic) == ticket.mic.md5
+    # A pydantic ValidationError is a ValueError, as is a path with a NUL.
+    except (OSError, ValueError):
+        return False
+
+
+def _md5(path: Path) -> str:
+    # md5 because the receipt records the published copy's md5, not for security.
+    digest = hashlib.new("md5", usedforsecurity=False)
+    with path.open("rb") as handle:
+        while block := handle.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _newer(path: Path, than: Path) -> bool:

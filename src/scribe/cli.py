@@ -181,6 +181,8 @@ class Format(StrEnum):
 
 
 _SUFFIXES = {Format.json: ".turns.json", Format.md: ".md", Format.srt: ".srt", Format.vtt: ".vtt"}
+# What turns writes when no --format is given, as call-finish runs it.
+_DEFAULT_FORMATS = (Format.json, Format.md)
 _SPEAKERS_SIDECAR = "speakers sidecar"
 # Distinct from 2 (nothing was run) and 3 (cleanup drift): the artifacts exist,
 # but no model call behind them succeeded.
@@ -882,7 +884,7 @@ def turns(
         None, "--out-dir", help="Where to write artifacts. Default: beside the input."
     ),
     formats: list[Format] = typer.Option(
-        [Format.json, Format.md], "--format", help="Artifact to write; repeat for more than one."
+        list(_DEFAULT_FORMATS), "--format", help="Artifact to write; repeat for more than one."
     ),
     min_turn_seconds: float = typer.Option(
         DEFAULT_MIN_TURN_SECONDS,
@@ -2868,7 +2870,8 @@ def call_finish_command(
     and runs turns on the merged file. Exits 0 when every step succeeds, or at
     once when "<mic stem>.merged.json" is a file newer than the call's
     "*.published.json" receipt, which call-sweep passes, or, with no receipt, newer
-    than the mic stem. Exits 3,
+    than the mic stem (when the mic stem is newer than that file, its md5 must still
+    be the receipt's). Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
     step when a transcript or the merged file it would write is a directory, a
     stem, or the other's path. A publish that fails
@@ -2877,7 +2880,8 @@ def call_finish_command(
     When neither transcript has words, "<mic stem>.merged.md" is written first,
     holding one line that says so, and merge then refuses with exit 2 as before:
     call-sweep reads that file as a published call finished, and still retries a
-    wordless pair whose publish failed.
+    wordless pair whose publish failed. Before that line is written, an earlier
+    recording's merged.json and the turns files call-finish wrote from it are removed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish, call_sweep  # noqa: PLC0415  # see above
@@ -2925,7 +2929,7 @@ def call_finish_command(
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
     if note is not None:
-        _mark_wordless_call(note, mic_transcript, app_transcript)
+        _mark_wordless_call(note, mic_path, app_path)
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
 
@@ -2955,19 +2959,43 @@ def _wordless_note(mic_path: Path, app_path: Path) -> Path | None:
     return note
 
 
-def _mark_wordless_call(note: Path, mic_transcript: Path, app_transcript: Path) -> None:
+def _mark_wordless_call(note: Path, mic_path: Path, app_path: Path) -> None:
     """Write `note` when neither transcript has words: call-sweep reads it as done.
 
     A call with no words never gets a merged.json or turns, so without this file call-sweep
-    would finish it again at every stop for the length of a receipt. Either transcript
-    unreadable leaves it to merge to report.
+    would finish it again at every stop for the length of a receipt. The merged.json and the
+    files call-finish's turns wrote from it go first: an earlier recording's words are in them.
+    A caption file stays, since call-finish never writes one. Either transcript unreadable, or
+    one of those files that cannot go, leaves it to merge to report.
     """
+    mic_transcript = mic_path.with_suffix(".transcript.json")
+    app_transcript = app_path.with_suffix(".transcript.json")
     try:
         if Transcript.load(mic_transcript).words or Transcript.load(app_transcript).words:
             return
     except AppError:
         return
+    merged = mic_path.with_suffix(".merged.json")
+    ends = (*(_SUFFIXES[fmt] for fmt in _DEFAULT_FORMATS), ".speakers.json")
     try:
+        # The note replaces its own path. A link goes, never what it points to.
+        earlier = {
+            f"the earlier {path.name}": path
+            for path in (merged, *(merged.with_name(f"{merged.stem}{end}") for end in ends))
+            if path != note and (path.is_symlink() or path.is_file())
+        }
+        # A stem or a transcript at one of those paths stays, and the call is not done.
+        plan_outputs(
+            earlier,
+            {
+                "MIC": mic_path,
+                "APP": app_path,
+                "the mic transcript": mic_transcript,
+                "the app transcript": app_transcript,
+            },
+        )
+        for path in earlier.values():
+            path.unlink(missing_ok=True)
         handle, name = tempfile.mkstemp(prefix=f".{note.name}.", dir=note.parent)
         os.close(handle)
         temporary = Path(name)
@@ -2977,8 +3005,9 @@ def _mark_wordless_call(note: Path, mic_transcript: Path, app_transcript: Path) 
             temporary.replace(note)
         finally:
             temporary.unlink(missing_ok=True)
-    # An unwritable note costs only a later retry; merge reports the call's own failure.
-    except OSError:
+    # A note or an earlier file that cannot be written or removed costs only a later retry;
+    # merge reports the call's own failure. RuntimeError: resolving a link that loops.
+    except (AppError, OSError, RuntimeError):
         return
 
 
@@ -3010,12 +3039,15 @@ def call_sweep_command(
     A pair of "Call * mic.mp4" and "... app.mp4" stems whose mic stem was last
     modified at least 10 min ago is finished with --to, unless the call-watch marker of
     --session says its recording is on. A "*.published.json" receipt at most 7 days
-    old whose published mic stem has no "<mic stem>.merged.md" newer than the
-    receipt is finished with its published paths. When the mic stem call-finish
-    leaves has a merged.json newer than the receipt and no merged.md newer
-    than the receipt, turns runs on that merged.json. After a stranded pair
-    publishes and its call-finish succeeds, the transcripts, merged.json and
-    merged.md a failed publish left beside it are removed. One call's failure is
+    old whose published mic stem has no done "<mic stem>.merged.md" is finished
+    with its published paths: an output counts as done when it is newer than the
+    receipt and, when the mic stem is newer than the output, the mic stem's md5 is
+    still the receipt's. When the mic stem call-finish leaves has a done
+    merged.json and no done merged.md, turns runs on that merged.json. A call whose
+    merged.json or merged.md is the same file as its mic or app stem runs no step: one
+    stderr line says "<output> is MIC" (or "is APP"). After a stranded pair publishes
+    and its call-finish succeeds, the transcripts, merged.json and merged.md a failed
+    publish left beside it are removed. One call's failure is
     logged, keeps those files, and the sweep goes on. Exits 0, or 2 when FOLDER
     cannot be listed.
     """
@@ -3053,6 +3085,21 @@ def call_sweep_command(
         # Each call-finish before this one can take minutes, in which a call can start, a stem
         # be written, or another Stop finish this call.
         if not call_sweep.due(job, now_ns=time.time_ns(), recording=recording()):
+            continue
+        # An output that is a stem is never a step's output, and a step would write through it.
+        clash = next(
+            (
+                (output, label)
+                for output in (
+                    job.mic.with_suffix(".merged.json"),
+                    job.mic.with_suffix(".merged.md"),
+                )
+                if (label := call_sweep.aliased(job, output)) is not None
+            ),
+            None,
+        )
+        if clash is not None:
+            typer.echo(f"scribe: call-sweep: {clash[0]} is {clash[1]}", err=True)
             continue
         try:
             _call_with_defaults(

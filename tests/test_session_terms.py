@@ -1566,6 +1566,158 @@ def test_a_prompt_already_in_the_tail_is_seen_last_when_the_hook_ran(tmp_path: P
     assert [(t.term, t.count, t.last_seen) for t in record.terms] == [("kept_term", 1, NOW)]
 
 
+def test_a_repeated_prompt_the_tail_does_not_hold_yet_counts_its_terms_again(
+    tmp_path: Path,
+) -> None:
+    transcript = _transcript(tmp_path, [])
+    first = NOW - timedelta(hours=1)
+
+    def hook(event: str, at: datetime, **extra: object) -> None:
+        payload = {"session_id": "s1", "hook_event_name": event, "cwd": "/x"}
+        payload |= {"transcript_path": str(transcript), **extra}
+        run_hook(json.dumps(payload).encode(), state=tmp_path, now=at, clock=lambda: at, host="b")
+
+    hook("UserPromptSubmit", first, prompt="see kept_term")
+    _said(tmp_path, "see kept_term")
+    hook("Stop", first + timedelta(minutes=1))
+    hook("UserPromptSubmit", NOW, prompt="see kept_term")
+
+    record = SessionRecord.model_validate_json(
+        (tmp_path / "terms" / "sessions" / "s1.json").read_text()
+    )
+    assert [(t.term, t.count) for t in record.terms] == [("kept_term", 2)]
+
+
+# The time of _said's first record.
+_SAID = datetime(2026, 10, 5, 11, 0, tzinfo=UTC)
+
+
+def _hook_counts(
+    tmp_path: Path, event: str, at: datetime, prompt: str | None = None
+) -> dict[str, int]:
+    payload = {"session_id": "s1", "hook_event_name": event, "cwd": "/x", "prompt": prompt}
+    payload |= {"transcript_path": str(tmp_path / "session.jsonl")}
+    run_hook(json.dumps(payload).encode(), state=tmp_path, now=at, clock=lambda: at, host="b")
+    record = SessionRecord.model_validate_json(
+        (tmp_path / "terms" / "sessions" / "s1.json").read_text()
+    )
+    return {term.term: term.count for term in record.terms}
+
+
+@pytest.mark.parametrize("earlier", [[], ["see other_term"]], ids=["first_hook", "earlier_prompt"])
+def test_a_prompt_a_stop_hook_read_before_its_own_hook_counts_its_terms_once(
+    tmp_path: Path, earlier: list[str]
+) -> None:
+    _transcript(tmp_path, [])
+    for text in earlier:
+        _hook_counts(tmp_path, "UserPromptSubmit", _SAID, text)
+    _said(tmp_path, *earlier, "see kept_term")
+    stamped = _SAID + timedelta(seconds=len(earlier))
+    # The Stop hook reads the tail after the next prompt reached it, before that prompt's hook.
+    _hook_counts(tmp_path, "Stop", stamped + timedelta(milliseconds=500))
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", stamped + timedelta(seconds=1), "see kept_term"
+    )
+
+    assert counts.get("kept_term") == 1
+
+
+def test_a_prompt_already_in_the_tail_counts_its_terms_once_after_an_earlier_one_was_held(
+    tmp_path: Path,
+) -> None:
+    _transcript(tmp_path, [])
+    _hook_counts(tmp_path, "UserPromptSubmit", _SAID, "see other_term")
+    _said(tmp_path, "see other_term")
+    _hook_counts(tmp_path, "Stop", _SAID + timedelta(milliseconds=500))
+    _said(tmp_path, "see other_term", "see kept_term")
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=2), "see kept_term"
+    )
+
+    assert counts == {"kept_term": 1, "other_term": 1}
+
+
+def test_a_prompt_sharing_the_time_of_the_held_prompt_counts_its_terms_once(
+    tmp_path: Path,
+) -> None:
+    records: list[dict[str, object]] = [
+        {"type": "user", "timestamp": "2026-10-05T11:00:00Z", "origin": _HUMAN, "message": m}
+        for m in ({"content": "see other_term"}, {"content": "see kept_term"})
+    ]
+    _transcript(tmp_path, records[:1])
+    _hook_counts(tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=1), "see other_term")
+    _transcript(tmp_path, records)
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=2), "see kept_term"
+    )
+
+    assert counts == {"kept_term": 1, "other_term": 1}
+
+
+def test_a_repeated_prompt_counts_again_when_its_first_hook_ran_before_its_row_was_stamped(
+    tmp_path: Path,
+) -> None:
+    _transcript(tmp_path, [])
+    _hook_counts(tmp_path, "UserPromptSubmit", _SAID - timedelta(milliseconds=1), "see kept_term")
+    _said(tmp_path, "see kept_term")
+    _hook_counts(tmp_path, "Stop", _SAID + timedelta(milliseconds=500))
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=1), "see kept_term"
+    )
+
+    assert counts == {"kept_term": 2}
+
+
+def test_a_prompt_two_hooks_read_before_its_own_hook_counts_its_terms_once(
+    tmp_path: Path,
+) -> None:
+    _said(tmp_path, "see other_term")
+    _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(milliseconds=500), "see other_term"
+    )
+    _said(tmp_path, "see other_term", "see kept_term")
+    # A session start and a Stop both run after the prompt reached the tail, before its hook.
+    _hook_counts(tmp_path, "SessionStart", _SAID + timedelta(milliseconds=1500))
+    _hook_counts(tmp_path, "Stop", _SAID + timedelta(milliseconds=1600))
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=2), "see kept_term"
+    )
+
+    assert counts == {"kept_term": 1, "other_term": 1}
+
+
+def test_identical_prompts_sharing_a_time_count_their_terms_once_each(tmp_path: Path) -> None:
+    said: dict[str, object] = {"type": "user", "timestamp": "2026-10-05T11:00:00Z"}
+    said |= {"origin": _HUMAN, "message": {"content": "see kept_term"}}
+    counts: list[int] = []
+    for copies in (1, 2, 3):
+        _transcript(tmp_path, [said] * copies)
+        at = _SAID + timedelta(seconds=copies)
+        counts.append(_hook_counts(tmp_path, "UserPromptSubmit", at, "see kept_term")["kept_term"])
+        counts.append(_hook_counts(tmp_path, "Stop", at + timedelta(milliseconds=500))["kept_term"])
+
+    assert counts == [1, 1, 2, 2, 3, 3]
+
+
+def test_a_prompt_whose_hook_ran_after_the_next_prompt_reached_the_tail_counts_its_terms_once(
+    tmp_path: Path,
+) -> None:
+    _said(tmp_path, "see other_term", "see kept_term")
+
+    counts = [
+        _hook_counts(tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=2), "see other_term"),
+        _hook_counts(tmp_path, "UserPromptSubmit", _SAID + timedelta(seconds=3), "see kept_term"),
+        _hook_counts(tmp_path, "Stop", _SAID + timedelta(seconds=4)),
+    ]
+
+    assert counts == [{"kept_term": 1, "other_term": 1}] * 3
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:
