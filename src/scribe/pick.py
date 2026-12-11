@@ -115,11 +115,35 @@ _CLIPPED_AT = re.compile(
     r"(?<![\w'\u2018\u2019])(['\u2018\u2019]+)(?ai:(cause|cos|em|til))"
     r"(?=(['\u2018\u2019]*))(?!['\u2018\u2019]*\w)"
 )
-# `digitize` leaves ordinals as written, so "1st" and "first" would differ.
-_ORDINALS = {
-    "1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth",
-    "6th": "sixth", "7th": "seventh", "8th": "eighth", "9th": "ninth", "10th": "tenth",
-}
+# `digitize` leaves ordinals as written, so "1st" and "first" would differ. The table runs through
+# "99th", where "21st" reads as the two words "twenty first".
+_ORDINAL_TO_19 = (
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
+    "eighteenth", "nineteenth",
+)
+_TENS_ORDINAL = (
+    "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth",
+    "ninetieth",
+)
+_TENS_CARDINAL = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd"}
+_FIRST_TENS = 2  # "20th" is the first ordinal written as tens and ones
+
+
+def _ordinal_row(number: int) -> tuple[str, str]:
+    tens, ones = divmod(number, 10)
+    suffix = "th" if tens == 1 else _ORDINAL_SUFFIX.get(ones, "th")
+    if tens < _FIRST_TENS:
+        words = _ORDINAL_TO_19[number - 1]
+    elif ones == 0:
+        words = _TENS_ORDINAL[tens - _FIRST_TENS]
+    else:
+        words = f"{_TENS_CARDINAL[tens - _FIRST_TENS]} {_ORDINAL_TO_19[ones - 1]}"
+    return f"{number}{suffix}", words
+
+
+_ORDINALS = dict(map(_ordinal_row, range(1, 100)))
 # fmt: on
 _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "oh", "like"}
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
@@ -132,6 +156,13 @@ _SPLIT_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
+_IN_DIGITS = {words: digits for digits, words in _ORDINALS.items()}
+_WORD_ORDINAL = re.compile(
+    rf"(?i)\b(?:({'|'.join(_TENS_CARDINAL)})[\s\u2010\u2011-]+({'|'.join(_ORDINAL_TO_19[:9])})"
+    rf"|({'|'.join((*_ORDINAL_TO_19, *_TENS_ORDINAL))}))\b"
+)
+# The unit separator, which no word holds and `_WORD_ORDINAL` reads as a space.
+_WORD_APART = "\x1f"
 
 
 @dataclass(frozen=True)
@@ -212,12 +243,22 @@ def _compound_repeat(kept: Sequence[str]) -> tuple[int, int] | None:
     return None
 
 
+def _marks_kept(prefixed: Sequence[bool], kept: Sequence[int]) -> list[bool]:
+    """Return the `prefixed` marks of the `kept` indices, sorted, once the others go.
+
+    A mark holds only where every token dropped before the next kept one was marked too, so that
+    token is still of its written word: "not" of "not-uh notice" begins no word once "uh" goes.
+    """
+    return [all(prefixed[index:stop]) for index, stop in pairwise([*kept, len(prefixed)])]
+
+
 def _without_stutters(
     tokens: Sequence[str],
     own: range | None = None,
     runs: Collection[tuple[str, ...]] = (),
     whole: Sequence[bool] | None = None,
     written: Collection[tuple[str, ...]] = (),
+    prefixed: Sequence[bool] = (),
 ) -> list[str]:
     """Drop a word said twice running, a false start the next word begins, and a repeated run.
 
@@ -227,20 +268,23 @@ def _without_stutters(
     Given `own`, a false start and the word it begins must both be among those
     tokens: "not" and "no" before a matched "note" would otherwise both drop,
     and two different readings compare the same. Given `whole`, a run of `written` is held as a
-    contraction's parts once the repeats in it fold: "do not not know" reads as "dunno".
+    contraction's parts once the repeats in it fold: "do not not know" reads as "dunno". A run
+    holding a token `prefixed` marks is not.
     """
     kept = list(tokens)
     mine = [own is None or index in own for index in range(len(kept))]
     whole = None if whole is None else list(whole)
+    prefixed = list(prefixed) or [False] * len(kept)
     while (
         found := _compound_repeat(kept)
-        or _stutter(kept, mine, runs, whole and _as_contracted(kept, whole, written))
+        or _stutter(kept, mine, runs, whole and _as_contracted(kept, whole, written, prefixed))
     ) is not None:
         start, length = found
         # Of a repeat the second copy goes: a false start before it began the first.
         if kept[start : start + length] == kept[start + length : start + 2 * length]:
             start += length
         del kept[start : start + length], mine[start : start + length]
+        prefixed = _marks_kept(prefixed, [*range(start), *range(start + length, len(prefixed))])
         if whole is not None:
             del whole[start : start + length]
     return kept
@@ -285,25 +329,65 @@ def _percents_apart(words: Sequence[Word]) -> set[int]:
     }
 
 
+def _read_marked(text: str) -> tuple[list[str], list[bool]]:
+    """Return `_read`'s tokens, and for each whether a part before a "-" of its word gave it.
+
+    "not" of "not-notice" is marked; "notice" is not, nor is "not" of "not-", which no later
+    part follows. `norm_tokens` splits words only at whitespace and dashes, so reading word by
+    word gives the tokens it gives the whole text.
+    """
+    tokens: list[str] = []
+    marked: list[bool] = []
+    for word in digitize(_unclipped(text).replace("%", " percent")).split():
+        found = norm_tokens(word)
+        counts = [len(norm_tokens(part)) for part in word.split("-")]
+        # Where the parts read apart give another count than the word, no mark is placed.
+        last = max((index for index, count in enumerate(counts) if count), default=0)
+        before = sum(counts[:last]) if sum(counts) == len(found) else 0
+        tokens += found
+        marked += [index < before for index in range(len(found))]
+    return tokens, marked
+
+
 def _read(text: str) -> list[str]:
     """Split text into the tokens the comparison sees, before fillers go: "%" reads as "percent"."""
-    return norm_tokens(digitize(_unclipped(text).replace("%", " percent")))
+    return _read_marked(text)[0]
 
 
 def _parts(token: str) -> list[str]:
     return _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
 
 
-def _spoken_whole(text: str) -> tuple[list[str], list[bool]]:
-    """Return `_spoken`'s tokens, and for each whether its written word gave no other token."""
+def _in_digits(said: Sequence[str]) -> list[str]:
+    """Write each ordinal in words through "ninety-ninth" in digits: "twenty", "first" as "21st"."""
+    # Each word led by the separator splits back out as one, and an empty reading stays empty.
+    joined = _WORD_ORDINAL.sub(
+        lambda found: _IN_DIGITS[(found[3] or f"{found[1]} {found[2]}").lower()],
+        "".join(_WORD_APART + text for text in said),
+    )
+    return joined.split(_WORD_APART)[1:]
+
+
+def _spoken_whole(text: str) -> tuple[list[str], list[bool], list[bool]]:
+    """Return `_spoken`'s tokens, and two flags for each.
+
+    The first is whether its written word gave no other token, the second whether a part before
+    a "-" of its written word gave it, as `_read_marked` marks.
+    """
     tokens: list[str] = []
     whole: list[bool] = []
-    for token in _read(text):
+    prefixed: list[bool] = []
+    for token, marked in zip(*_read_marked(text), strict=True):
         parts = _parts(token)
         tokens += parts
         whole += [len(parts) == 1] * len(parts)
+        prefixed += [marked] * len(parts)
     free = _filler_free(tokens)
-    return [tokens[index] for index in free], [whole[index] for index in free]
+    return (
+        [tokens[index] for index in free],
+        [whole[index] for index in free],
+        _marks_kept(prefixed, free),
+    )
 
 
 def _spoken(text: str) -> list[str]:
@@ -378,15 +462,51 @@ def _contracted(said: Sequence[str]) -> set[tuple[str, ...]]:
 
 
 def _as_contracted(
-    tokens: Sequence[str], whole: Sequence[bool], written: Collection[tuple[str, ...]]
+    tokens: Sequence[str],
+    whole: Sequence[bool],
+    written: Collection[tuple[str, ...]],
+    prefixed: Sequence[bool],
 ) -> list[bool]:
-    """Return `whole` with every run of `written` in `tokens` marked as a contraction's parts."""
+    """Return `whole` with every run of `written` in `tokens` marked as a contraction's parts.
+
+    A `prefixed` token of a run is no part: "not" of "do not-notice" was written as the start
+    of a longer word, so it can be a false start of "notice". The run's other tokens are parts:
+    "of" of "kind-of".
+    """
     flags = list(whole)
     for start in range(len(tokens)):
         for parts in written:
-            if tuple(tokens[start : start + len(parts)]) == parts:
-                flags[start : start + len(parts)] = [False] * len(parts)
+            stop = start + len(parts)
+            if tuple(tokens[start:stop]) == parts:
+                flags[start:stop] = [
+                    flag and mark
+                    for flag, mark in zip(flags[start:stop], prefixed[start:stop], strict=True)
+                ]
     return flags
+
+
+def _held_apart(
+    tokens: Sequence[str], prefixed: Sequence[bool], written: Collection[tuple[str, ...]]
+) -> list[str]:
+    """Write "-" before each `prefixed` false start inside a run of `written` in `tokens`.
+
+    As said, "do not-notice" reads as "do not notice", the parts of "don't notice"; but its "not"
+    is the false start `_without_stutters` drops, so the two readings must not compare the same.
+    """
+    apart = list(tokens)
+    for start in range(len(tokens)):
+        for parts in written:
+            if tuple(tokens[start : start + len(parts)]) != parts:
+                continue
+            for index in range(start, min(start + len(parts), len(tokens) - 1)):
+                token = tokens[index]
+                if (
+                    prefixed[index]
+                    and len(token) >= _FALSE_START_LETTERS
+                    and tokens[index + 1].startswith(token)
+                ):
+                    apart[index] = "-" + token
+    return apart
 
 
 def _in_context(
@@ -400,9 +520,10 @@ def _in_context(
     """Normalize a reading with the matched tokens around it, so a number can span its edge.
 
     A run of `written` ("do not") is held as the parts of its contraction, which are no false
-    start. With `fold` off, a repeat stays: two readings written apart are compared as said.
+    start. With `fold` off, a repeat stays: two readings written apart are compared as said, save
+    a false start `_held_apart` writes apart.
     """
-    tokens, whole = _spoken_whole(" ".join([*before, *said, *after]))
+    tokens, whole, prefixed = _spoken_whole(" ".join([*before, *said, *after]))
     # Tokens cannot be traced through `digitize`, so the neighbors' are counted
     # apart: off only where a number or a filler pair sits at an edge.
     own = range(len(_spoken(" ".join(before))), len(tokens) - len(_spoken(" ".join(after))))
@@ -416,7 +537,9 @@ def _in_context(
         for index in range(len(pieces))
     }
     folded = [_folded(token) for token in tokens]
-    return _without_stutters(folded, own, runs, whole, written) if fold else folded
+    if not fold:
+        return _held_apart(folded, prefixed, written)
+    return _without_stutters(folded, own, runs, whole, written, prefixed)
 
 
 def _fillers_only(said: Sequence[str]) -> bool:
@@ -437,6 +560,17 @@ def alike(
     first: Sequence[str], second: Sequence[str], before: Sequence[str], after: Sequence[str]
 ) -> bool:
     """Whether two readings between the same matched tokens say the same, as spots compare them."""
+    # A count stays a word before an ordinal in words ("two twelfth") and is read as a number before
+    # one in digits ("2 12th"), so readings are also compared with every ordinal in digits, as one
+    # token the number reader joins to no time or year ("two twenty first" reads as "2:20 first").
+    return _alike(first, second, before, after) or _alike(
+        *(_in_digits(side) for side in (first, second, before, after))
+    )
+
+
+def _alike(
+    first: Sequence[str], second: Sequence[str], before: Sequence[str], after: Sequence[str]
+) -> bool:
     # Words written out are a contraction's parts only where a contraction of either reading
     # reads as them: "do not note" keeps "not" against "don't note" and folds it against "do
     # note", and "to" of "have to-today" folds beside "did not" against "didn't".

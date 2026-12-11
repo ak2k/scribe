@@ -72,7 +72,7 @@ def due(job: Unfinished, *, now_ns: int, recording: bool) -> bool:
 
     Both stems must be files. A stranded pair also needs a mic stem `AGE_SECONDS` old and no
     call being recorded; a published one, a receipt at most `RECEIPT_SECONDS` old whose own mic
-    source is gone, and no `.merged.md` newer than its mic stem.
+    source is gone, and no `.merged.md` newer than its mic stem or its receipt.
     """
     mtime = _file_mtime(job.mic)
     if mtime is None or _file_mtime(job.app) is None:
@@ -118,11 +118,20 @@ def _file_mtime(path: Path) -> int | None:
 
 def unrendered(job: Unfinished) -> bool:
     """Say whether `job`'s merge is done and its turns are not, a call call-finish skips."""
-    return _newer(job.mic.with_suffix(".merged.json"), job.mic) and not _merged(job)
+    return finished(job.mic.with_suffix(".merged.json"), job.mic, job.receipt) and not _merged(job)
 
 
 def _merged(job: Unfinished) -> bool:
-    return _newer(job.mic.with_suffix(".merged.md"), job.mic)
+    return finished(job.mic.with_suffix(".merged.md"), job.mic, job.receipt)
+
+
+def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
+    """Say whether `output` is a file a step wrote after the call was published.
+
+    It is newer than `mic`, or newer than `receipt` when the call has one: a mic stem whose
+    recorder clock ran ahead keeps that mtime through publish, and no output passes it.
+    """
+    return _newer(output, mic) or (receipt is not None and _newer(output, receipt))
 
 
 def _newer(path: Path, than: Path) -> bool:

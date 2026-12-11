@@ -1538,7 +1538,8 @@ def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_sa
     assert seen == [(*published, None)]
     assert (
         "receipt at most 7 days old (by its own modification time) whose mic source is gone "
-        "from FOLDER and whose published mic file has no `.merged.md` newer than it is finished"
+        "from FOLDER and whose published mic file has no `.merged.md` newer than it or than the "
+        "receipt is finished"
     ) in " ".join(readme.split())
 
 
@@ -2195,3 +2196,98 @@ def test_call_sweep_finishes_again_a_wordless_call_whose_rerun_failed_after_its_
 
     assert swept.exit_code == 0, swept.output
     assert transcribed == [mic, far, mic, mic, far]
+
+
+def test_call_sweep_does_not_transcribe_again_a_finished_call_whose_mic_is_dated_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    _steps(monkeypatch, "turns")
+    # A wordless call and one with words: each is judged done by a different output.
+    for index, words in enumerate(["", "hello"]):
+        rec, out = tmp_path / f"rec{index}", tmp_path / f"Calls{index}"
+        out.mkdir()
+        mic, far = recorded(rec)
+        # A recorder clock 2 h fast: publish keeps the stem's mtime, so every output is older.
+        ahead = time.time_ns() + 2 * 3600 * 10**9
+        os.utime(mic, ns=(ahead, ahead))
+        # The previous pass's invokes closed the stderr the logger still writes to.
+        with capture_logs():
+            mic, far = publish(mic, far, out, run=ffprobe())
+        # The steps run well after the publish, so no output can share the receipt's mtime.
+        published = time.time_ns() - 60 * 10**9
+        os.utime(rec / RECEIPT, ns=(published, published))
+        transcribed = _transcribes(monkeypatch, {MIC: words})
+
+        cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+        assert transcribed == [mic, far]
+
+        swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+        assert swept.exit_code == 0, swept.output
+        assert transcribed == [mic, far], words
+
+
+def test_call_sweep_runs_turns_on_a_merge_newer_than_the_receipt_of_a_call_whose_mic_is_dated_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(rec)
+    ahead = time.time_ns() + 2 * 3600 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+    mic, _far = publish(mic, far, out, run=ffprobe())
+    published = time.time_ns() - 60 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    # An earlier call-finish merged after the publish, and its turns step failed.
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    stamp = published + 10**9
+    os.utime(merged, ns=(stamp, stamp))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args["input_path"]) for name, args in calls] == [("turns", merged)]
+
+
+def test_call_sweep_finishes_again_a_call_republished_after_its_outputs_whose_mic_is_dated_ahead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(rec)
+    ahead = time.time_ns() + 2 * 3600 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+    mic, far = publish(mic, far, out, run=ffprobe())
+    published = time.time_ns() - 60 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    transcribed = _transcribes(monkeypatch, {MIC: "hello"})
+
+    def turns(input_path: Path) -> None:
+        input_path.with_suffix(".md").write_text("hello\n")
+
+    monkeypatch.setattr(scribe_cli, "turns", turns)
+
+    first = cli.invoke(app, ["call-finish", str(mic), str(far)])
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert (first.exit_code, swept.exit_code) == (0, 0), first.output + swept.output
+    assert transcribed == [mic, far]
+
+    # The same recording lands in the recorder folder again, and its publish writes a new receipt.
+    # It is moved back from published/: a copy would find its name held there and stay put.
+    for name in (MIC, APP):
+        (rec / "published" / name).rename(rec / name)
+    # The previous pass's invokes closed the stderr the logger still writes to.
+    with capture_logs():
+        publish(rec / MIC, rec / APP, out, run=ffprobe())
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert transcribed == [mic, far, mic, far]
