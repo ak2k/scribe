@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import resource
 import shutil
 import signal
 import stat
+import struct
+import sys
 from pathlib import Path
 
 import pytest
@@ -480,6 +483,82 @@ def test_a_cut_short_rewrite_in_a_read_only_dir_leaves_the_output_as_it_was(
     assert markdown.read_text(encoding="utf-8") == "previous\n"
     # call-sweep counts an output newer than its recording as done.
     assert markdown.stat().st_mtime_ns == before.st_mtime_ns
+
+
+def test_a_replaced_output_keeps_the_acl_that_shuts_its_group_out(tmp_path: Path) -> None:
+    if sys.platform != "linux":
+        pytest.skip("POSIX ACLs are set here through Linux extended attributes")
+    staged = _staged(tmp_path)
+    markdown = tmp_path / "transcript_two_speakers.md"
+    markdown.write_text("previous\n", encoding="utf-8")
+    # user::rw- group::--- mask::r-- other::---: the mode reads 0o640, as the
+    # group bits show the mask, yet the owning group reads nothing.
+    unset = 0xFFFFFFFF
+    entries = ((0x01, 0o6), (0x04, 0), (0x10, 0o4), (0x20, 0))
+    acl = struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", tag, permissions, unset) for tag, permissions in entries
+    )
+    try:
+        os.setxattr(markdown, "system.posix_acl_access", acl)
+    except OSError as exc:
+        if exc.errno != errno.ENOTSUP:
+            raise
+        pytest.skip("this file system keeps no POSIX ACLs")
+
+    result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+
+    assert result.exit_code == 0, result.output
+    assert "Speaker 1" in markdown.read_text(encoding="utf-8")
+    assert "system.posix_acl_access" in os.listxattr(markdown)
+    assert os.getxattr(markdown, "system.posix_acl_access") == acl
+    assert sorted(p.name for p in tmp_path.iterdir()) == [staged.name, markdown.name]
+
+
+def test_a_replaced_output_takes_no_acl_from_its_directory(tmp_path: Path) -> None:
+    if sys.platform != "linux":
+        pytest.skip("POSIX ACLs are set here through Linux extended attributes")
+    staged = _staged(tmp_path)
+    markdown = tmp_path / "transcript_two_speakers.md"
+    markdown.write_text("previous\n", encoding="utf-8")
+    markdown.chmod(0o640)
+    # A new file here inherits a read entry for a group the output never let in.
+    unset = 0xFFFFFFFF
+    entries = ((0x01, 0o7, unset), (0x04, 0o5, unset), (0x08, 0o4, 4242), (0x10, 0o5, unset))
+    entries += ((0x20, 0, unset),)
+    default = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+    try:
+        os.setxattr(tmp_path, "system.posix_acl_default", default)
+    except OSError as exc:
+        if exc.errno != errno.ENOTSUP:
+            raise
+        pytest.skip("this file system keeps no POSIX ACLs")
+
+    result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+
+    assert result.exit_code == 0, result.output
+    assert "Speaker 1" in markdown.read_text(encoding="utf-8")
+    assert "system.posix_acl_access" not in os.listxattr(markdown)
+    assert stat.S_IMODE(markdown.stat().st_mode) == 0o640
+
+
+def test_a_replaced_output_keeps_its_group(tmp_path: Path) -> None:
+    others = [group for group in os.getgroups() if group != os.getegid()]
+    if not others:
+        pytest.skip("this user is in no group but its own")
+    staged = _staged(tmp_path)
+    markdown = tmp_path / "transcript_two_speakers.md"
+    markdown.write_text("previous\n", encoding="utf-8")
+    # A file of this user's own group in its place would open it to that group.
+    os.chown(markdown, -1, others[0])
+    markdown.chmod(0o640)
+
+    result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+
+    assert result.exit_code == 0, result.output
+    assert "Speaker 1" in markdown.read_text(encoding="utf-8")
+    assert markdown.stat().st_gid == others[0]
+    assert stat.S_IMODE(markdown.stat().st_mode) == 0o640
+    assert sorted(p.name for p in tmp_path.iterdir()) == [staged.name, markdown.name]
 
 
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:

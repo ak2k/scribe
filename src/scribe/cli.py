@@ -1407,6 +1407,29 @@ def _new_sibling(target: Path, mode: int) -> tuple[int, Path]:
     raise FileExistsError(errno.EEXIST, "no free temporary name", str(target.parent))
 
 
+def _has_access_acl(file: int | Path) -> bool:
+    """Whether `file` carries a POSIX access ACL, which can let in whom its mode does not show."""
+    if sys.platform != "linux":
+        return False
+    try:
+        os.getxattr(file, "system.posix_acl_access")
+    except OSError as exc:
+        if exc.errno in {errno.ENODATA, errno.ENOTSUP}:
+            return False
+        raise
+    return True
+
+
+def _same_access(descriptor: int, existing: os.stat_result, target: Path) -> bool:
+    """Whether the new file at `descriptor` lets in whom the file at `target` does, mode aside."""
+    made = os.fstat(descriptor)
+    return (
+        (made.st_uid, made.st_gid) == (existing.st_uid, existing.st_gid)
+        and not _has_access_acl(descriptor)
+        and not _has_access_acl(target)
+    )
+
+
 def _rewrite(path: Path, text: str, existing: os.stat_result | None) -> None:
     """Write `text` into the file at `path` itself, which `existing` describes.
 
@@ -1447,7 +1470,13 @@ def _write_whole(path: Path, text: str) -> None:
         return
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
+            replacing = existing is None or _same_access(descriptor, existing, target)
+            if replacing:
+                handle.write(text)
+        if not replacing:
+            # A new file cannot take another owner's or group's place, or an ACL's.
+            _rewrite(target, text, existing)
+            return
         if existing is not None:
             temporary.chmod(stat.S_IMODE(existing.st_mode))
         temporary.replace(target)
