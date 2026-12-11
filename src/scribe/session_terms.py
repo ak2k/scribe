@@ -527,6 +527,13 @@ def _session_record(
         and (found.prompt_when is None or found.prompt_when != held)
     ):
         texts[found.prompt_at] = (texts[found.prompt_at][0], "")
+    # A late Stop hook can read the next prompt before that prompt's own hook runs, so the
+    # record keeps the tail's stamp only at that prompt's own hook or once a hook ran after it.
+    stamp = found.prompt_when
+    if hook.prompt != found.prompt and (
+        previous is None or (stamp is not None and stamp > previous.updated)
+    ):
+        stamp = held
     texts.append((now, hook.prompt or ""))
     extracted = [extract_terms(text) for _, text in texts]
     named = [repo_name(Path(hook.cwd)), *([found.branch] if found.branch else [])]
@@ -565,7 +572,7 @@ def _session_record(
         cwd=hook.cwd,
         updated=now,
         ranked=ranked,
-        prompt_at=found.prompt_when,
+        prompt_at=stamp,
         entrypoint=found.entrypoint or (previous.entrypoint if previous is not None else None),
         terms=_rank(tallies, seen, order),
         custom_titles=_recent(found.custom_titles, previous.custom_titles if previous else []),

@@ -1588,6 +1588,41 @@ def test_a_repeated_prompt_the_tail_does_not_hold_yet_counts_its_terms_again(
     assert [(t.term, t.count) for t in record.terms] == [("kept_term", 2)]
 
 
+# The time of _said's first record.
+_SAID = datetime(2026, 10, 5, 11, 0, tzinfo=UTC)
+
+
+def _hook_counts(
+    tmp_path: Path, event: str, at: datetime, prompt: str | None = None
+) -> dict[str, int]:
+    payload = {"session_id": "s1", "hook_event_name": event, "cwd": "/x", "prompt": prompt}
+    payload |= {"transcript_path": str(tmp_path / "session.jsonl")}
+    run_hook(json.dumps(payload).encode(), state=tmp_path, now=at, clock=lambda: at, host="b")
+    record = SessionRecord.model_validate_json(
+        (tmp_path / "terms" / "sessions" / "s1.json").read_text()
+    )
+    return {term.term: term.count for term in record.terms}
+
+
+@pytest.mark.parametrize("earlier", [[], ["see other_term"]], ids=["first_hook", "earlier_prompt"])
+def test_a_prompt_a_stop_hook_read_before_its_own_hook_counts_its_terms_once(
+    tmp_path: Path, earlier: list[str]
+) -> None:
+    _transcript(tmp_path, [])
+    for text in earlier:
+        _hook_counts(tmp_path, "UserPromptSubmit", _SAID, text)
+    _said(tmp_path, *earlier, "see kept_term")
+    stamped = _SAID + timedelta(seconds=len(earlier))
+    # The Stop hook reads the tail after the next prompt reached it, before that prompt's hook.
+    _hook_counts(tmp_path, "Stop", stamped + timedelta(milliseconds=500))
+
+    counts = _hook_counts(
+        tmp_path, "UserPromptSubmit", stamped + timedelta(seconds=1), "see kept_term"
+    )
+
+    assert counts.get("kept_term") == 1
+
+
 def test_an_admitted_name_counts_every_sighting_across_texts_and_the_prompt(
     tmp_path: Path,
 ) -> None:
