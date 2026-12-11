@@ -332,6 +332,32 @@ def test_a_linked_output_is_written_through_its_link(tmp_path: Path) -> None:
     assert [p.name for p in store.iterdir()] == [target.name]
 
 
+def test_an_output_name_near_the_length_limit_is_written_whole(tmp_path: Path) -> None:
+    # A 241-byte stem keeps "<stem>.speakers.json" within 255 bytes, and makes
+    # the json output's name 252: no room for a temporary sibling that adds to it.
+    staged = _staged(tmp_path).rename(tmp_path / f"{'m' * 241}.json")
+    output = tmp_path / f"{'m' * 241}.turns.json"
+    output.write_text("previous\n", encoding="utf-8")
+    command = ["turns", "--no-llm-speakers", str(staged), "--format", "json"]
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        cut = runner.invoke(app, command)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert cut.exit_code == 2, cut.output
+    assert output.read_text(encoding="utf-8") == "previous\n"
+
+    written = runner.invoke(app, command)
+
+    assert written.exit_code == 0, written.output
+    Transcript.model_validate_json(output.read_text(encoding="utf-8"))
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([staged.name, output.name])
+
+
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:
     staged = _staged(tmp_path)
     out = tmp_path / "read-only"

@@ -1368,7 +1368,14 @@ def _write_whole(path: Path, text: str) -> None:
     target = path.resolve()
     temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     try:
-        handle = temporary.open("w", encoding="utf-8")
+        try:
+            handle = temporary.open("w", encoding="utf-8")
+        except OSError as exc:
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+            # An output's name near the length limit leaves no room for the suffix.
+            temporary = target.with_name(f".scribe.{os.getpid()}.tmp")
+            handle = temporary.open("w", encoding="utf-8")
     except PermissionError:
         # A directory that takes no new file can still hold a writable output,
         # which is rewritten in place: the one write here that is not whole.
