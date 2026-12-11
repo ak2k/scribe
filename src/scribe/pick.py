@@ -156,6 +156,7 @@ _SPLIT_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
+_DIGIT_ORDINAL = re.compile(r"(?ai)\b\d+(?:st|nd|rd|th)\b")
 
 
 @dataclass(frozen=True)
@@ -305,6 +306,14 @@ def _parts(token: str) -> list[str]:
     return _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
 
 
+def _written_out(said: Sequence[str]) -> list[str]:
+    """Write each ordinal in digits through "99th" as its words: "21st" as "twenty first"."""
+    return [
+        _DIGIT_ORDINAL.sub(lambda found: _ORDINALS.get(found[0].lower(), found[0]), text)
+        for text in said
+    ]
+
+
 def _spoken_whole(text: str) -> tuple[list[str], list[bool]]:
     """Return `_spoken`'s tokens, and for each whether its written word gave no other token."""
     tokens: list[str] = []
@@ -448,6 +457,17 @@ def alike(
     first: Sequence[str], second: Sequence[str], before: Sequence[str], after: Sequence[str]
 ) -> bool:
     """Whether two readings between the same matched tokens say the same, as spots compare them."""
+    # A count stays a word before an ordinal in words ("two twelfth") and is read as a number before
+    # one in digits ("2 12th"), so readings are compared as written and with every ordinal written
+    # out: "two 12th" is "two twelfth" and also "2 twelfth".
+    return _alike(first, second, before, after) or _alike(
+        *(_written_out(side) for side in (first, second, before, after))
+    )
+
+
+def _alike(
+    first: Sequence[str], second: Sequence[str], before: Sequence[str], after: Sequence[str]
+) -> bool:
     # Words written out are a contraction's parts only where a contraction of either reading
     # reads as them: "do not note" keeps "not" against "don't note" and folds it against "do
     # note", and "to" of "have to-today" folds beside "did not" against "didn't".

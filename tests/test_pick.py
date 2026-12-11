@@ -1089,3 +1089,22 @@ def test_each_ordinal_through_99th_in_digits_against_its_words_is_no_spot() -> N
     ]
 
     assert (len(in_words), spotted) == (99, [])
+
+
+def test_an_ordinal_after_a_count_in_digits_or_words_is_no_spot() -> None:
+    # A count stays a word before an ordinal in words ("two twelfth"), not before one in digits.
+    rows = [
+        ("the two 12th graders", "the two twelfth graders"),
+        ("we hung two 21st century painters", "we hung two twenty first century painters"),
+        ("those three 1st places", "those three first places"),
+        ("the two 12th graders", "the 2 twelfth graders"),
+        ("we hung two 21st century painters", "we hung two twenty second century painters"),
+    ]
+
+    spots = [find_spots(_said(*one.split()), _said(*other.split())) for one, other in rows]
+    back = [find_spots(_said(*other.split()), _said(*one.split())) for one, other in rows]
+
+    assert (spots, back) == (
+        [[], [], [], [], [Spot(range(3, 4), range(3, 5))]],
+        [[], [], [], [], [Spot(range(3, 5), range(3, 4))]],
+    )
