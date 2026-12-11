@@ -122,7 +122,23 @@ def unrendered(job: Unfinished) -> bool:
 
 
 def _merged(job: Unfinished) -> bool:
-    return finished(job.mic.with_suffix(".merged.md"), job.mic, job.receipt)
+    output = job.mic.with_suffix(".merged.md")
+    return finished(output, job.mic, job.receipt) and not aliased(job, output)
+
+
+def aliased(job: Unfinished, output: Path) -> str | None:
+    """Return "MIC" or "APP" when `output` is the same file as that stem of `job`, else None.
+
+    A link at the path of a step's output makes the recording the output, newer than the receipt
+    when the recorder's clock ran ahead; such an output is never a step's, so no step runs for it.
+    """
+    for label, stem in (("MIC", job.mic), ("APP", job.app)):
+        try:
+            if output.samefile(stem):
+                return label
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
