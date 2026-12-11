@@ -778,7 +778,11 @@ def test_a_merge_over_a_set_group_id_output_keeps_the_bit(tmp_path: Path) -> Non
     mic, app_path = _pair(tmp_path)
     written = tmp_path / "call.mic.merged.json"
     written.write_text("previous\n")
-    written.chmod(0o2750)
+    try:
+        written.chmod(0o2750)
+    # The Nix build sandbox refuses every set-user-ID and set-group-ID bit.
+    except PermissionError:
+        pytest.skip("the sandbox refuses a set-group-ID bit")
     assert stat.S_IMODE(written.stat().st_mode) == 0o2750
 
     result = runner.invoke(app, ["merge", str(mic), str(app_path)])
