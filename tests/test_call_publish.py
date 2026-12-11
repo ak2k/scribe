@@ -1574,6 +1574,28 @@ def test_call_sweep_installs_a_cancelled_drive_stem_again_from_its_held_original
     assert not [name for name in listing(out) if name.endswith(".part")]
 
 
+def test_call_sweep_installs_a_cancelled_drive_stem_again_whatever_the_receipts_age(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    want = md5(far)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    stamp_ns = time.time_ns() - 30 * 86400 * 10**9
+    os.utime(rec / RECEIPT, ns=(stamp_ns, stamp_ns))
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "call-sweep left the stem of a 30-day-old receipt missing"
+    assert md5(published[1]) == want
+    assert seen == []
+
+
 def test_call_sweep_installs_no_stem_again_from_a_held_original_that_is_not_the_receipts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
