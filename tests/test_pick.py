@@ -1064,3 +1064,28 @@ def test_an_ordinal_past_tenth_in_digits_or_words_is_no_spot() -> None:
     ]
 
     assert found == [[], [], []]
+
+
+def test_each_ordinal_through_99th_in_digits_against_its_words_is_no_spot() -> None:
+    # fmt: off
+    to_19 = (
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+        "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth",
+        "seventeenth", "eighteenth", "nineteenth",
+    )
+    # fmt: on
+    in_words = [[word] for word in to_19] + [
+        words
+        for stem in ("twent", "thirt", "fort", "fift", "sixt", "sevent", "eight", "ninet")
+        for words in ([f"{stem}ieth"], *([f"{stem}y", one] for one in to_19[:9]))
+    ]
+    # An ordinal in digits ends in the last two letters of its words: "21st", "twenty first".
+    spotted = [
+        (digits, words)
+        for number, words in enumerate(in_words, start=1)
+        for digits in [f"{number}{words[-1][-2:]}"]
+        if find_spots(_said("the", digits, "day"), _said("the", *words, "day"))
+        or find_spots(_said("the", *words, "day"), _said("the", digits, "day"))
+    ]
+
+    assert (len(in_words), spotted) == (99, [])
