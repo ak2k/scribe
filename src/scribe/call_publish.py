@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -508,7 +509,7 @@ def _own_slot(receipt: Path, ticket: Receipt) -> None:
     mic, far = Path(ticket.mic.path), Path(ticket.app.path)
     try:
         sidecar = mic.parent / f"{pair_name(mic, far)}.json"
-        stems = Sidecar.model_validate_json(sidecar.read_bytes()).stems
+        stems = Sidecar.model_validate_json(_read_regular(sidecar)).stems
     except FileNotFoundError:
         return
     except (AppError, OSError, ValueError) as exc:
@@ -591,12 +592,22 @@ def _receipt_slot(
 
 def _read_receipt(receipt: Path) -> Receipt:
     try:
-        return Receipt.model_validate_json(receipt.read_bytes())
+        return Receipt.model_validate_json(_read_regular(receipt))
     except FileNotFoundError as exc:
         raise PublishError(f"published copy not found: no receipt at {receipt}") from exc
     except (OSError, ValidationError) as exc:
         reason = " ".join(str(exc).split())
         raise PublishError(f"published copy not found: unreadable {receipt}: {reason}") from exc
+
+
+def _read_regular(path: Path) -> bytes:
+    # A FIFO under the name would wait for a writer forever, so the open does not wait.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        os.set_blocking(descriptor, True)
+        return handle.read()
 
 
 def _md5_of(final: Path) -> str | None:

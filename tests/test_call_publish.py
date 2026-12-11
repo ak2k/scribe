@@ -1735,6 +1735,37 @@ def test_call_sweep_installs_no_stem_into_a_slot_another_recording_took(
     assert f"scribe: call-sweep: {first / RECEIPT}: " in results[0].output
 
 
+def test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    published[1].unlink()
+    fifo = rec / "Call 20261117 0900.published.json"
+    os.mkfifo(fifo)
+    _sweep_fake(monkeypatch, [])
+    results: list[tuple[int, str]] = []
+
+    def sweep() -> None:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+        results.append((result.exit_code, result.output))
+
+    worker = threading.Thread(target=sweep, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    stuck = worker.is_alive()
+    if stuck:
+        # A writer lets a read waiting on the FIFO go, so no thread outlives the test.
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join()
+
+    assert not stuck, "call-sweep waited on a FIFO under a receipt's name"
+    assert results[0][0] == 0, results[0][1]
+    assert f"scribe: call-sweep: {fifo}: " in results[0][1]
+    assert published[1].is_file()
+
+
 def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
