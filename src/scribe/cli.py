@@ -1415,6 +1415,10 @@ def _write_whole(path: Path, text: str) -> None:
         existing: int | None = path.stat().st_mode
     except FileNotFoundError:
         existing = None
+    # A FIFO or a device takes the text as a stream, which replacing it would end.
+    if existing is not None and not stat.S_ISREG(existing):
+        path.write_text(text, encoding="utf-8")
+        return
     # A link keeps pointing where it did; its target takes the text.
     target = _destination(path)
     # No more readable while it fills than the file it replaces; a new one takes the umask.

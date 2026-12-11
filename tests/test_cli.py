@@ -434,6 +434,23 @@ def test_a_private_output_is_never_staged_where_others_can_read_it(
     assert stat.S_IMODE(markdown.stat().st_mode) == 0o600
 
 
+def test_a_fifo_output_stays_a_fifo_and_its_reader_gets_the_markdown(tmp_path: Path) -> None:
+    staged = _staged(tmp_path)
+    fifo = tmp_path / "transcript_two_speakers.md"
+    os.mkfifo(fifo)
+    # Held open across the run, so the text written waits in the pipe for it.
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+        received = os.read(reader, 1 << 16)
+    finally:
+        os.close(reader)
+
+    assert result.exit_code == 0, result.output
+    assert stat.S_ISFIFO(fifo.stat().st_mode)
+    assert "Speaker 1" in received.decode()
+
+
 def test_a_read_only_out_dir_exits_two_without_a_traceback(tmp_path: Path) -> None:
     staged = _staged(tmp_path)
     out = tmp_path / "read-only"
