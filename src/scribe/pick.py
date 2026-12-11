@@ -306,14 +306,27 @@ def _unclipped(text: str) -> str:
     )
 
 
-def _unclipped_words(words: Sequence[Word]) -> list[Word]:
+def _unclipped_words(words: Sequence[Word], percent: Collection[int]) -> list[Word]:
     # Parakeet writes some punctuation as a word: a quote alone can be the apostrophe of the
     # word after it, or close a quotation around the word before it.
     quotes = ["", *("" if word.text.strip("'\u2018\u2019") else word.text for word in words), ""]
     return [
-        word.model_copy(update={"text": _unclipped(quotes[index] + word.text + quotes[index + 2])})
+        word.model_copy(
+            update={
+                "text": "percent"
+                if index in percent
+                else _unclipped(quotes[index] + word.text + quotes[index + 2])
+            }
+        )
         for index, word in enumerate(words)
     ]
+
+
+def _percents_apart(words: Sequence[Word]) -> set[int]:
+    """Return the words that are a "%" written apart ("%", "%."): they give no token."""
+    return {
+        index for index, word in enumerate(words) if "%" in word.text and not norm_tokens(word.text)
+    }
 
 
 def _read_marked(text: str) -> tuple[list[str], list[bool]]:
@@ -648,6 +661,14 @@ class _Alignment:
         said, heard = [word for _, word, _ in steps], [word for _, _, word in steps]
         return cls(matched, said, heard, _extents(said), _extents(heard))
 
+    def held(self, side: Sequence[int | None]) -> set[int]:
+        """Return the words of `side`, one of this alignment's lists, that a matched step takes."""
+        return {
+            word
+            for token, word in zip(self.matched, side, strict=True)
+            if token is not None and word is not None
+        }
+
     def _runs(self) -> list[tuple[int, int]]:
         """Return each maximal run of unmatched steps."""
         runs: list[tuple[int, int]] = []
@@ -749,9 +770,18 @@ def spot_contexts(
 ) -> dict[Spot, tuple[list[str], list[str]]]:
     """Find the spots `find_spots` does, each with the matched tokens before and after it."""
     # Aligned and read as compared: the name "Em" and "'em" do not match, and "'cause" and
-    # "because" do.
-    said_as, heard_as = _unclipped_words(transcript), _unclipped_words(reference)
-    aligned = _Alignment.of(said_as, heard_as)
+    # "because" do. A "%" written apart reads as "percent", as `_read` reads it, where that token
+    # matches the other side. Matched nowhere it would join the spot beside it, and a pick would
+    # drop or double it: there it has no token, as a "%" on its number ("5%") has none.
+    said_on, heard_on = _percents_apart(transcript), _percents_apart(reference)
+    while True:
+        said_as = _unclipped_words(transcript, said_on)
+        heard_as = _unclipped_words(reference, heard_on)
+        aligned = _Alignment.of(said_as, heard_as)
+        said_held, heard_held = aligned.held(aligned.transcript), aligned.held(aligned.reference)
+        if said_on <= said_held and heard_on <= heard_held:
+            break
+        said_on, heard_on = said_on & said_held, heard_on & heard_held
     spots: dict[Spot, tuple[list[str], list[str]]] = {}
     for start, stop in aligned.spans():
         spot = Spot(_words(aligned.transcript[start:stop]), _words(aligned.reference[start:stop]))
