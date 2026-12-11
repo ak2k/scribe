@@ -2093,13 +2093,14 @@ def fill_command(
                 **_recording_inputs(transcript.source),
             },
         )
-        filled, fill = fill_holes(transcript, reference)
-        try:
-            filled.dump(plan["--out"])
-        except (OSError, ValueError) as exc:
-            raise InputValidationError(
-                f"cannot write transcript to {plan['--out']}: {exc}"
-            ) from exc
+        with _proven_outputs(plan) as fifos:
+            filled, fill = fill_holes(transcript, reference)
+            try:
+                _dump(filled, plan["--out"], fifos.get("--out"))
+            except (OSError, ValueError) as exc:
+                raise InputValidationError(
+                    f"cannot write transcript to {plan['--out']}: {exc}"
+                ) from exc
     except AppError as exc:
         _fail(exc)
 
