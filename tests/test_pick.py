@@ -1078,3 +1078,14 @@ def test_a_percent_sign_written_as_a_word_against_one_on_its_number_stays_out_of
     ]
 
     assert found == [[Spot(range(3, 4), range(2, 3))], [Spot(range(2, 3), range(3, 4))], []]
+
+
+def test_a_percent_sign_written_as_a_word_with_punctuation_against_percent_is_no_spot() -> None:
+    # Parakeet joins a following comma or point onto the word before it, the "%" too.
+    pairs = [
+        (_said("we", "are", "5", "%.", "Up"), _said("we", "are", "five", "percent.", "Up")),
+        (_said("we", "are", "five", "percent,", "up"), _said("we", "are", "5", "%,", "up")),
+    ]
+    found = [find_spots(said, heard) + find_spots(heard, said) for said, heard in pairs]
+
+    assert found == [[], []]
