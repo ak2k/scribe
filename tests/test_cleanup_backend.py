@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -686,3 +687,36 @@ def test_a_stub_that_cannot_be_removed_does_not_fail_the_call(
     completion = _backend(Script(_SUCCESS), stub_root=tmp_path).complete(SYSTEM, USER)
 
     assert completion.text == "PONG"
+
+
+def test_a_working_directory_that_cannot_be_made_is_a_domain_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A temp root that is gone, as a full or removed TMPDIR leaves it.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "gone"))
+    script = Script(_SUCCESS)
+
+    # Any type is caught, so the assertion below can name the one that escaped.
+    with pytest.raises(Exception) as caught:
+        _backend(script).complete(SYSTEM, USER)
+
+    assert isinstance(caught.value, ExternalServiceError), repr(caught.value)
+    assert "working directory" in str(caught.value)
+    assert script.calls == []
+
+
+def test_a_system_prompt_that_cannot_be_written_is_not_reported_as_a_failed_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(_self: Path, *_args: object, **_kwargs: object) -> int:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", refuse)
+    script = Script(_SUCCESS)
+
+    with pytest.raises(ExternalServiceError) as caught:
+        _backend(script).complete(SYSTEM, USER)
+
+    assert "system prompt" in str(caught.value)
+    assert "cannot run claude" not in str(caught.value)
+    assert script.calls == []

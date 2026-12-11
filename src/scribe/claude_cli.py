@@ -171,7 +171,8 @@ class ClaudeCliBackend:
             ExternalServiceError: `claude` is not on PATH, the CLI
                 cannot be run, it timed out or was overloaded on every attempt,
                 exited non-zero, reported an error, or wrote something other
-                than one JSON object carrying a string `result`.
+                than one JSON object carrying a string `result`; or a working
+                directory or the system-prompt file cannot be made.
 
         """
         executable = self.resolve()
@@ -213,12 +214,23 @@ class ClaudeCliBackend:
         return env
 
     def _attempt(self, executable: str, system: str, user: str) -> Completion:
-        with tempfile.TemporaryDirectory() as workdir:
+        # The constructor makes the directory, so a temp root that is gone or
+        # full raises here, not on entering the `with`.
+        try:
+            scratch = tempfile.TemporaryDirectory()
+        except OSError as exc:
+            raise ExternalServiceError(f"cannot make a working directory: {exc}") from exc
+        with scratch as workdir:
             # Absolute, and inside the cwd the call runs in: `claude -p` resolves
             # --system-prompt-file against its own cwd, not the caller's.
             prompt_file = Path(workdir) / "system_prompt.txt"
             try:
                 prompt_file.write_text(system, encoding="utf-8")
+            except OSError as exc:
+                raise ExternalServiceError(
+                    f"cannot write the system prompt to {prompt_file}: {exc}"
+                ) from exc
+            try:
                 completed = self._run(
                     self._argv(executable, prompt_file),
                     input=user,
