@@ -3084,3 +3084,45 @@ def test_the_readme_and_the_call_sweep_help_say_when_the_held_originals_are_dele
         "are deleted when both of its published stems carry a Drive item id and have the "
         "receipt's md5; otherwise they stay."
     ) in " ".join(docstring.split())
+
+
+@pytest.mark.parametrize("fault", ["no-item-id", "changed-bytes"])
+@pytest.mark.parametrize("side", ["mic", "app"])
+def test_call_sweep_keeps_the_held_originals_when_either_stem_is_unconfirmed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    side: Literal["mic", "app"],
+    fault: Literal["no-item-id", "changed-bytes"],
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+
+    def pair(base: str) -> tuple[Path, Path]:
+        return recorded(rec, f"{base} mic.mp4", f"{base} app.mp4", call=base.encode())
+
+    confirmed = publish(*pair("Call 20261116 0900"), out, run=ffprobe())
+    faulty = publish(*pair("Call 20261117 0900"), out, run=ffprobe())
+    stem = {"mic": faulty[0], "app": faulty[1]}[side]
+    with_id = {path.resolve() for path in (*confirmed, *faulty)}
+    match fault:
+        case "no-item-id":
+            with_id.discard(stem.resolve())
+        case "changed-bytes":
+            stem.write_bytes(b"other bytes")
+        case _:
+            assert_never(fault)
+
+    def drive_item_id(path: Path) -> str | None:
+        return "item-id" if Path(path).resolve() in with_id else None
+
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    # The confirmed pair goes, so a pair that stays was kept by its own unconfirmed stem.
+    assert listing(rec / "published") == [
+        "Call 20261117 0900 app.mp4",
+        "Call 20261117 0900 mic.mp4",
+    ]
