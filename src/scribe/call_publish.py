@@ -558,7 +558,6 @@ def release_held(
         return []
     home = state if state is not None else state_dir(os.environ, home=Path.home())
     wait = lock_timeout if lock_timeout is not None else LOCK_SECONDS
-    deleted: list[Path] = []
     with _locked(home / "call-publish.lock", wait):
         # Read under the lock, so a publish that replaced the receipt meanwhile is the one obeyed.
         ticket = _read_receipt(receipt)
@@ -570,26 +569,45 @@ def release_held(
             if info is None or _md5_of(finals[side]) != stems[side].md5:
                 return []
             seen[side] = info
-        found = {s: _held_original(receipt.parent / HELD, base, s, stems[s].md5) for s in SIDES}
+        found: dict[Side, Path | None] = {
+            s: _held_original(receipt.parent / HELD, base, s, stems[s].md5) for s in SIDES
+        }
+        held: dict[Side, Path] = {s: path for s, path in found.items() if path is not None}
         # A stem published into published/ itself is no held original of it.
-        if any(p is not None and _same_file(p, seen[s]) for p in found.values() for s in SIDES):
+        if not held or any(_same_file(p, seen[s]) for p in held.values() for s in SIDES):
             return []
-        for side in SIDES:
-            held = found[side]
-            if held is None:
-                continue
+
+        def confirmed() -> bool:
             # Drive can cancel an upload after its stem was checked, so both are checked again last.
-            if not all(
+            return all(
                 _same_file(finals[s], seen[s]) and drive_item_id(finals[s]) is not None
                 for s in SIDES
-            ):
-                return deleted
+            )
+
+        return _delete_held(receipt.parent / HELD, held, confirmed)
+
+
+def _delete_held(
+    folder: Path, held: Mapping[Side, Path], confirmed: Callable[[], bool]
+) -> list[Path]:
+    try:
+        # Not following a link, so a published/ that leads elsewhere deletes nothing there.
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise PublishError(f"cannot open {folder}: {exc.strerror or exc}") from exc
+    deleted: list[Path] = []
+    try:
+        for side, path in held.items():
+            if not confirmed():
+                break
             try:
-                held.unlink()
+                os.unlink(path.name, dir_fd=descriptor)
             except OSError as exc:
-                raise PublishError(f"cannot delete {held}: {exc.strerror or exc}") from exc
-            _logger().info("call held original deleted", side=side, path=str(held))
-            deleted.append(held)
+                raise PublishError(f"cannot delete {path}: {exc.strerror or exc}") from exc
+            _logger().info("call held original deleted", side=side, path=str(path))
+            deleted.append(path)
+    finally:
+        os.close(descriptor)
     return deleted
 
 

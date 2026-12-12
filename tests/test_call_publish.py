@@ -3196,3 +3196,20 @@ def test_call_sweep_moves_no_published_stem_when_the_calls_go_into_published(
     assert {path.name: path.read_bytes() for path in target.glob("*.mp4")} == said
     # Drive would take a stem moved away and back for a change to sync.
     assert renamed == []
+
+
+def test_call_sweep_deletes_nothing_through_a_published_link_to_the_recorder_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    said = {MIC: mic.read_bytes(), APP: far.read_bytes()}
+    (rec / "published").symlink_to(".")
+    _drive_holds(monkeypatch, *publish(mic, far, out, run=ffprobe()))
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == said
+    assert f"cannot open {rec / 'published'}: " in result.output
