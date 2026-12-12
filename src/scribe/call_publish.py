@@ -614,10 +614,12 @@ def _delete_held(
             aside = f"{path.name}.{os.getpid()}-{secrets.token_hex(4)}.release"
             os.rename(path.name, aside, src_dir_fd=descriptor, dst_dir_fd=descriptor)
             asides[side] = aside
-        md5s_read = {side: _md5_at(descriptor, aside) for side, aside in asides.items()}
+        read = {side: _md5_at(descriptor, aside) for side, aside in asides.items()}
         confirmed_last = confirmed()
-        for side, md5 in md5s_read.items():
-            if confirmed_last and md5 == md5s[side]:
+        for side, (md5, info) in read.items():
+            # A writer that kept the file open can add to it after it was read.
+            now = os.stat(asides[side], dir_fd=descriptor, follow_symlinks=False)
+            if confirmed_last and md5 == md5s[side] and _unchanged(now, info):
                 os.unlink(asides.pop(side), dir_fd=descriptor)
                 _logger().info("call held original deleted", side=side, path=str(held[side]))
                 deleted.append(held[side])
@@ -641,14 +643,14 @@ def _delete_held(
     return deleted
 
 
-def _md5_at(folder: int, name: str) -> str:
+def _md5_at(folder: int, name: str) -> tuple[str, os.stat_result]:
     # A FIFO under the name would wait for a writer forever, so the open does not wait.
     descriptor = os.open(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)
     try:
+        info = os.fstat(descriptor)
         with os.fdopen(descriptor, "rb", closefd=False) as handle:
-            return hashlib.file_digest(
-                handle, lambda: hashlib.md5(usedforsecurity=False)
-            ).hexdigest()
+            digest = hashlib.file_digest(handle, lambda: hashlib.md5(usedforsecurity=False))
+            return digest.hexdigest(), info
     finally:
         os.close(descriptor)
 

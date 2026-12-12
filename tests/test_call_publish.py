@@ -3329,3 +3329,29 @@ def test_call_sweep_keeps_a_held_original_another_publish_named_as_its_stem(
 
     assert result.exit_code == 0, result.output
     assert {path.name: path.read_bytes() for path in (rec / "published").glob("*.mp4")} == said
+
+
+def test_call_sweep_keeps_a_held_original_written_after_its_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    _drive_holds(monkeypatch, *publish(*recorded(rec), out, run=ffprobe()))
+    md5_at = call_publish._md5_at  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def read_held(folder: int, name: str) -> tuple[str, os.stat_result]:
+        checked = md5_at(folder, name)
+        if name.startswith(MIC):
+            # A writer that kept the file open adds to it after it was read.
+            descriptor = os.open(name, os.O_WRONLY | os.O_APPEND, dir_fd=folder)
+            os.write(descriptor, b"late")
+            os.close(descriptor)
+        return checked
+
+    monkeypatch.setattr(call_publish, "_md5_at", read_held)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == [MIC]
+    assert (rec / "published" / MIC).read_bytes().endswith(b"late")
