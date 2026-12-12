@@ -3191,19 +3191,17 @@ def call_sweep_command(
     A pair of "Call * mic.mp4" and "... app.mp4" stems whose mic stem was last
     modified at least 10 min ago is finished with --to, unless the call-watch marker of
     --session says its recording is on. A "*.published.json" receipt at most 7 days
-    old whose published mic stem has no done "<mic stem>.merged.md" is finished
-    with its published paths: an output counts as done when it is newer than the
-    receipt and, when the mic stem is newer than the output, the mic stem's md5 is
-    still the receipt's. When the mic stem call-finish leaves has a done
-    merged.json and no done merged.md, turns runs on that merged.json. A call whose
-    merged.json or merged.md is the same file as its mic or app stem runs no step: one
-    stderr line says "<output> is MIC" (or "is APP"). After a stranded pair publishes
-    and its call-finish succeeds, the transcripts, merged.json and merged.md a failed
-    publish left beside it are removed. One call's failure is
-    logged, keeps those files, and the sweep goes on. A published stem missing from its folder
-    is copied back from its held original in FOLDER/published/ when that file's md5 is the
-    receipt's, whatever the receipt's age; the held originals stay. Exits 0, or 2 when FOLDER
-    cannot be listed.
+    old whose published mic stem has no done "<mic stem>.merged.md", or has a merged.json that is
+    not done, is finished with its published paths: an output counts as done when it is newer than
+    the receipt and, when the mic stem is newer than the output, the mic stem's md5 is still the
+    receipt's. When the mic stem call-finish leaves has a done merged.json and no done merged.md,
+    turns runs on that merged.json. A call whose merged.json or merged.md is the same file as its
+    mic or app stem runs no step: one stderr line says "<output> is MIC" (or "is APP"). After a
+    stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
+    a failed publish left beside it are removed. One call's failure is logged, keeps those files,
+    and the sweep goes on. A published stem missing from its folder is copied back from its held
+    original in FOLDER/published/ when that file's md5 is the receipt's, whatever the receipt's
+    age; the held originals stay. Exits 0, or 2 when FOLDER cannot be listed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above
