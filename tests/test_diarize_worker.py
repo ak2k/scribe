@@ -348,3 +348,52 @@ def test_a_failure_that_quotes_the_token_under_any_name_scribe_hands_over_does_n
         f"{FAILED}OSError: 401 <hidden>"
     ]
     assert TOKEN not in out + err
+
+
+def test_an_embedding_only_request_never_runs_the_diarization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+
+    class _NoTurns:
+        def itertracks(self, *, yield_label: bool) -> list[tuple[object, object, str]]:
+            assert yield_label
+            return []
+
+    class _Pipeline:
+        def __call__(self, _file: dict[str, object]) -> SimpleNamespace:
+            ran.append("diarization")
+            return SimpleNamespace(exclusive_speaker_diarization=_NoTurns())
+
+    def load(_model: str, _revision: str, _device: object) -> _Pipeline:
+        return _Pipeline()
+
+    def read(_path: str, *, dtype: str) -> tuple[SimpleNamespace, int]:
+        assert dtype == "float32"
+        return SimpleNamespace(ndim=1), 16000
+
+    def from_numpy(_audio: object) -> dict[None, str]:
+        return {None: "waveform"}
+
+    worker = _loaded(monkeypatch, LookupError())
+    # Past the model load the stand-ins hold nothing: the run needs a pipeline, a
+    # device with a type, the read and the tensor; no interval leaves nothing to embed.
+    monkeypatch.setattr(worker, "_load", load)
+    monkeypatch.setattr(worker, "_device", lambda: SimpleNamespace(type="cpu"))
+    monkeypatch.setattr(sys.modules["soundfile"], "read", read, raising=False)
+    monkeypatch.setattr(sys.modules["torch"], "from_numpy", from_numpy, raising=False)
+    request = tmp_path / "in.json"
+    body: dict[str, object] = {"audio": "a.wav", "model": MODEL, "revision": "abc", "intervals": []}
+    request.write_text(json.dumps({**body, "timeline": False}), encoding="utf-8")
+    main = cast("Callable[[list[str]], int]", vars(worker)["main"])
+
+    code = main([str(request), str(tmp_path / "out.json")])
+
+    out = cast("dict[str, object]", json.loads((tmp_path / "out.json").read_text(encoding="utf-8")))
+    assert code == 0
+    assert (out["exclusive"], out["embeddings"]) == ([], [])
+    assert ran == []
+    # A request without the key runs the diarization as before.
+    request.write_text(json.dumps(body), encoding="utf-8")
+    assert main([str(request), str(tmp_path / "out.json")]) == 0
+    assert ran == ["diarization"]
