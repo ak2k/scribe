@@ -3584,3 +3584,21 @@ def test_call_sweep_names_no_held_pair_whose_held_original_another_publish_named
     assert result.exit_code == 0, result.output
     assert listing(rec / "published") == [APP, MIC, "Call 20261118 0958.json"]
     assert [line for line in result.stderr.splitlines() if ": held " in line] == []
+
+
+def test_call_sweep_names_no_held_pair_while_published_links_back_to_the_recorder_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    (rec / "published").symlink_to(".")
+    publish(mic, far, out, run=ffprobe())
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    # The link holds nothing, so the originals stayed in the recorder folder unheld.
+    assert listing(rec) == [APP, MIC, RECEIPT, "published"]
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == []

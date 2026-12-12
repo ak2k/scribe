@@ -602,8 +602,8 @@ def unconfirmed_held(
 ) -> tuple[str, int, list[Side]] | None:
     """Return what a held pair of `receipt` waits for, or None when no pair is held.
 
-    A pair is held while a held original of the mic stem with the receipt's md5 is in
-    `published/` beside the receipt and is no published stem: no publish's sidecar is
+    A pair is held while a held original of the mic stem with the receipt's md5 is in the
+    folder `published/` beside the receipt and is no published stem: no publish's sidecar is
     beside it and it is neither stem of the receipt. The result is that file's name, the
     whole hours since the receipt's modification time (0 for one dated ahead of `now_ns`),
     and the sides not confirmed by Drive: a published stem with no Drive item id or an
@@ -613,7 +613,8 @@ def unconfirmed_held(
         PublishError: the receipt is unreadable or a published stem cannot be read.
     """
     base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
-    if base is None:
+    # A link holds nothing (see _hold), and one back to the recorder folder finds its originals.
+    if base is None or (receipt.parent / HELD).is_symlink():
         return None
     ticket = _read_receipt(receipt)
     held = _held_original(receipt.parent / HELD, base, "mic", ticket.mic.md5)
