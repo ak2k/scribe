@@ -99,6 +99,20 @@ def test_the_run_decodes_the_audio_then_runs_the_pinned_worker(
     )
 
 
+def test_an_embedding_only_run_asks_the_worker_to_skip_the_timeline(tmp_path: Path) -> None:
+    fake = FakeWorker()
+
+    _backend(fake).diarize(_audio(tmp_path), [(1.0, 4.0)], timeline=False)
+    default = FakeWorker()
+    _backend(default).diarize(_audio(tmp_path), [(1.0, 4.0)])
+
+    assert json.loads(fake.requests[0])["timeline"] is False
+    assert "timeline" not in json.loads(default.requests[0])
+    # The worker's own docstring tells what the key does.
+    source = (resources.files("scribe") / "diarize_worker.py").read_text(encoding="utf-8")
+    assert '"timeline": false' in source
+
+
 def _child_names(
     tmp_path: Path, name: str, value: str, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[set[str], set[str]]:
