@@ -5,6 +5,7 @@ import os
 import resource
 import signal
 import stat
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,7 +18,6 @@ from scribe.vote import vote_transcripts
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
-    from pathlib import Path
 
     from scribe.outputs import OutputPlan
 
@@ -340,3 +340,36 @@ def test_a_fifo_out_with_a_reader_needs_one_free_descriptor(tmp_path: Path) -> N
 
     assert result.exit_code == 0, result.output
     assert read == plain.read_bytes()
+
+
+def test_vote_refuses_an_out_whose_folder_takes_no_new_file_before_voting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = _inputs(tmp_path)
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    out = folder / "v.json"
+    out.write_text("previous\n", encoding="utf-8")
+    real_open = os.open
+
+    # As a folder with mode 0o555 does for a user other than root, which ignores modes.
+    def no_new_file(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        if flags & os.O_CREAT and Path(path).parent == folder.resolve():
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, flags, mode)
+
+    def never(*_args: object) -> Transcript:
+        raise AssertionError("voted before the output was proven")
+
+    monkeypatch.setattr(os, "open", no_new_file)
+    monkeypatch.setattr("scribe.cli.vote_transcripts", never)
+
+    result = runner.invoke(app, ["vote", *map(str, inputs), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"cannot add a file to {folder.resolve()}: Permission denied\n"
+    ), result.stderr
+    assert result.stdout == ""
+    assert out.read_text(encoding="utf-8") == "previous\n"
