@@ -604,12 +604,11 @@ def unconfirmed_held(
 
     A pair is held while the folder `published/` beside the receipt holds a file under a
     spelling of the receipt's mic name with the receipt's md5 that is no published stem. A
-    published stem is a file the sidecar beside it records under its name and md5, one whose
-    sidecar cannot be read, or either stem of the receipt. The result is the first held file's
-    name, the whole hours since the receipt's modification time (0 for one dated ahead of
-    `now_ns`), and the sides not confirmed by Drive: a published stem that is no regular file
-    with a Drive item id, or has an md5 other than the receipt's. The sides are empty when both
-    are confirmed.
+    published stem is a file a readable sidecar beside it records under its name and md5, or
+    either stem of the receipt. The result is the first held file's name, the whole hours since
+    the receipt's modification time (0 for one dated ahead of `now_ns`), and the sides not
+    confirmed by Drive: a published stem that is no regular file with a Drive item id, or has
+    an md5 other than the receipt's. The sides are empty when both are confirmed.
 
     Raises:
         PublishError: the receipt is unreadable or a published stem cannot be read.
@@ -766,17 +765,15 @@ def _published_beside(path: Path) -> bool:
 def _named_beside(path: Path, md5: str) -> bool:
     # A recorder's "mic 02" maps to the sidecar name of another call's "mic 2", and a sidecar
     # can outlive its recording, so the sidecar beside a file makes it a published stem only
-    # when it records the file's name with `md5`, the file's own, or cannot be read.
+    # when it records the file's name with `md5`, the file's own; one unread records nothing.
     stem = STEM.fullmatch(path.name)
     if stem is None:
         return True
     sidecar = path.with_name(f"{stem[1]}{_suffix(int(stem[3] or 1))}.json")
     try:
         stems = Sidecar.model_validate_json(_read_regular(sidecar)).stems
-    except FileNotFoundError:
-        return False
     except (OSError, ValidationError):
-        return True
+        return False
     return any(each.name == path.name and each.md5 == md5 for each in (stems.mic, stems.app))
 
 

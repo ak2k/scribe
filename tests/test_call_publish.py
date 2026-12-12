@@ -3718,3 +3718,26 @@ def test_call_sweep_names_a_zero_padded_held_original_past_a_published_copy_of_i
         "scribe: call-sweep: held Call 20261118 0958 mic 01.mp4 for 0 h: "
         "mic and app not confirmed by Drive"
     ]
+
+
+@pytest.mark.parametrize("body", [b"{}", None], ids=["not-a-sidecar", "folder"])
+def test_call_sweep_names_a_held_original_beside_a_sidecar_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes | None
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe())
+    beside = rec / "published" / "Call 20261118 0958.json"
+    if body is None:
+        beside.mkdir()
+    else:
+        beside.write_bytes(body)
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: "
+        "mic and app not confirmed by Drive"
+    ]
