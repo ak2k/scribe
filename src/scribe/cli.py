@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from contextlib import contextmanager, redirect_stdout, suppress
+from contextlib import ExitStack, contextmanager, redirect_stdout, suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
@@ -1067,61 +1067,68 @@ def turns(
         _fail(exc)
 
     backend = _speaker_backend(speaker_model) if relabeling else None
-    if plan is not None:
-        # Before the calls, which are paid for; after the CLI lookup, so a
-        # machine without `claude` is left without a new directory.
-        _make_directory(directory)
-        try:
-            prove_writable(plan)
-        except AppError as exc:
-            _fail(exc)
-        if not relabeling:
-            _remove_stale_sidecar(sidecar, input_path)
-    relabeled = (
-        None
-        if backend is None
-        else (relabel([word.text for word in words], speakers, backend, attendees=listed), backend)
-    )
-    if relabeled is not None:
-        speakers = list(relabeled[0].speakers)
-    # The words keep their own speakers, so an earlier run's names are not in them: its
-    # counts would describe turns this run builds only if it names the words again.
-    engine = _without_naming(transcript.engine)
-    # After the pass: it leaves unattributed words alone, and could undo a name from audio.
-    # Only the words heard in the scope's recording are named from it; with that recording
-    # missing or not the one transcribed, naming is one warning and the pass above stands.
-    if audio_speakers:
-        speakers, engine = _name_scope_from_audio(words, speakers, scope, audio, engine)
-    # After the audio names, which can add a turn for a pointer to land on.
-    names, engine, naming = _name_from_words(
-        words, speakers, None if relabeled is None else relabeled[0], listed, engine
-    )
-    speakers = [
-        speaker if index in held else settled[index] for index, speaker in enumerate(speakers)
-    ]
-    built = (
-        transcript
-        if not words
-        else transcript.model_copy(
-            update={
-                "engine": engine,
-                "turns": turns_from_speakers(
-                    words,
-                    speakers,
-                    names,
-                    tracks=transcript.tracks,
-                    diarized=diarized,
-                ),
-            }
+    fifos: dict[str, int] = {}
+    with ExitStack() as stack:
+        if plan is not None:
+            # Before the calls, which are paid for; after the CLI lookup, so a
+            # machine without `claude` is left without a new directory. A FIFO
+            # output stays held until the write: closed, it is end of file to a
+            # reader already waiting on it.
+            _make_directory(directory)
+            try:
+                fifos = dict(stack.enter_context(_proven_outputs(plan)))
+            except AppError as exc:
+                _fail(exc)
+            if not relabeling:
+                _remove_stale_sidecar(sidecar, input_path)
+        relabeled = (
+            None
+            if backend is None
+            else (
+                relabel([word.text for word in words], speakers, backend, attendees=listed),
+                backend,
+            )
         )
-    )
+        if relabeled is not None:
+            speakers = list(relabeled[0].speakers)
+        # The words keep their own speakers, so an earlier run's names are not in them: its
+        # counts would describe turns this run builds only if it names the words again.
+        engine = _without_naming(transcript.engine)
+        # After the pass: it leaves unattributed words alone, and could undo a name from audio.
+        # Only the words heard in the scope's recording are named from it; with that recording
+        # missing or not the one transcribed, naming is one warning and the pass above stands.
+        if audio_speakers:
+            speakers, engine = _name_scope_from_audio(words, speakers, scope, audio, engine)
+        # After the audio names, which can add a turn for a pointer to land on.
+        names, engine, naming = _name_from_words(
+            words, speakers, None if relabeled is None else relabeled[0], listed, engine
+        )
+        speakers = [
+            speaker if index in held else settled[index] for index, speaker in enumerate(speakers)
+        ]
+        built = (
+            transcript
+            if not words
+            else transcript.model_copy(
+                update={
+                    "engine": engine,
+                    "turns": turns_from_speakers(
+                        words,
+                        speakers,
+                        names,
+                        tracks=transcript.tracks,
+                        diarized=diarized,
+                    ),
+                }
+            )
+        )
 
-    if plan is None:
-        typer.echo(to_markdown(built), nl=False)
-    else:
-        _write_turn_artifacts(
-            plan, directory, formats, built, relabeled, naming, words=len(scope.held)
-        )
+        if plan is None:
+            typer.echo(to_markdown(built), nl=False)
+        else:
+            _write_turn_artifacts(
+                plan, fifos, directory, formats, built, relabeled, naming, words=len(scope.held)
+            )
     if relabeled is not None:
         _finish_speakers(*relabeled, words=len(scope.held), printed=plan is None)
 
@@ -1531,6 +1538,7 @@ def _write_artifact(path: Path, text: str) -> None:
 
 def _write_turn_artifacts(
     plan: OutputPlan,
+    fifos: Mapping[str, int],
     directory: Path,
     formats: list[Format],
     built: Transcript,
@@ -1539,18 +1547,26 @@ def _write_turn_artifacts(
     *,
     words: int,
 ) -> None:
+    def put(label: str, text: str) -> None:
+        # A FIFO output is written through the descriptor held since its proof.
+        if label not in fifos:
+            _write_artifact(plan[label], text)
+            return
+        with os.fdopen(fifos[label], "w", encoding="utf-8", closefd=False) as stream:
+            stream.write(text)
+
     try:
         if Format.json in formats:
-            _write_artifact(plan[Format.json], built.model_dump_json(indent=2) + "\n")
+            put(Format.json, built.model_dump_json(indent=2) + "\n")
         if Format.md in formats:
-            _write_artifact(plan[Format.md], to_markdown(built))
+            put(Format.md, to_markdown(built))
         if Format.srt in formats:
-            _write_artifact(plan[Format.srt], to_srt(built))
+            put(Format.srt, to_srt(built))
         if Format.vtt in formats:
-            _write_artifact(plan[Format.vtt], to_vtt(built))
+            put(Format.vtt, to_vtt(built))
         if relabeled is not None:
-            _write_artifact(
-                plan[_SPEAKERS_SIDECAR],
+            put(
+                _SPEAKERS_SIDECAR,
                 _speakers_metadata(*relabeled, words=words, naming=naming),
             )
     except OSError as exc:
@@ -2626,16 +2642,18 @@ def disputes_command(
         plan = plan_outputs({"--out": destination}, inputs)
         # Every run, before the clips and the write: a list that cannot be
         # written after the clips leaves a clips directory that blocks the next
-        # run, and opening a FIFO nobody reads blocks forever.
-        prove_writable(plan)
-        linked: dict[int, Path] = {}
-        if recording is not None:
-            # Beside --out, never planned with it: plan_outputs refuses a
-            # directory that exists, where an empty one is fine here.
-            directory = clips_directory(plan["--out"])
-            cut = cut_clips(found.entries, recording, directory, duration=transcript.duration)
-            linked = {number: Path(directory.name, clip.name) for number, clip in cut.items()}
-        _write_text(plan["--out"], render_disputes(found, linked))
+        # run, and opening a FIFO nobody reads blocks forever. A FIFO is held
+        # open from here to the write, as vote and merge hold theirs: a close
+        # is end of file to a reader already waiting on it.
+        with _proven_outputs(plan):
+            linked: dict[int, Path] = {}
+            if recording is not None:
+                # Beside --out, never planned with it: plan_outputs refuses a
+                # directory that exists, where an empty one is fine here.
+                directory = clips_directory(plan["--out"])
+                cut = cut_clips(found.entries, recording, directory, duration=transcript.duration)
+                linked = {number: Path(directory.name, clip.name) for number, clip in cut.items()}
+            _write_text(plan["--out"], render_disputes(found, linked))
     except AppError as exc:
         _fail(exc)
 
@@ -3190,6 +3208,25 @@ def _holds_wordless_note(path: Path) -> bool:
         return False
 
 
+def _reinstall_held(folder: Path) -> None:
+    """Install again each published stem of a receipt in `folder` that is gone, for call-sweep."""
+    # Imported here so no other command pays for what it loads.
+    from scribe import call_publish  # noqa: PLC0415  # see above
+
+    try:
+        # Not glob, which passes over a folder it cannot list without a word.
+        names = sorted(folder.iterdir())
+        receipts = [path for path in names if path.name.endswith(call_publish.RECEIPT_SUFFIX)]
+    except OSError as exc:
+        typer.echo(f"scribe: call-sweep: cannot list {folder}: {exc}", err=True)
+        return
+    for receipt in receipts:
+        try:
+            call_publish.reinstall_held(receipt)
+        except (AppError, OSError) as exc:
+            typer.echo(f"scribe: call-sweep: {receipt}: {_one_line(exc)}", err=True)
+
+
 @app.command(name="call-sweep")
 def call_sweep_command(
     folder: Path = typer.Argument(..., metavar="FOLDER", help="The recorder's folder."),
@@ -3205,17 +3242,17 @@ def call_sweep_command(
     A pair of "Call * mic.mp4" and "... app.mp4" stems whose mic stem was last
     modified at least 10 min ago is finished with --to, unless the call-watch marker of
     --session says its recording is on. A "*.published.json" receipt at most 7 days
-    old whose published mic stem has no done "<mic stem>.merged.md" is finished
-    with its published paths: an output counts as done when it is newer than the
-    receipt and, when the mic stem is newer than the output, the mic stem's md5 is
-    still the receipt's. When the mic stem call-finish leaves has a done
-    merged.json and no done merged.md, turns runs on that merged.json. A call whose
-    merged.json or merged.md is the same file as its mic or app stem runs no step: one
-    stderr line says "<output> is MIC" (or "is APP"). After a stranded pair publishes
-    and its call-finish succeeds, the transcripts, merged.json and merged.md a failed
-    publish left beside it are removed. One call's failure is
-    logged, keeps those files, and the sweep goes on. Exits 0, or 2 when FOLDER
-    cannot be listed.
+    old whose published mic stem has no done "<mic stem>.merged.md", or has a merged.json that is
+    not done, is finished with its published paths: an output counts as done when it is newer than
+    the receipt and, when the mic stem is newer than the output, the mic stem's md5 is still the
+    receipt's. When the mic stem call-finish leaves has a done merged.json and no done merged.md,
+    turns runs on that merged.json. A call whose merged.json or merged.md is the same file as its
+    mic or app stem runs no step: one stderr line says "<output> is MIC" (or "is APP"). After a
+    stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
+    a failed publish left beside it are removed. One call's failure is logged, keeps those files,
+    and the sweep goes on. A published stem missing from its folder is copied back from its held
+    original in FOLDER/published/ when that file's md5 is the receipt's, whatever the receipt's
+    age; the held originals stay. Exits 0, or 2 when FOLDER cannot be listed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above
@@ -3294,6 +3331,8 @@ def call_sweep_command(
                     leftover.unlink(missing_ok=True)
                 except OSError as exc:
                     typer.echo(f"scribe: call-sweep: cannot remove {leftover}: {exc}", err=True)
+    # After the finishes, so a stem installed again changes no job of this run.
+    _reinstall_held(folder.expanduser().absolute())
 
 
 @app.command(name="serve")

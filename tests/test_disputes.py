@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from typer.testing import Result
 
-    from scribe.disputes import Dispute
+    from scribe.disputes import Dispute, Disputes
 
 Row = tuple[float, float, str, str, str]
 
@@ -1205,6 +1205,50 @@ def test_an_out_that_is_a_fifo_with_no_reader_exits_2_without_clips(tmp_path: Pa
     assert result.exit_code == 2, result.output
     assert result.stderr.startswith(f"scribe: cannot write {listed}: "), result.stderr
     assert stat.S_ISFIFO(listed.lstat().st_mode)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_an_out_that_is_a_fifo_with_a_waiting_reader_gets_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "meeting.json"
+    _transcript([(1.0, 2.0, "cat", "hat", "transcript")]).dump(path)
+    plain = tmp_path / "plain.md"
+    written = _invoke(path, "--out", str(plain))
+    assert written.exit_code == 0, written.output
+    listed = tmp_path / "list.md"
+    os.mkfifo(listed)
+    # Open before the run starts, as a reader waiting for it is.
+    readers = [os.open(listed, os.O_RDONLY | os.O_NONBLOCK)]
+
+    def the_reader_reads(found: Disputes, linked: Mapping[int, Path] | None = None) -> str:
+        # The read a waiting reader such as `cat` makes once a writer comes: end of file
+        # sends it away.
+        try:
+            if os.read(readers[0], 1) == b"":
+                os.close(readers.pop())
+        except BlockingIOError:
+            pass
+        return render_disputes(found, linked)
+
+    monkeypatch.setattr("scribe.cli.render_disputes", the_reader_reads)
+
+    def hung(_signum: int, _frame: object) -> None:
+        raise AssertionError("the run hung on the FIFO")
+
+    previous = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(30)
+    try:
+        result = _invoke(path, "--out", str(listed))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    read = b"".join(os.read(reader, 1 << 20) for reader in readers)
+    for reader in readers:
+        os.close(reader)
+
+    assert result.exit_code == 0, result.output
+    assert read == plain.read_bytes()
 
 
 def test_a_rerun_whose_second_clip_fails_leaves_the_earlier_list_and_no_new_clip(

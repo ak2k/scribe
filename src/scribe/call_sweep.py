@@ -124,6 +124,13 @@ def unrendered(job: Unfinished) -> bool:
 
 def _merged(job: Unfinished) -> bool:
     output = job.mic.with_suffix(".merged.md")
+    # A `.merged.md` rendered again from the old `.merged.json` after the mic was replaced is
+    # newer than the mic, so only the `.merged.json` it came from shows the replacement. A
+    # wordless call has no `.merged.json`, and its `.merged.md` alone decides. `_file_mtime`
+    # looks for it because `is_file()` raises on a name too long to look at.
+    merged = job.mic.with_suffix(".merged.json")
+    if _file_mtime(merged) is not None and not finished(merged, job.mic, job.receipt):
+        return False
     return finished(output, job.mic, job.receipt) and not aliased(job, output)
 
 

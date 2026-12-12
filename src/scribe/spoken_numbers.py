@@ -25,6 +25,8 @@ _UNITS = {
     "eight": 8,
     "nine": 9,
 }
+# After "point", "oh" is the digit 0 ("two point oh five" is 2.05).
+_DECIMAL_DIGITS = _UNITS | {"oh": 0}
 _TEENS = {
     "ten": 10,
     "eleven": 11,
@@ -203,8 +205,8 @@ def _decimal(words: list[_Word], index: int) -> tuple[str, int]:
         return "", index
     digits = ""
     cursor = index + 1
-    while _at(words, cursor) in _UNITS:
-        digits += str(_UNITS[_at(words, cursor)])
+    while _at(words, cursor) in _DECIMAL_DIGITS:
+        digits += str(_DECIMAL_DIGITS[_at(words, cursor)])
         cursor += 1
     return (f".{digits}", cursor) if digits else ("", index)
 
@@ -298,6 +300,10 @@ def _replacements(
             index += 1
             continue
         value, value_end = parsed
+        if words[index].text in _ARTICLES and value_end == index + 1:
+            # A lone article ("a point one") is prose, not a 1 for a decimal.
+            index += 1
+            continue
         fraction, end = _decimal(words, value_end)
         # A lone "one" is far more often a pronoun or "one of them" than a
         # count, and a count spelled that way is rarely what a number check is

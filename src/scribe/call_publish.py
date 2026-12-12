@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -49,9 +50,11 @@ if TYPE_CHECKING:
 
 SCHEMA = "scribe.call/1"
 # Audio Hijack names a second run in the same minute "... mic 2" and "... app 2".
+_RECEIPT_BASE = re.compile(r"(Call [0-9]{8} [0-9]{4})( [0-9]+)?")
 STEM = re.compile(r"(Call [0-9]{8} [0-9]{4}) (mic|app)( [0-9]+)?\.mp4")
 PART = ".part"
 HELD = "published"
+RECEIPT_SUFFIX = ".published.json"
 LOCK_SECONDS = 300.0
 _RENAME_EXCL = 0x4
 
@@ -464,6 +467,109 @@ def _hold(source: Path) -> None:
     source.unlink()
 
 
+def reinstall_held(
+    receipt: Path, *, state: Path | None = None, lock_timeout: float | None = None
+) -> list[Side]:
+    """Copy each published stem of `receipt` that is gone back from its held original.
+
+    A held original is `published/<recorder name>` beside the receipt. It is copied only
+    where the receipt's path holds nothing, and only when its md5 is the receipt's; the
+    held originals stay. A receipt whose name holds no call installs nothing.
+    Return the sides installed. Runs wait on the `publish` lock.
+
+    Raises:
+        PublishError: the receipt is unreadable, or a stem could not be installed.
+    """
+    base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
+    if base is None:
+        return []
+    home = state if state is not None else state_dir(os.environ, home=Path.home())
+    wait = lock_timeout if lock_timeout is not None else LOCK_SECONDS
+    installed: list[Side] = []
+    with _locked(home / "call-publish.lock", wait):
+        # Read under the lock, so a publish that replaced the receipt meanwhile is the one obeyed.
+        ticket = _read_receipt(receipt)
+        stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+        for side in SIDES:
+            final = Path(stems[side].path)
+            if final.is_symlink() or final.exists():
+                continue
+            held = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
+            if held is None:
+                continue
+            _own_slot(receipt, ticket, side)
+            if not _install_again(held, final, stems[side].md5):
+                continue
+            _logger().info("call stem installed again", side=side, path=str(final))
+            installed.append(side)
+    return installed
+
+
+def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> Path | None:
+    # The receipt's own spelling needs no listing of the folder, which can be refused; a
+    # recorder name can also spell its number "02", which the receipt's name gives as " 2".
+    named = folder / f"{call[1]} {side}{call[2] or ''}.mp4"
+    if _holds(named, md5):
+        return named
+    try:
+        names = sorted(folder.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    want = (call[1], side, int(call[2] or 1))
+    for path in names:
+        stem = STEM.fullmatch(path.name)
+        if stem is None or path == named or (stem[1], stem[2], int(stem[3] or 1)) != want:
+            continue
+        if _holds(path, md5):
+            return path
+    return None
+
+
+def _holds(path: Path, md5: str) -> bool:
+    return not path.is_symlink() and path.is_file() and _md5_of(path) == md5
+
+
+def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
+    # A publish of another recording can take the names of stems Drive deleted, so the
+    # slot is this receipt's only while its other stem and its sidecar, where left, are.
+    mic, far = Path(ticket.mic.path), Path(ticket.app.path)
+    other, md5 = (far, ticket.app.md5) if side == "mic" else (mic, ticket.mic.md5)
+    try:
+        if other.is_symlink() or _md5_of(other) not in (None, md5):
+            raise PublishError(f"{other} is another recording than {receipt} names")
+        sidecar = mic.parent / f"{pair_name(mic, far)}.json"
+        stems = Sidecar.model_validate_json(_read_regular(sidecar)).stems
+    except FileNotFoundError:
+        return
+    except (InputValidationError, OSError, ValueError) as exc:
+        reason = " ".join(str(exc).split())
+        raise PublishError(f"cannot tell whose stems {receipt} names: {reason}") from exc
+    if (stems.mic.md5, stems.app.md5) != (ticket.mic.md5, ticket.app.md5):
+        raise PublishError(f"{sidecar} names another recording than {receipt}")
+
+
+def _install_again(held: Path, final: Path, md5: str) -> bool:
+    part: Path | None = None
+    try:
+        part = _staging(final)
+        copy_stem(held, part)
+        if _digest(part)[1] != md5:
+            raise PublishError(f"the copy of {held} for {final} does not match its receipt")
+        install_final(part, final)
+    except FileExistsError:
+        # Something other than a publish put a file at the name after the check; it stays.
+        return False
+    except OSError as exc:
+        raise PublishError(f"cannot install {final} again: {exc.strerror or exc}") from exc
+    except ValueError as exc:
+        # A receipt path holding a NUL byte, which the message leaves out.
+        raise PublishError(f"a path in the receipt names no file: {exc}") from exc
+    finally:
+        if part is not None:
+            part.unlink(missing_ok=True)
+    return True
+
+
 def _choose_slot(target: Path, base: str, number: int, present: Mapping[Side, StemRecord]) -> _Slot:
     # A final name is never overwritten: a pair whose names are taken by other
     # recordings goes under the next number, as Audio Hijack would name it.
@@ -515,12 +621,26 @@ def _receipt_slot(
 
 def _read_receipt(receipt: Path) -> Receipt:
     try:
-        return Receipt.model_validate_json(receipt.read_bytes())
+        return Receipt.model_validate_json(_read_regular(receipt))
     except FileNotFoundError as exc:
         raise PublishError(f"published copy not found: no receipt at {receipt}") from exc
     except (OSError, ValidationError) as exc:
         reason = " ".join(str(exc).split())
         raise PublishError(f"published copy not found: unreadable {receipt}: {reason}") from exc
+
+
+def _read_regular(path: Path) -> bytes:
+    # A FIFO under the name would wait for a writer forever, so the open does not wait.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        # Checked before fdopen, which refuses a folder without closing the descriptor.
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        os.set_blocking(descriptor, True)
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(descriptor)
 
 
 def _md5_of(final: Path) -> str | None:
