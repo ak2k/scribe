@@ -690,22 +690,26 @@ def _published_beside(path: Path) -> bool:
 
 def _synced(final: Path) -> os.stat_result | None:
     # The lstat of a regular file with a Drive item id, taken before it is read.
-    try:
-        info = final.lstat()
-    except (OSError, ValueError):
-        # ValueError: a receipt path holding a NUL byte.
-        return None
-    if not stat.S_ISREG(info.st_mode) or drive_item_id(final) is None:
+    info = _lstat(final)
+    if info is None or not stat.S_ISREG(info.st_mode) or drive_item_id(final) is None:
         return None
     return info
 
 
 def _same_file(path: Path, before: os.stat_result) -> bool:
+    now = _lstat(path)
+    return now is not None and _unchanged(now, before)
+
+
+def _lstat(path: Path) -> os.stat_result | None:
+    # None for a path that names no file; a failure to look is reported, not taken for one.
     try:
-        now = path.lstat()
-    except OSError:
-        return False
-    return _unchanged(now, before)
+        return path.lstat()
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        # ValueError: a receipt path holding a NUL byte.
+        return None
+    except OSError as exc:
+        raise PublishError(f"cannot read {path}: {exc.strerror or exc}") from exc
 
 
 def _unchanged(now: os.stat_result, before: os.stat_result) -> bool:

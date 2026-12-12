@@ -3355,3 +3355,28 @@ def test_call_sweep_keeps_a_held_original_written_after_its_read(
     assert result.exit_code == 0, result.output
     assert listing(rec / "published") == [MIC]
     assert (rec / "published" / MIC).read_bytes().endswith(b"late")
+
+
+def test_call_sweep_reports_a_stem_it_cannot_stat_and_keeps_the_held_originals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    _drive_holds(monkeypatch, mic, far)
+    lstat = Path.lstat
+
+    def failing(path: Path) -> os.stat_result:
+        if path == far:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return lstat(path)
+
+    # Only the release is under test, so the reinstall that runs first looks at nothing.
+    monkeypatch.setattr(call_publish, "reinstall_held", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(Path, "lstat", failing)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert f"{rec / RECEIPT}: cannot read {far}: Input/output error" in result.output
+    assert listing(rec / "published") == [APP, MIC]
