@@ -2572,6 +2572,27 @@ def test_call_sweep_redoes_a_replaced_mic_whose_old_merge_was_rendered_again(
     assert len(transcribed) == 4
 
 
+def test_call_sweep_finishes_a_receipt_whose_mic_name_leaves_no_room_for_its_merged_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    # 251 bytes: the mic file can be named, a 259-byte name beside it cannot be looked at.
+    mic = rec / f"{MIC.removesuffix('.mp4')}{'x' * 225}.mp4"
+    far = rec / "published app.mp4"
+    for path in (mic, far):
+        path.write_bytes(b"x")
+    stem = {"path": mic.name, "md5": "0" * 32}
+    (rec / RECEIPT).write_text(json.dumps({"mic": stem, "app": {**stem, "path": far.name}}))
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m.name, a.name) for m, a, _ in seen] == [(mic.name, far.name)]
+
+
 @pytest.mark.parametrize("suffix", [".merged.json", ".merged.md"])
 def test_call_sweep_runs_no_step_on_a_call_whose_output_is_its_own_mic_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
