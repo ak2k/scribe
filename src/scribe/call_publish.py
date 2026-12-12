@@ -566,17 +566,16 @@ def release_held(
         finals: dict[Side, Path] = {side: Path(stems[side].path) for side in SIDES}
         seen: dict[Side, os.stat_result] = {}
         for side in SIDES:
-            try:
-                seen[side] = finals[side].lstat()
-            except (OSError, ValueError):
-                # ValueError: a receipt path holding a NUL byte.
+            info = _synced(finals[side])
+            if info is None or _md5_of(finals[side]) != stems[side].md5:
                 return []
-            if not stat.S_ISREG(seen[side].st_mode) or drive_item_id(finals[side]) is None:
-                return []
-            if _md5_of(finals[side]) != stems[side].md5:
-                return []
+            seen[side] = info
+        found = {s: _held_original(receipt.parent / HELD, base, s, stems[s].md5) for s in SIDES}
+        # A stem published into published/ itself is no held original of it.
+        if any(p is not None and _same_file(p, seen[s]) for p in found.values() for s in SIDES):
+            return []
         for side in SIDES:
-            held = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
+            held = found[side]
             if held is None:
                 continue
             # Drive can cancel an upload after its stem was checked, so both are checked again last.
@@ -616,6 +615,18 @@ def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> P
 
 def _holds(path: Path, md5: str) -> bool:
     return not path.is_symlink() and path.is_file() and _md5_of(path) == md5
+
+
+def _synced(final: Path) -> os.stat_result | None:
+    # The lstat of a regular file with a Drive item id, taken before it is read.
+    try:
+        info = final.lstat()
+    except (OSError, ValueError):
+        # ValueError: a receipt path holding a NUL byte.
+        return None
+    if not stat.S_ISREG(info.st_mode) or drive_item_id(final) is None:
+        return None
+    return info
 
 
 def _same_file(path: Path, before: os.stat_result) -> bool:

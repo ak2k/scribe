@@ -3168,3 +3168,31 @@ def test_call_sweep_keeps_the_held_originals_when_a_stem_changes_while_the_other
 
     assert result.exit_code == 0, result.output
     assert listing(rec / "published") == [APP, MIC]
+
+
+def test_call_sweep_moves_no_published_stem_when_the_calls_go_into_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    target = rec / "published"
+    target.mkdir(parents=True)
+    finals = publish(*recorded(rec), target, run=ffprobe())
+    said = {path.name: path.read_bytes() for path in finals}
+    _drive_holds(monkeypatch, *finals)
+    renamed: list[str] = []
+    rename = os.rename
+
+    def spy(
+        source: str, to: str, *, src_dir_fd: int | None = None, dst_dir_fd: int | None = None
+    ) -> None:
+        renamed.append(source)
+        rename(source, to, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    monkeypatch.setattr(os, "rename", spy)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert {path.name: path.read_bytes() for path in target.glob("*.mp4")} == said
+    # Drive would take a stem moved away and back for a change to sync.
+    assert renamed == []
