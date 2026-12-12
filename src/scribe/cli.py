@@ -2461,16 +2461,18 @@ def disputes_command(
         plan = plan_outputs({"--out": destination}, inputs)
         # Every run, before the clips and the write: a list that cannot be
         # written after the clips leaves a clips directory that blocks the next
-        # run, and opening a FIFO nobody reads blocks forever.
-        prove_writable(plan)
-        linked: dict[int, Path] = {}
-        if recording is not None:
-            # Beside --out, never planned with it: plan_outputs refuses a
-            # directory that exists, where an empty one is fine here.
-            directory = clips_directory(plan["--out"])
-            cut = cut_clips(found.entries, recording, directory, duration=transcript.duration)
-            linked = {number: Path(directory.name, clip.name) for number, clip in cut.items()}
-        _write_text(plan["--out"], render_disputes(found, linked))
+        # run, and opening a FIFO nobody reads blocks forever. A FIFO is held
+        # open from here to the write, as vote and merge hold theirs: a close
+        # is end of file to a reader already waiting on it.
+        with _proven_outputs(plan):
+            linked: dict[int, Path] = {}
+            if recording is not None:
+                # Beside --out, never planned with it: plan_outputs refuses a
+                # directory that exists, where an empty one is fine here.
+                directory = clips_directory(plan["--out"])
+                cut = cut_clips(found.entries, recording, directory, duration=transcript.duration)
+                linked = {number: Path(directory.name, clip.name) for number, clip in cut.items()}
+            _write_text(plan["--out"], render_disputes(found, linked))
     except AppError as exc:
         _fail(exc)
 
