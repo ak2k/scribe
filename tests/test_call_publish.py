@@ -3008,3 +3008,79 @@ def test_call_sweep_runs_no_step_on_a_call_whose_output_is_its_own_app_and_says_
     assert calls == []
     assert f"{alias} is APP" in result.output
     assert far.read_bytes() == said
+
+
+def test_call_sweep_deletes_the_held_originals_only_once_drive_confirms_both_stems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+
+    def pair(base: str) -> tuple[Path, Path]:
+        return recorded(rec, f"{base} mic.mp4", f"{base} app.mp4", call=base.encode())
+
+    confirmed = publish(*pair("Call 20261116 0900"), out, run=ffprobe())
+    unsynced = publish(*pair("Call 20261117 0900"), out, run=ffprobe())
+    changed = publish(*pair("Call 20261118 0900"), out, run=ffprobe())
+    changed[1].write_bytes(b"other bytes")
+    held_before = listing(rec / "published")
+    with_id = {path.resolve() for path in (*confirmed, unsynced[0], *changed)}
+
+    def drive_item_id(path: Path) -> str | None:
+        return "item-id" if Path(path).resolve() in with_id else None
+
+    # The sweep reads the Drive item id through this module attribute, so a test needs no Drive.
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert len(held_before) == 6
+    assert listing(rec / "published") == [
+        "Call 20261117 0900 app.mp4",
+        "Call 20261117 0900 mic.mp4",
+        "Call 20261118 0900 app.mp4",
+        "Call 20261118 0900 mic.mp4",
+    ]
+
+
+def test_drive_item_id_is_none_for_a_file_with_no_item_id_attribute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stem = tmp_path / "Call 20261116 0900 mic.mp4"
+    stem.write_bytes(b"bytes")
+    read = getattr(call_publish, "drive_item_id", None)
+
+    assert read is not None
+    assert read(stem) is None
+    assert read(tmp_path / "missing.mp4") is None
+
+    looked_up: list[str] = []
+
+    def getxattr() -> Callable[..., int]:
+        looked_up.append("getxattr")
+        return lambda *_args: -1
+
+    # ctypes passes a path cut at its NUL byte, which would read another file's attribute.
+    monkeypatch.setattr(call_publish, "_getxattr", getxattr, raising=False)
+
+    assert read(tmp_path / "a\x00b.mp4") is None
+    assert looked_up == []
+
+
+def test_the_readme_and_the_call_sweep_help_say_when_the_held_originals_are_deleted() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    rule = (
+        "After that the sweep deletes the held originals of a receipt of any age only when both "
+        "published stems carry the Drive item id (extended attribute "
+        "`com.google.drivefs.item-id#S`) and each "
+        "stem's md5 is the receipt's; otherwise the pair stays held."
+    )
+    docstring = inspect.getdoc(scribe_cli.call_sweep_command) or ""
+
+    assert rule in " ".join(readme.split())
+    assert (
+        "are deleted when both of its published stems carry a Drive item id and have the "
+        "receipt's md5; otherwise they stay."
+    ) in " ".join(docstring.split())
