@@ -102,6 +102,14 @@ def test_a_spoken_number_and_its_digits_are_the_same_number(before: str, after: 
     assert verify_numbers(before, after) == NumberDiff(checked=1)
 
 
+def test_a_decimal_spoken_with_oh_matches_its_digits() -> None:
+    rows = [
+        ("a rate of two point oh five", "a rate of 2.05"),
+        ("it grew one point oh oh three percent", "it grew 1.003%"),
+    ]
+    assert [verify_numbers(b, a) for b, a in rows] == [NumberDiff(checked=1)] * len(rows)
+
+
 def test_a_spoken_number_dropped_in_cleanup_is_missing_in_digit_form() -> None:
     assert verify_numbers("we ordered forty two jars", "we ordered jars") == NumberDiff(
         missing=["42"], checked=1
