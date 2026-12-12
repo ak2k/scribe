@@ -603,8 +603,8 @@ def unconfirmed_held(
     """Return what a held pair of `receipt` waits for, or None when no pair is held.
 
     A pair is held while a held original of the mic stem with the receipt's md5 is in the
-    folder `published/` beside the receipt and is no published stem: no publish's sidecar is
-    beside it and it is neither stem of the receipt. The result is that file's name, the
+    folder `published/` beside the receipt and is no published stem: no publish's sidecar
+    beside it names it and it is neither stem of the receipt. The result is that file's name, the
     whole hours since the receipt's modification time (0 for one dated ahead of `now_ns`),
     and the sides not confirmed by Drive: a published stem with no Drive item id or an
     md5 other than the receipt's. The sides are empty when both are confirmed.
@@ -621,7 +621,7 @@ def unconfirmed_held(
     stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
     finals = [_lstat(Path(stems[side].path)) for side in SIDES]
     # A stem published into published/ itself is no held original of it, as in the release.
-    if held is None or _published_beside(held):
+    if held is None or _named_beside(held):
         return None
     if any(info is not None and _same_file(held, info) for info in finals):
         return None
@@ -749,6 +749,22 @@ def _published_beside(path: Path) -> bool:
         return True
     sidecar = path.with_name(f"{stem[1]}{_suffix(int(stem[3] or 1))}.json")
     return sidecar.is_symlink() or sidecar.exists()
+
+
+def _named_beside(path: Path) -> bool:
+    # A recorder's "mic 02" maps to the sidecar name of another call's "mic 2", so the sidecar
+    # beside a file makes it a published stem only when it names the file or cannot be read.
+    stem = STEM.fullmatch(path.name)
+    if stem is None:
+        return True
+    sidecar = path.with_name(f"{stem[1]}{_suffix(int(stem[3] or 1))}.json")
+    try:
+        stems = Sidecar.model_validate_json(_read_regular(sidecar)).stems
+    except FileNotFoundError:
+        return False
+    except (OSError, ValidationError):
+        return True
+    return path.name in (stems.mic.name, stems.app.name)
 
 
 def _synced(final: Path) -> os.stat_result | None:

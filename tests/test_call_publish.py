@@ -3602,3 +3602,25 @@ def test_call_sweep_names_no_held_pair_while_published_links_back_to_the_recorde
     # The link holds nothing, so the originals stayed in the recorder folder unheld.
     assert listing(rec) == [APP, MIC, RECEIPT, "published"]
     assert [line for line in result.stderr.splitlines() if ": held " in line] == []
+
+
+def test_call_sweep_names_a_held_zero_padded_original_beside_another_calls_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    padded = ("Call 20261118 0958 mic 02.mp4", "Call 20261118 0958 app 02.mp4")
+    publish(*recorded(rec, *padded), out, run=ffprobe())
+    # Another call's " 2" pair and its sidecar share the sidecar name the "02" original maps to.
+    other = ("Call 20261118 0958 mic 2.mp4", "Call 20261118 0958 app 2.mp4")
+    publish(*recorded(tmp_path / "other", *other, call=b"x"), rec / "published", run=ffprobe())
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert (rec / "published" / "Call 20261118 0958 2.json").exists()
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic 02.mp4 for 0 h: "
+        "mic and app not confirmed by Drive"
+    ]
