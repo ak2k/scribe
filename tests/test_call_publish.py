@@ -3140,9 +3140,11 @@ def _drive_holds(monkeypatch: pytest.MonkeyPatch, *stems: Path) -> set[Path]:
     return with_id
 
 
-@pytest.mark.parametrize("event", ["gone", "no-item-id"])
+@pytest.mark.parametrize("event", ["gone", "no-item-id", "rewritten"])
 def test_call_sweep_keeps_the_held_originals_when_a_stem_changes_while_the_other_is_checked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: Literal["gone", "no-item-id"]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event: Literal["gone", "no-item-id", "rewritten"],
 ) -> None:
     rec, out = tmp_path / "rec", tmp_path / "Calls"
     out.mkdir()
@@ -3158,6 +3160,8 @@ def test_call_sweep_keeps_the_held_originals_when_a_stem_changes_while_the_other
                     mic.unlink(missing_ok=True)
                 case "no-item-id":
                     with_id.discard(mic.resolve())
+                case "rewritten":
+                    mic.write_bytes(b"other bytes")
                 case _:
                     assert_never(event)
         return digest(path)
