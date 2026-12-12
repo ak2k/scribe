@@ -389,6 +389,7 @@ A held pair with a stem Drive has not confirmed is named on stderr, one line eac
 `scribe: call-sweep: held <mic file> for <hours> h: <side> not confirmed by Drive`
 (`<hours>` the whole hours since the receipt's modification time, `<side>` `mic`, `app` or
 `mic and app`).
+The line is written also for a receipt whose reinstall failed, such as one whose Drive folder is gone.
 
 `start` is the mic file's creation time (on Linux, its modification time less
 its length), `end` the later of the two modification times. A reader of the

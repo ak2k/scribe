@@ -3762,3 +3762,20 @@ def test_call_sweep_names_a_held_pair_whose_drive_folder_is_gone(
         "mic and app not confirmed by Drive"
     ]
     assert len([line for line in lines if f": {rec / RECEIPT}: " in line]) == 1
+
+
+def test_call_sweep_names_one_error_line_for_a_receipt_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe())
+    (rec / RECEIPT).write_bytes(b"not json")
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    assert len([line for line in lines if f": {rec / RECEIPT}: " in line]) == 1
+    assert [line for line in lines if ": held " in line] == []
