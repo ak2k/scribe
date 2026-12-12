@@ -584,11 +584,15 @@ def release_held(
                 for s in SIDES
             )
 
-        return _delete_held(receipt.parent / HELD, held, confirmed)
+        md5s: dict[Side, str] = {side: stems[side].md5 for side in SIDES}
+        return _delete_held(receipt.parent / HELD, held, md5s, confirmed)
 
 
 def _delete_held(
-    folder: Path, held: Mapping[Side, Path], confirmed: Callable[[], bool]
+    folder: Path,
+    held: Mapping[Side, Path],
+    md5s: Mapping[Side, str],
+    confirmed: Callable[[], bool],
 ) -> list[Path]:
     try:
         # Not following a link, so a published/ that leads elsewhere deletes nothing there.
@@ -598,17 +602,43 @@ def _delete_held(
     deleted: list[Path] = []
     try:
         for side, path in held.items():
-            if not confirmed():
-                break
             try:
-                os.unlink(path.name, dir_fd=descriptor)
+                gone = _delete_checked(descriptor, path.name, md5s[side], confirmed)
             except OSError as exc:
                 raise PublishError(f"cannot delete {path}: {exc.strerror or exc}") from exc
-            _logger().info("call held original deleted", side=side, path=str(path))
-            deleted.append(path)
+            if gone:
+                _logger().info("call held original deleted", side=side, path=str(path))
+                deleted.append(path)
     finally:
         os.close(descriptor)
     return deleted
+
+
+def _delete_checked(folder: int, name: str, md5: str, confirmed: Callable[[], bool]) -> bool:
+    # Moved aside first, so the file checked is the file deleted, whatever takes the name
+    # meanwhile; a file that fails the check gets its name back, or keeps the aside name.
+    aside = f"{name}.{os.getpid()}-{secrets.token_hex(4)}.release"
+    os.rename(name, aside, src_dir_fd=folder, dst_dir_fd=folder)
+    gone = False
+    try:
+        gone = _md5_at(folder, aside) == md5 and confirmed()
+    finally:
+        if not gone:
+            os.link(aside, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+        os.unlink(aside, dir_fd=folder)
+    return gone
+
+
+def _md5_at(folder: int, name: str) -> str:
+    # A FIFO under the name would wait for a writer forever, so the open does not wait.
+    descriptor = os.open(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)
+    try:
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            return hashlib.file_digest(
+                handle, lambda: hashlib.md5(usedforsecurity=False)
+            ).hexdigest()
+    finally:
+        os.close(descriptor)
 
 
 def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> Path | None:

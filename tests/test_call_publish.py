@@ -3213,3 +3213,31 @@ def test_call_sweep_deletes_nothing_through_a_published_link_to_the_recorder_fol
     assert result.exit_code == 0, result.output
     assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == said
     assert f"cannot open {rec / 'published'}: " in result.output
+
+
+def test_call_sweep_keeps_a_file_that_takes_a_held_name_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    _drive_holds(monkeypatch, *publish(*recorded(rec), out, run=ffprobe()))
+    held = rec / "published" / MIC
+    digest = call_publish._digest  # pyright: ignore[reportPrivateUsage]  # test seam
+    replaced: list[Path] = []
+
+    def read(path: Path) -> tuple[int, str]:
+        checked = digest(path)
+        if Path(path) == held and not replaced:
+            other = tmp_path / "other.mp4"
+            other.write_bytes(b"another recording")
+            other.replace(held)
+            replaced.append(held)
+        return checked
+
+    monkeypatch.setattr(call_publish, "_digest", read)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == [MIC]
+    assert held.read_bytes() == b"another recording"
