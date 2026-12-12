@@ -81,6 +81,15 @@ def test_voices_with_a_library_prints_the_group_help_and_exits_0(
     assert "voices" in result.stdout
 
 
+def test_voices_help_without_a_library_prints_the_group_help_and_exits_0() -> None:
+    result = runner.invoke(app, ["voices", "--help"])
+
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    assert "Usage: " in result.stdout
+    assert "SCRIBE_VOICES_DIR" in result.stdout
+
+
 def test_configured_is_none_unset_the_folder_set_and_refuses_a_bad_setting(
     tmp_path: Path,
 ) -> None:
