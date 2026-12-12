@@ -2414,6 +2414,19 @@ def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() 
     ) in doc
 
 
+def test_the_readme_and_sweep_help_finish_a_call_whose_merged_json_is_not_done() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8").split()
+    )
+    doc = " ".join((inspect.getdoc(scribe_cli.call_sweep_command) or "").split())
+
+    assert (
+        "A published mic file with a `.merged.json` that does not count as done has no "
+        "`.merged.md` that counts as done, whatever the `.merged.md` says"
+    ) in readme
+    assert 'has no done "<mic stem>.merged.md", or has a merged.json that is not done' in doc
+
+
 def _merged_then_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: dict[str, str]
 ) -> tuple[Path, Path, Path, list[Path]]:
@@ -2527,6 +2540,30 @@ def test_call_sweep_renders_the_words_of_a_replaced_mic_once_with_the_real_merge
 
     assert swept.exit_code == 0, swept.output
     assert mic.with_suffix(".merged.md").read_text() == "CORRECTED"
+    assert _holding(out, b"ORIGINAL") == []
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(transcribed) == 4
+
+
+def test_call_sweep_redoes_a_replaced_mic_whose_old_merge_was_rendered_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    # The old `.merged.json` stays; its turns are rendered again after the mic was replaced.
+    later = mic.stat().st_mtime_ns + 10**9
+    rendered = mic.with_suffix(".merged.md")
+    rendered.write_text("ORIGINAL")
+    os.utime(rendered, ns=(later, later))
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert rendered.read_text() == "CORRECTED"
     assert _holding(out, b"ORIGINAL") == []
 
     again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
