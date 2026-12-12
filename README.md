@@ -341,7 +341,11 @@ is finished with `--to DIR`, unless the call-watch marker of `--session`
 `*.published.json` receipt at most 7 days old (by its own modification time)
 whose mic source is gone from FOLDER and whose published mic file has no
 `.merged.md` that counts as done is finished where the receipt
-says, with no `--to`. A recorder clock that ran ahead dates the mic file past
+says, with no `--to`. A published mic file with a `.merged.json` that does not
+count as done has no `.merged.md` that counts as done, whatever the `.merged.md`
+says: a mic file replaced after its outputs is finished again though the old
+`.merged.json` was rendered again to a newer `.merged.md`. A recorder clock that
+ran ahead dates the mic file past
 every output, and a call published again after its outputs has a receipt newer
 than they are, so with a receipt an output counts as done only when it is newer
 than the receipt. When the published mic file is newer than that output, the
@@ -373,6 +377,9 @@ Stops runs one after another, and the sweep never starts a second `call-finish`
 (a paid transcribe) of a call that a Stop's `call-finish` is still working on.
 When that call published and a later step failed, the sweep tries it once more
 at once.
+A published stem missing from its folder is copied back from its held original in
+`FOLDER/published/` when that file's md5 is the receipt's, whatever the receipt's age;
+the held originals stay.
 
 `start` is the mic file's creation time (on Linux, its modification time less
 its length), `end` the later of the two modification times. A reader of the

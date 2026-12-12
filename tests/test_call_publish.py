@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
 import hashlib
@@ -7,6 +8,7 @@ import inspect
 import json
 import os
 import re
+import resource
 import socket
 import subprocess
 import sys
@@ -36,7 +38,7 @@ from scribe.errors import (
 from scribe.schema import Engine, Source, Transcript, Word
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator
 
 cli = CliRunner()
 
@@ -1550,6 +1552,352 @@ def test_call_sweep_finishes_a_receipt_whose_mic_source_is_gone_as_the_readme_sa
     ) in " ".join(readme.split())
 
 
+def test_call_sweep_installs_a_cancelled_drive_stem_again_from_its_held_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    want = md5(far)
+    published = publish(mic, far, out, run=ffprobe())
+    held = rec / "published"
+    # Drive cancelled the app stem's upload and deleted its copy.
+    published[1].unlink()
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "call-sweep left the cancelled Drive stem missing"
+    assert md5(published[1]) == want
+    assert md5(published[0]) == md5(held / MIC)
+    assert listing(held) == sorted([MIC, APP])
+    assert md5(held / APP) == want
+    assert not [name for name in listing(out) if name.endswith(".part")]
+
+
+def test_call_sweep_installs_a_cancelled_drive_stem_again_whatever_the_receipts_age(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    want = md5(far)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    stamp_ns = time.time_ns() - 30 * 86400 * 10**9
+    os.utime(rec / RECEIPT, ns=(stamp_ns, stamp_ns))
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "call-sweep left the stem of a 30-day-old receipt missing"
+    assert md5(published[1]) == want
+    assert seen == []
+
+
+def test_call_sweep_installs_no_stem_again_from_a_held_original_that_is_not_the_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    (rec / "published" / APP).write_bytes(b"another recording")
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert "scribe: call-sweep:" not in result.output
+    assert not published[1].exists()
+    assert (rec / "published" / APP).read_bytes() == b"another recording"
+
+
+def test_call_sweep_leaves_a_drive_stem_that_is_there_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].write_bytes(b"still uploading")
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert published[1].read_bytes() == b"still uploading"
+    assert not [name for name in listing(out) if name.endswith(".part")]
+
+
+def test_call_sweep_says_in_its_help_and_the_readme_it_installs_a_cancelled_stem_again() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8").split()
+    )
+    doc = " ".join((inspect.getdoc(scribe_cli.call_sweep_command) or "").split())
+
+    assert (
+        "A published stem missing from its folder is copied back from its held original in "
+        "`FOLDER/published/` when that file's md5 is the receipt's, whatever the receipt's age; "
+        "the held originals stay."
+    ) in readme
+    assert (
+        "A published stem missing from its folder is copied back from its held original in "
+        "FOLDER/published/ when that file's md5 is the receipt's, whatever the receipt's age; "
+        "the held originals stay."
+    ) in doc
+
+
+def test_call_sweep_installs_no_copy_that_is_not_the_receipts_and_leaves_no_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    held = md5(rec / "published" / APP)
+
+    def torn_copy(source: Path, part: Path) -> None:
+        part.write_bytes(source.read_bytes()[:-1])
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", torn_copy)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert f"scribe: call-sweep: {rec / RECEIPT}: " in result.output
+    assert not published[1].exists()
+    assert not [name for name in listing(out) if name.endswith(".part")]
+    assert md5(rec / "published" / APP) == held
+
+
+def test_reinstall_held_counts_no_stem_another_writer_put_there_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    published[1].unlink()
+
+    def taken(_part: Path, final: Path) -> None:
+        final.write_bytes(b"synced back")
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(final))
+
+    monkeypatch.setattr("scribe.call_publish.install_final", taken)
+
+    with capture_logs() as logs:
+        assert call_publish.reinstall_held(rec / RECEIPT) == []
+    assert not [e for e in logs if e["event"] == "call stem installed again"]
+    assert published[1].read_bytes() == b"synced back"
+    assert not [name for name in listing(out) if name.endswith(".part")]
+
+
+def test_call_sweep_says_so_of_a_receipt_path_that_names_no_file_and_exits_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    published[1].unlink()
+    text = (rec / RECEIPT).read_text(encoding="utf-8")
+    (rec / RECEIPT).write_text(text.replace('app.mp4"', 'app.mp4\\u0000"'), encoding="utf-8")
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert f"scribe: call-sweep: {rec / RECEIPT}: " in result.output
+    assert "\x00" not in result.output
+    assert listing(out) == sorted([MIC, "Call 20261118 0958.json"])
+
+
+def test_call_sweep_installs_no_stem_into_a_slot_another_recording_took(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, out = tmp_path / "rec", tmp_path / "rec2", tmp_path / "Calls"
+    out.mkdir()
+    for path in publish(*recorded(first), out, run=ffprobe()):
+        path.unlink()
+    mic, far = recorded(second, call=b"other call ")
+    want = (md5(mic), md5(far))
+    taken = publish(mic, far, out, run=ffprobe())
+    taken[1].unlink()
+    _sweep_fake(monkeypatch, [])
+
+    results = [cli.invoke(app, ["call-sweep", str(f), "--to", str(out)]) for f in (first, second)]
+
+    assert [result.exit_code for result in results] == [0, 0], results[0].output
+    assert (md5(taken[0]), md5(taken[1])) == want, "call-sweep paired two calls' stems"
+    assert f"scribe: call-sweep: {first / RECEIPT}: " in results[0].output
+
+
+def test_call_sweep_installs_no_stem_beside_another_recordings_stem_when_the_sidecar_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, out = tmp_path / "rec", tmp_path / "rec2", tmp_path / "Calls"
+    out.mkdir()
+    for path in publish(*recorded(first), out, run=ffprobe()):
+        path.unlink()
+    mic, far = recorded(second, call=b"other call ")
+    want = (md5(mic), md5(far))
+    taken = publish(mic, far, out, run=ffprobe())
+    taken[1].unlink()
+    (out / "Call 20261118 0958.json").unlink()
+    _sweep_fake(monkeypatch, [])
+
+    results = [cli.invoke(app, ["call-sweep", str(f), "--to", str(out)]) for f in (first, second)]
+
+    assert [result.exit_code for result in results] == [0, 0], results[0].output
+    assert (md5(taken[0]), md5(taken[1])) == want, "call-sweep paired two calls' stems"
+    assert f"scribe: call-sweep: {first / RECEIPT}: " in results[0].output
+
+
+def test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    published[1].unlink()
+    fifo = rec / "Call 20261117 0900.published.json"
+    os.mkfifo(fifo)
+    _sweep_fake(monkeypatch, [])
+    results: list[tuple[int, str]] = []
+
+    def sweep() -> None:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+        results.append((result.exit_code, result.output))
+
+    worker = threading.Thread(target=sweep, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    stuck = worker.is_alive()
+    if stuck:
+        # A writer lets a read waiting on the FIFO go, so no thread outlives the test.
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join()
+
+    assert not stuck, "call-sweep waited on a FIFO under a receipt's name"
+    assert results[0][0] == 0, results[0][1]
+    assert f"scribe: call-sweep: {fifo}: " in results[0][1]
+    assert published[1].is_file()
+
+
+def test_call_sweep_leaks_no_descriptor_on_a_receipt_that_is_a_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    _sweep_fake(monkeypatch, [])
+    # Also makes every import the run needs before descriptors run short.
+    assert cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)]).exit_code == 0
+    published[1].unlink()
+    for number in range(2, 66):
+        (rec / f"Call 20261117 0900 {number}.published.json").mkdir()
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    free = os.open(os.devnull, os.O_RDONLY)
+    os.close(free)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (free + 16, hard))
+    try:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "receipts that are folders used up the sweep's descriptors"
+
+
+def test_reinstall_held_obeys_the_receipt_a_publish_wrote_while_it_waited_on_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, later = tmp_path / "rec", tmp_path / "Calls", tmp_path / "Later"
+    out.mkdir()
+    later.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    published[1].unlink()
+    publish(*recorded(tmp_path / "rec2", call=b"other call "), later, run=ffprobe())
+    real = call_publish._locked  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    @contextlib.contextmanager
+    def waited(path: Path, timeout: float) -> Generator[None]:
+        # Another publish replaces the receipt while this run waits for the lock.
+        with real(path, timeout):
+            (rec / RECEIPT).write_bytes((tmp_path / "rec2" / RECEIPT).read_bytes())
+        with real(path, timeout):
+            yield
+
+    monkeypatch.setattr("scribe.call_publish._locked", waited)
+
+    assert call_publish.reinstall_held(rec / RECEIPT) == []
+    assert not published[1].exists()
+
+
+def test_call_sweep_says_so_when_it_cannot_list_the_folder_for_its_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe())
+    seen: list[tuple[Path, Path, Path | None]] = []
+    # The folder stops being listable after the finishes' own listing.
+    _sweep_fake(monkeypatch, seen, lambda _mic, _app: rec.chmod(0o300))
+
+    try:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    finally:
+        rec.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert seen == [(out / MIC, out / APP, None)]
+    assert f"scribe: call-sweep: cannot list {rec}: " in result.output
+
+
+def test_call_sweep_installs_again_a_stem_held_with_a_zero_padded_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec, "Call 20261118 0958 mic 02.mp4", "Call 20261118 0958 app 02.mp4")
+    want = md5(far)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "call-sweep left the stem held as app 02 missing"
+    assert md5(published[1]) == want
+
+
+def test_call_sweep_installs_a_stem_again_from_a_held_folder_it_cannot_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    want = md5(far)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    _sweep_fake(monkeypatch, [])
+    (rec / "published").chmod(0o100)
+    try:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    finally:
+        (rec / "published").chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "call-sweep needed a listing of published/ to find its stem"
+    assert md5(published[1]) == want
+
+
 def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2414,6 +2762,19 @@ def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() 
     ) in doc
 
 
+def test_the_readme_and_sweep_help_finish_a_call_whose_merged_json_is_not_done() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8").split()
+    )
+    doc = " ".join((inspect.getdoc(scribe_cli.call_sweep_command) or "").split())
+
+    assert (
+        "A published mic file with a `.merged.json` that does not count as done has no "
+        "`.merged.md` that counts as done, whatever the `.merged.md` says"
+    ) in readme
+    assert 'has no done "<mic stem>.merged.md", or has a merged.json that is not done' in doc
+
+
 def _merged_then_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: dict[str, str]
 ) -> tuple[Path, Path, Path, list[Path]]:
@@ -2533,6 +2894,51 @@ def test_call_sweep_renders_the_words_of_a_replaced_mic_once_with_the_real_merge
 
     assert again.exit_code == 0, again.output
     assert len(transcribed) == 4
+
+
+def test_call_sweep_redoes_a_replaced_mic_whose_old_merge_was_rendered_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    # The old `.merged.json` stays; its turns are rendered again after the mic was replaced.
+    later = mic.stat().st_mtime_ns + 10**9
+    rendered = mic.with_suffix(".merged.md")
+    rendered.write_text("ORIGINAL")
+    os.utime(rendered, ns=(later, later))
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert rendered.read_text() == "CORRECTED"
+    assert _holding(out, b"ORIGINAL") == []
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(transcribed) == 4
+
+
+def test_call_sweep_finishes_a_receipt_whose_mic_name_leaves_no_room_for_its_merged_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    # 251 bytes: the mic file can be named, a 259-byte name beside it cannot be looked at.
+    mic = rec / f"{MIC.removesuffix('.mp4')}{'x' * 225}.mp4"
+    far = rec / "published app.mp4"
+    for path in (mic, far):
+        path.write_bytes(b"x")
+    stem = {"path": mic.name, "md5": "0" * 32}
+    (rec / RECEIPT).write_text(json.dumps({"mic": stem, "app": {**stem, "path": far.name}}))
+    seen: list[tuple[Path, Path, Path | None]] = []
+    _sweep_fake(monkeypatch, seen)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert [(m.name, a.name) for m, a, _ in seen] == [(mic.name, far.name)]
 
 
 @pytest.mark.parametrize("suffix", [".merged.json", ".merged.md"])
