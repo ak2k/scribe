@@ -8,6 +8,7 @@ import inspect
 import json
 import os
 import re
+import resource
 import socket
 import subprocess
 import sys
@@ -1786,6 +1787,31 @@ def test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name(
     assert results[0][0] == 0, results[0][1]
     assert f"scribe: call-sweep: {fifo}: " in results[0][1]
     assert published[1].is_file()
+
+
+def test_call_sweep_leaks_no_descriptor_on_a_receipt_that_is_a_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    published = publish(*recorded(rec), out, run=ffprobe())
+    _sweep_fake(monkeypatch, [])
+    # Also makes every import the run needs before descriptors run short.
+    assert cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)]).exit_code == 0
+    published[1].unlink()
+    for number in range(2, 66):
+        (rec / f"Call 20261117 0900 {number}.published.json").mkdir()
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    free = os.open(os.devnull, os.O_RDONLY)
+    os.close(free)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (free + 16, hard))
+    try:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "receipts that are folders used up the sweep's descriptors"
 
 
 def test_reinstall_held_obeys_the_receipt_a_publish_wrote_while_it_waited_on_the_lock(

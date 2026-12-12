@@ -624,11 +624,15 @@ def _read_receipt(receipt: Path) -> Receipt:
 def _read_regular(path: Path) -> bytes:
     # A FIFO under the name would wait for a writer forever, so the open does not wait.
     descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as handle:
+    try:
+        # Checked before fdopen, which refuses a folder without closing the descriptor.
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise OSError(errno.EINVAL, "not a regular file", str(path))
         os.set_blocking(descriptor, True)
-        return handle.read()
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(descriptor)
 
 
 def _md5_of(final: Path) -> str | None:
