@@ -1736,6 +1736,27 @@ def test_call_sweep_installs_no_stem_into_a_slot_another_recording_took(
     assert f"scribe: call-sweep: {first / RECEIPT}: " in results[0].output
 
 
+def test_call_sweep_installs_no_stem_beside_another_recordings_stem_when_the_sidecar_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second, out = tmp_path / "rec", tmp_path / "rec2", tmp_path / "Calls"
+    out.mkdir()
+    for path in publish(*recorded(first), out, run=ffprobe()):
+        path.unlink()
+    mic, far = recorded(second, call=b"other call ")
+    want = (md5(mic), md5(far))
+    taken = publish(mic, far, out, run=ffprobe())
+    taken[1].unlink()
+    (out / "Call 20261118 0958.json").unlink()
+    _sweep_fake(monkeypatch, [])
+
+    results = [cli.invoke(app, ["call-sweep", str(f), "--to", str(out)]) for f in (first, second)]
+
+    assert [result.exit_code for result in results] == [0, 0], results[0].output
+    assert (md5(taken[0]), md5(taken[1])) == want, "call-sweep paired two calls' stems"
+    assert f"scribe: call-sweep: {first / RECEIPT}: " in results[0].output
+
+
 def test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

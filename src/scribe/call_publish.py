@@ -497,7 +497,7 @@ def reinstall_held(
             held = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
             if held is None:
                 continue
-            _own_slot(receipt, ticket)
+            _own_slot(receipt, ticket, side)
             if not _install_again(held, final, stems[side].md5):
                 continue
             _logger().info("call stem installed again", side=side, path=str(final))
@@ -521,15 +521,19 @@ def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> P
     return None
 
 
-def _own_slot(receipt: Path, ticket: Receipt) -> None:
-    # A publish of another recording can take the names of stems Drive deleted; its sidecar says so.
+def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
+    # A publish of another recording can take the names of stems Drive deleted, so the
+    # slot is this receipt's only while its other stem and its sidecar, where left, are.
     mic, far = Path(ticket.mic.path), Path(ticket.app.path)
+    other, md5 = (far, ticket.app.md5) if side == "mic" else (mic, ticket.mic.md5)
     try:
+        if other.is_symlink() or _md5_of(other) not in (None, md5):
+            raise PublishError(f"{other} is another recording than {receipt} names")
         sidecar = mic.parent / f"{pair_name(mic, far)}.json"
         stems = Sidecar.model_validate_json(_read_regular(sidecar)).stems
     except FileNotFoundError:
         return
-    except (AppError, OSError, ValueError) as exc:
+    except (InputValidationError, OSError, ValueError) as exc:
         reason = " ".join(str(exc).split())
         raise PublishError(f"cannot tell whose stems {receipt} names: {reason}") from exc
     if (stems.mic.md5, stems.app.md5) != (ticket.mic.md5, ticket.app.md5):
