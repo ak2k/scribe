@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 import unicodedata
@@ -78,11 +79,20 @@ def plan_outputs(
         The plan the command writes through.
 
     Raises:
-        InputValidationError: An output is a directory, is an input, is another
-            output, or has no directory to land in.
+        InputValidationError: An output is a symlink loop, a directory, is an input,
+            is another output, or has no directory to land in.
 
     """
     for label, path in outputs.items():
+        # Ahead of every _same_file call: resolve() raises RuntimeError on a
+        # symlink loop before Python 3.13 and returns it unresolved after, so
+        # only the stat names the loop the same way on both. A loop in a parent
+        # directory fails the stat the same way.
+        try:
+            path.stat()
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise InputValidationError(f"{label} {path} is a symlink loop") from exc
         if path.is_dir():
             raise InputValidationError(f"{label} {path} is a directory")
     for label, path in outputs.items():

@@ -36,6 +36,20 @@ def test_an_output_that_is_a_directory_is_refused(tmp_path: Path) -> None:
         plan_outputs({"--out": tmp_path / "out.md"}, {"the input": _input(tmp_path)})
 
 
+def test_an_output_that_is_a_symlink_loop_is_refused(tmp_path: Path) -> None:
+    first, second = tmp_path / "a.md", tmp_path / "b.md"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    caught: list[tuple[str, str]] = []
+
+    try:
+        plan_outputs({"--out": first}, {"the input": _input(tmp_path)})
+    except Exception as exc:  # noqa: BLE001  # records the type: the base raises RuntimeError
+        caught.append((type(exc).__name__, str(exc)))
+
+    assert caught == [("InputValidationError", f"--out {first} is a symlink loop")]
+
+
 def test_an_output_that_is_an_input_is_refused(tmp_path: Path) -> None:
     source = _input(tmp_path)
     (tmp_path / "link.md").hardlink_to(source)
