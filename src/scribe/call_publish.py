@@ -622,7 +622,7 @@ def unconfirmed_held(
     stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
     finals = [_lstat(Path(stems[side].path)) for side in SIDES]
     # A stem published into published/ itself is no held original of it, as in the release.
-    if held is None or _named_beside(held):
+    if held is None or _named_beside(held, ticket.mic.md5):
         return None
     if any(info is not None and _same_file(held, info) for info in finals):
         return None
@@ -752,9 +752,10 @@ def _published_beside(path: Path) -> bool:
     return sidecar.is_symlink() or sidecar.exists()
 
 
-def _named_beside(path: Path) -> bool:
-    # A recorder's "mic 02" maps to the sidecar name of another call's "mic 2", so the sidecar
-    # beside a file makes it a published stem only when it names the file or cannot be read.
+def _named_beside(path: Path, md5: str) -> bool:
+    # A recorder's "mic 02" maps to the sidecar name of another call's "mic 2", and a sidecar
+    # can outlive its recording, so the sidecar beside a file makes it a published stem only
+    # when it records the file's name with `md5`, the file's own, or cannot be read.
     stem = STEM.fullmatch(path.name)
     if stem is None:
         return True
@@ -765,7 +766,7 @@ def _named_beside(path: Path) -> bool:
         return False
     except (OSError, ValidationError):
         return True
-    return path.name in (stems.mic.name, stems.app.name)
+    return any(each.name == path.name and each.md5 == md5 for each in (stems.mic, stems.app))
 
 
 def _synced(final: Path) -> os.stat_result | None:

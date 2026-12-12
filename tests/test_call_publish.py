@@ -3646,3 +3646,24 @@ def test_call_sweep_names_a_stem_that_is_a_link_to_a_confirmed_copy_as_not_confi
     assert [line for line in result.stderr.splitlines() if ": held " in line] == [
         "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: mic not confirmed by Drive"
     ]
+
+
+def test_call_sweep_names_a_held_original_a_sidecar_records_with_another_md5(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe())
+    # A sidecar left by another recording under the same names records other md5s.
+    publish(*recorded(tmp_path / "other", call=b"x"), run=ffprobe())
+    sidecar = "Call 20261118 0958.json"
+    (rec / "published" / sidecar).write_bytes((tmp_path / "other" / sidecar).read_bytes())
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: "
+        "mic and app not confirmed by Drive"
+    ]
