@@ -172,7 +172,7 @@ terms_app = typer.Typer(
 app.add_typer(terms_app, name="terms")
 # No no_args_is_help: click would exit 2 on a bare group before the callback runs.
 voices_app = typer.Typer(
-    help="Name speakers from a library of voices; off unless SCRIBE_VOICES_DIR names its folder.",
+    help="The voice library's commands; off unless SCRIBE_VOICES_DIR names its folder.",
     invoke_without_command=True,
     rich_markup_mode=None,
 )
@@ -2951,7 +2951,7 @@ def _xdg_home(variable: str, fallback: str) -> Path:
 
 @voices_app.callback()
 def voices_group(ctx: typer.Context) -> None:
-    """Name speakers from a library of voices; off unless SCRIBE_VOICES_DIR names its folder."""
+    """The voice library's commands; off unless SCRIBE_VOICES_DIR names its folder."""
     configure()
     try:
         library_dir(os.environ)

@@ -90,6 +90,14 @@ def test_voices_help_without_a_library_prints_the_group_help_and_exits_0() -> No
     assert "SCRIBE_VOICES_DIR" in result.stdout
 
 
+def test_voices_help_describes_the_group_without_promising_a_command_it_lacks() -> None:
+    result = runner.invoke(app, ["voices", "--help"])
+
+    shown = " ".join(result.stdout.split())
+    assert "The voice library's commands; off unless SCRIBE_VOICES_DIR names its folder." in shown
+    assert "Name speakers" not in shown
+
+
 def test_configured_is_none_unset_the_folder_set_and_refuses_a_bad_setting(
     tmp_path: Path,
 ) -> None:
