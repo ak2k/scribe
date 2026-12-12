@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, NoReturn, cast
 
 import pytest
 
-from scribe.diarizer import FAILED, MODEL, TOKEN_NAMES
+from scribe.diarizer import DIMENSION, FAILED, MODEL, TOKEN_NAMES, parse_output
 from tests.diarizer_fakes import TOKEN
 
 if TYPE_CHECKING:
@@ -409,8 +409,8 @@ def test_an_embedding_only_request_still_embeds_each_interval(
         min_num_samples = 1600
 
         def __call__(self, waveform: list[float]) -> list[list[float]]:
-            # The vector names the stretch's length, so each answer shows what it embedded.
-            return [[float(len(waveform)), 0.5]]
+            # The first value names the stretch's length, so each answer shows what it embedded.
+            return [[float(len(waveform)), *[0.5] * (DIMENSION - 1)]]
 
     class _Pipeline:
         _embedding = _Embedding()
@@ -443,7 +443,11 @@ def test_an_embedding_only_request_still_embeds_each_interval(
         [str(request), str(tmp_path / "out.json")]
     )
 
-    out = cast("dict[str, object]", json.loads((tmp_path / "out.json").read_text(encoding="utf-8")))
+    answer = (tmp_path / "out.json").read_bytes()
+    out = cast("dict[str, object]", json.loads(answer))
     assert code == 0
     # The last stretch is shorter than the model takes, so it has no embedding.
-    assert out["embeddings"] == [[16000.0, 0.5], [24000.0, 0.5], None]
+    rest = [0.5] * (DIMENSION - 1)
+    assert out["embeddings"] == [[16000.0, *rest], [24000.0, *rest], None]
+    # scribe's own reading accepts the answer, and it holds no speech.
+    assert parse_output(answer, len(intervals)).speech == ()
