@@ -3268,3 +3268,20 @@ def test_call_sweep_reads_no_stem_of_a_pair_it_released(
     assert listing(rec / "published") == []
     assert result.exit_code == 0, result.output
     assert result.output == ""
+
+
+def test_call_sweep_keeps_a_held_original_another_publish_named_as_its_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    finals = publish(*recorded(rec), out, run=ffprobe())
+    # Another recorder publishes a copy of the same recording into rec/published/.
+    copies = publish(*recorded(tmp_path / "other"), rec / "published", run=ffprobe())
+    said = {path.name: path.read_bytes() for path in copies}
+    _drive_holds(monkeypatch, *finals)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert {path.name: path.read_bytes() for path in (rec / "published").glob("*.mp4")} == said

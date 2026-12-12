@@ -576,7 +576,9 @@ def release_held(
         held: dict[Side, Path] = {s: path for s, path in found.items() if path is not None}
         # Looked for before the stems are read, so a sweep after the release downloads neither
         # from Drive again; a stem published into published/ itself is no held original of it.
-        if not held or any(_same_file(p, seen[s]) for p in held.values() for s in SIDES):
+        if not held or any(
+            _published_beside(p) or _same_file(p, seen[s]) for p in held.values() for s in SIDES
+        ):
             return []
         if any(_md5_of(finals[side]) != stems[side].md5 for side in SIDES):
             return []
@@ -667,6 +669,15 @@ def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> P
 
 def _holds(path: Path, md5: str) -> bool:
     return not path.is_symlink() and path.is_file() and _md5_of(path) == md5
+
+
+def _published_beside(path: Path) -> bool:
+    # Every publish writes a sidecar beside its stems, so a name with one is a published stem.
+    stem = STEM.fullmatch(path.name)
+    if stem is None:
+        return True
+    sidecar = path.with_name(f"{stem[1]}{_suffix(int(stem[3] or 1))}.json")
+    return sidecar.is_symlink() or sidecar.exists()
 
 
 def _synced(final: Path) -> os.stat_result | None:
