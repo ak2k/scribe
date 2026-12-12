@@ -3140,33 +3140,75 @@ def _drive_holds(monkeypatch: pytest.MonkeyPatch, *stems: Path) -> set[Path]:
     return with_id
 
 
-@pytest.mark.parametrize("event", ["gone", "no-item-id", "rewritten"])
+Moment = Literal["app-stem-read", "app-item-id-read", "app-held-read"]
+Event = Literal["gone", "no-item-id", "rewritten", "rewritten-in-place"]
+
+
+@pytest.mark.parametrize(
+    ("moment", "event"),
+    [
+        ("app-stem-read", "gone"),
+        ("app-stem-read", "no-item-id"),
+        ("app-stem-read", "rewritten"),
+        ("app-held-read", "gone"),
+        ("app-held-read", "no-item-id"),
+    ],
+)
 def test_call_sweep_keeps_the_held_originals_when_a_stem_changes_while_the_other_is_checked(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    event: Literal["gone", "no-item-id", "rewritten"],
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: Moment, event: Event
 ) -> None:
     rec, out = tmp_path / "rec", tmp_path / "Calls"
     out.mkdir()
     mic, far = publish(*recorded(rec), out, run=ffprobe())
     with_id = _drive_holds(monkeypatch, mic, far)
+    before = mic.stat()
+
+    def change() -> None:
+        # Drive cancels the mic's upload, or it is rewritten, after the mic was checked.
+        match event:
+            case "gone":
+                mic.unlink(missing_ok=True)
+            case "no-item-id":
+                with_id.discard(mic.resolve())
+            case "rewritten":
+                mic.write_bytes(b"other bytes")
+            case "rewritten-in-place":
+                with mic.open("r+b") as handle:
+                    handle.write(b"M")
+                # The mtime is put back; a coarse filesystem clock can need more than one try
+                # before the ctime moves.
+                os.utime(mic, ns=(before.st_atime_ns, before.st_mtime_ns))
+                while mic.stat().st_ctime_ns == before.st_ctime_ns:
+                    os.utime(mic, ns=(before.st_atime_ns, before.st_mtime_ns))
+            case _:
+                assert_never(event)
+
     digest = call_publish._digest  # pyright: ignore[reportPrivateUsage]  # test seam
+    item_id = call_publish.drive_item_id
+    md5_at = call_publish._md5_at  # pyright: ignore[reportPrivateUsage]  # test seam
+    app_ids: list[Path] = []
 
     def read(path: Path) -> tuple[int, str]:
-        # Drive cancels the mic's upload while the app stem is read, after the mic was checked.
-        if Path(path).resolve() == far.resolve():
-            match event:
-                case "gone":
-                    mic.unlink(missing_ok=True)
-                case "no-item-id":
-                    with_id.discard(mic.resolve())
-                case "rewritten":
-                    mic.write_bytes(b"other bytes")
-                case _:
-                    assert_never(event)
+        if moment == "app-stem-read" and Path(path).resolve() == far.resolve():
+            change()
         return digest(path)
 
+    def look_up(path: Path) -> str | None:
+        # The first lookup of the app stem's item id checks it; the second confirms it.
+        if moment == "app-item-id-read" and Path(path).resolve() == far.resolve():
+            app_ids.append(path)
+            if len(app_ids) == 2:
+                change()
+        return item_id(path)
+
+    def read_held(folder: int, name: str) -> tuple[str, os.stat_result]:
+        if moment == "app-held-read" and name.startswith(APP):
+            change()
+        return md5_at(folder, name)
+
     monkeypatch.setattr(call_publish, "_digest", read)
+    monkeypatch.setattr(call_publish, "drive_item_id", look_up)
+    monkeypatch.setattr(call_publish, "_md5_at", read_held)
 
     result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
 

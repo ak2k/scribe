@@ -605,34 +605,41 @@ def _delete_held(
         descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as exc:
         raise PublishError(f"cannot open {folder}: {exc.strerror or exc}") from exc
+    # Each held original is moved aside, so the file checked is the file deleted whatever takes
+    # its name meanwhile, and none goes before every one is read and Drive's stems are checked
+    # after that; a file that fails the check gets its name back, or keeps the aside name.
+    asides: dict[Side, str] = {}
     deleted: list[Path] = []
     try:
         for side, path in held.items():
-            try:
-                gone = _delete_checked(descriptor, path.name, md5s[side], confirmed)
-            except OSError as exc:
-                raise PublishError(f"cannot delete {path}: {exc.strerror or exc}") from exc
-            if gone:
-                _logger().info("call held original deleted", side=side, path=str(path))
-                deleted.append(path)
+            aside = f"{path.name}.{os.getpid()}-{secrets.token_hex(4)}.release"
+            os.rename(path.name, aside, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+            asides[side] = aside
+        md5s_read = {side: _md5_at(descriptor, aside) for side, aside in asides.items()}
+        confirmed_last = confirmed()
+        for side, md5 in md5s_read.items():
+            if confirmed_last and md5 == md5s[side]:
+                os.unlink(asides.pop(side), dir_fd=descriptor)
+                _logger().info("call held original deleted", side=side, path=str(held[side]))
+                deleted.append(held[side])
+    except OSError as exc:
+        raise PublishError(
+            f"cannot delete a held original in {folder}: {exc.strerror or exc}"
+        ) from exc
     finally:
-        os.close(descriptor)
+        try:
+            for side, aside in asides.items():
+                os.link(
+                    aside,
+                    held[side].name,
+                    src_dir_fd=descriptor,
+                    dst_dir_fd=descriptor,
+                    follow_symlinks=False,
+                )
+                os.unlink(aside, dir_fd=descriptor)
+        finally:
+            os.close(descriptor)
     return deleted
-
-
-def _delete_checked(folder: int, name: str, md5: str, confirmed: Callable[[], bool]) -> bool:
-    # Moved aside first, so the file checked is the file deleted, whatever takes the name
-    # meanwhile; a file that fails the check gets its name back, or keeps the aside name.
-    aside = f"{name}.{os.getpid()}-{secrets.token_hex(4)}.release"
-    os.rename(name, aside, src_dir_fd=folder, dst_dir_fd=folder)
-    gone = False
-    try:
-        gone = _md5_at(folder, aside) == md5 and confirmed()
-    finally:
-        if not gone:
-            os.link(aside, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
-        os.unlink(aside, dir_fd=folder)
-    return gone
 
 
 def _md5_at(folder: int, name: str) -> str:
