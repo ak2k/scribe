@@ -2080,6 +2080,7 @@ def vote(
             {"BACKBONE": backbone_path, "PRIMARY": primary_path, "SECONDARY": secondary_path},
         )
         with _proven_outputs(plan) as fifos:
+            _prove_room(plan["--out"])
             voted = vote_transcripts(backbone, primary, secondary)
             try:
                 _dump(voted, plan["--out"], fifos.get("--out"))
@@ -2177,6 +2178,7 @@ def merge(
         destination = sibling(mic_path, ".merged.json") if out is None else out
         plan = plan_outputs({"--out": destination}, {"MIC": mic_path, "APP": app_path})
         with _proven_outputs(plan) as fifos:
+            _prove_room(plan["--out"])
             merged = merge_tracks(mic_file, app_file, me=me, offset=offset)
             try:
                 _dump(merged.transcript, plan["--out"], fifos.get("--out"))
@@ -2275,6 +2277,7 @@ def fill_command(
             },
         )
         with _proven_outputs(plan) as fifos:
+            _prove_room(plan["--out"])
             filled, fill = fill_holes(transcript, reference)
             try:
                 _dump(filled, plan["--out"], fifos.get("--out"))
