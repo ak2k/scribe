@@ -300,6 +300,10 @@ def _replacements(
             index += 1
             continue
         value, value_end = parsed
+        if words[index].text in _ARTICLES and value_end == index + 1:
+            # A lone article ("a point one") is prose, not a 1 for a decimal.
+            index += 1
+            continue
         fraction, end = _decimal(words, value_end)
         # A lone "one" is far more often a pronoun or "one of them" than a
         # count, and a count spelled that way is rarely what a number check is

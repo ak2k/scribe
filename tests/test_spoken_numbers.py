@@ -186,6 +186,12 @@ def test_a_lone_one_is_not_checked_even_when_cleanup_drops_it() -> None:
     assert verify_numbers("the one who left", "who left") == NumberDiff(checked=0)
 
 
+def test_an_article_before_point_is_not_a_decimal() -> None:
+    assert verify_numbers(
+        "let me make a point one more time", "Let me make a point. One more time."
+    ) == NumberDiff(checked=0)
+
+
 def test_zero_is_checked_on_its_own() -> None:
     assert verify_numbers("zero", "") == NumberDiff(missing=["0"], checked=1)
 
