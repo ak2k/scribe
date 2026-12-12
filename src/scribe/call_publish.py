@@ -551,7 +551,8 @@ def release_held(
     Return the paths deleted. Runs wait on the `publish` lock.
 
     Raises:
-        PublishError: the receipt is unreadable, or a file could not be read or deleted.
+        PublishError: the receipt is unreadable, published/ is a link or cannot be opened,
+            or a file could not be read or deleted.
     """
     base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
     if base is None:
@@ -566,15 +567,18 @@ def release_held(
         seen: dict[Side, os.stat_result] = {}
         for side in SIDES:
             info = _synced(finals[side])
-            if info is None or _md5_of(finals[side]) != stems[side].md5:
+            if info is None:
                 return []
             seen[side] = info
         found: dict[Side, Path | None] = {
             s: _held_original(receipt.parent / HELD, base, s, stems[s].md5) for s in SIDES
         }
         held: dict[Side, Path] = {s: path for s, path in found.items() if path is not None}
-        # A stem published into published/ itself is no held original of it.
+        # Looked for before the stems are read, so a sweep after the release downloads neither
+        # from Drive again; a stem published into published/ itself is no held original of it.
         if not held or any(_same_file(p, seen[s]) for p in held.values() for s in SIDES):
+            return []
+        if any(_md5_of(finals[side]) != stems[side].md5 for side in SIDES):
             return []
 
         def confirmed() -> bool:

@@ -3241,3 +3241,26 @@ def test_call_sweep_keeps_a_file_that_takes_a_held_name_after_the_check(
     assert result.exit_code == 0, result.output
     assert listing(rec / "published") == [MIC]
     assert held.read_bytes() == b"another recording"
+
+
+def test_call_sweep_reads_no_stem_of_a_pair_it_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    finals = publish(*recorded(rec), out, run=ffprobe())
+    _drive_holds(monkeypatch, *finals)
+    released = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    # Drive streams a stem it holds, so a read would download the recording again.
+    for path in finals:
+        path.chmod(0o000)
+    try:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    finally:
+        for path in finals:
+            path.chmod(0o644)
+
+    assert released.exit_code == 0, released.output
+    assert listing(rec / "published") == []
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
