@@ -3157,6 +3157,25 @@ def _holds_wordless_note(path: Path) -> bool:
         return False
 
 
+def _reinstall_held(folder: Path) -> None:
+    """Install again each published stem of a receipt in `folder` that is gone, for call-sweep."""
+    # Imported here so no other command pays for what it loads.
+    from scribe import call_publish  # noqa: PLC0415  # see above
+
+    try:
+        # Not glob, which passes over a folder it cannot list without a word.
+        names = sorted(folder.iterdir())
+        receipts = [path for path in names if path.name.endswith(call_publish.RECEIPT_SUFFIX)]
+    except OSError as exc:
+        typer.echo(f"scribe: call-sweep: cannot list {folder}: {exc}", err=True)
+        return
+    for receipt in receipts:
+        try:
+            call_publish.reinstall_held(receipt)
+        except (AppError, OSError) as exc:
+            typer.echo(f"scribe: call-sweep: {receipt}: {_one_line(exc)}", err=True)
+
+
 @app.command(name="call-sweep")
 def call_sweep_command(
     folder: Path = typer.Argument(..., metavar="FOLDER", help="The recorder's folder."),
@@ -3180,7 +3199,9 @@ def call_sweep_command(
     mic or app stem runs no step: one stderr line says "<output> is MIC" (or "is APP"). After a
     stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
     a failed publish left beside it are removed. One call's failure is logged, keeps those files,
-    and the sweep goes on. Exits 0, or 2 when FOLDER cannot be listed.
+    and the sweep goes on. A published stem missing from its folder is copied back from its held
+    original in FOLDER/published/ when that file's md5 is the receipt's, whatever the receipt's
+    age; the held originals stay. Exits 0, or 2 when FOLDER cannot be listed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above
@@ -3259,6 +3280,8 @@ def call_sweep_command(
                     leftover.unlink(missing_ok=True)
                 except OSError as exc:
                     typer.echo(f"scribe: call-sweep: cannot remove {leftover}: {exc}", err=True)
+    # After the finishes, so a stem installed again changes no job of this run.
+    _reinstall_held(folder.expanduser().absolute())
 
 
 @app.command(name="serve")
