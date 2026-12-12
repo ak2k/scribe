@@ -309,8 +309,9 @@ At Stop, `call-finish` first publishes the pair as
 whole: each is copied to a `.part` name and checked, given the source's
 creation and modification times, and renamed, and the sources are moved last
 into `published/` in the recorder folder, kept as they are and never
-deleted, since the sync client can cancel the upload of a copy and delete
-it. It never overwrites a file: when DIR already holds another recording
+deleted by the publish, since the sync client can cancel the upload of a copy
+and delete it; only `call-sweep` deletes them, once Drive confirms both stems.
+It never overwrites a file: when DIR already holds another recording
 under a name, the pair goes under the next free number (`... mic 2.mp4`,
 `... app 2.mp4`), as a second run in the same minute is named. Before moving
 the sources it leaves a receipt in the recorder folder (`Call 20261118
@@ -381,6 +382,9 @@ at once.
 A published stem missing from its folder is copied back from its held original in
 `FOLDER/published/` when that file's md5 is the receipt's, whatever the receipt's age;
 the held originals stay.
+After that the sweep deletes the held originals of a receipt of any age only when both
+published stems carry the Drive item id (extended attribute `com.google.drivefs.item-id#S`)
+and each stem's md5 is the receipt's; otherwise the pair stays held.
 
 `start` is the mic file's creation time (on Linux, its modification time less
 its length), `end` the later of the two modification times. A reader of the

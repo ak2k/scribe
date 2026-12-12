@@ -3212,7 +3212,10 @@ def _holds_wordless_note(path: Path) -> bool:
 
 
 def _reinstall_held(folder: Path) -> None:
-    """Install again each published stem of a receipt in `folder` that is gone, for call-sweep."""
+    """Install again each gone published stem of a receipt in `folder`, then release its originals.
+
+    For call-sweep: a receipt whose reinstall failed releases nothing.
+    """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish  # noqa: PLC0415  # see above
 
@@ -3226,6 +3229,7 @@ def _reinstall_held(folder: Path) -> None:
     for receipt in receipts:
         try:
             call_publish.reinstall_held(receipt)
+            call_publish.release_held(receipt)
         except (AppError, OSError) as exc:
             typer.echo(f"scribe: call-sweep: {receipt}: {_one_line(exc)}", err=True)
 
@@ -3255,7 +3259,9 @@ def call_sweep_command(
     a failed publish left beside it are removed. One call's failure is logged, keeps those files,
     and the sweep goes on. A published stem missing from its folder is copied back from its held
     original in FOLDER/published/ when that file's md5 is the receipt's, whatever the receipt's
-    age; the held originals stay. Exits 0, or 2 when FOLDER cannot be listed.
+    age; the held originals stay. After that, the held originals of a receipt of any age are
+    deleted when both of its published stems carry a Drive item id and have the receipt's md5;
+    otherwise they stay. Exits 0, or 2 when FOLDER cannot be listed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above

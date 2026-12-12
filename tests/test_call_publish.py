@@ -3008,3 +3008,441 @@ def test_call_sweep_runs_no_step_on_a_call_whose_output_is_its_own_app_and_says_
     assert calls == []
     assert f"{alias} is APP" in result.output
     assert far.read_bytes() == said
+
+
+def test_call_sweep_deletes_the_held_originals_only_once_drive_confirms_both_stems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+
+    def pair(base: str) -> tuple[Path, Path]:
+        return recorded(rec, f"{base} mic.mp4", f"{base} app.mp4", call=base.encode())
+
+    confirmed = publish(*pair("Call 20261116 0900"), out, run=ffprobe())
+    unsynced = publish(*pair("Call 20261117 0900"), out, run=ffprobe())
+    changed = publish(*pair("Call 20261118 0900"), out, run=ffprobe())
+    changed[1].write_bytes(b"other bytes")
+    held_before = listing(rec / "published")
+    with_id = {path.resolve() for path in (*confirmed, unsynced[0], *changed)}
+
+    def drive_item_id(path: Path) -> str | None:
+        return "item-id" if Path(path).resolve() in with_id else None
+
+    # The sweep reads the Drive item id through this module attribute, so a test needs no Drive.
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert len(held_before) == 6
+    assert listing(rec / "published") == [
+        "Call 20261117 0900 app.mp4",
+        "Call 20261117 0900 mic.mp4",
+        "Call 20261118 0900 app.mp4",
+        "Call 20261118 0900 mic.mp4",
+    ]
+
+
+def test_drive_item_id_is_none_for_a_file_with_no_item_id_attribute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stem = tmp_path / "Call 20261116 0900 mic.mp4"
+    stem.write_bytes(b"bytes")
+    read = getattr(call_publish, "drive_item_id", None)
+
+    assert read is not None
+    assert read(stem) is None
+    assert read(tmp_path / "missing.mp4") is None
+
+    looked_up: list[str] = []
+
+    def getxattr() -> Callable[..., int]:
+        looked_up.append("getxattr")
+        return lambda *_args: -1
+
+    # ctypes passes a path cut at its NUL byte, which would read another file's attribute.
+    monkeypatch.setattr(call_publish, "_getxattr", getxattr, raising=False)
+
+    assert read(tmp_path / "a\x00b.mp4") is None
+    assert looked_up == []
+
+
+def test_the_readme_and_the_call_sweep_help_say_when_the_held_originals_are_deleted() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    rule = (
+        "After that the sweep deletes the held originals of a receipt of any age only when both "
+        "published stems carry the Drive item id (extended attribute "
+        "`com.google.drivefs.item-id#S`) and each "
+        "stem's md5 is the receipt's; otherwise the pair stays held."
+    )
+    docstring = inspect.getdoc(scribe_cli.call_sweep_command) or ""
+
+    assert rule in " ".join(readme.split())
+    assert (
+        "are deleted when both of its published stems carry a Drive item id and have the "
+        "receipt's md5; otherwise they stay."
+    ) in " ".join(docstring.split())
+
+
+@pytest.mark.parametrize("fault", ["no-item-id", "changed-bytes"])
+@pytest.mark.parametrize("side", ["mic", "app"])
+def test_call_sweep_keeps_the_held_originals_when_either_stem_is_unconfirmed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    side: Literal["mic", "app"],
+    fault: Literal["no-item-id", "changed-bytes"],
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+
+    def pair(base: str) -> tuple[Path, Path]:
+        return recorded(rec, f"{base} mic.mp4", f"{base} app.mp4", call=base.encode())
+
+    confirmed = publish(*pair("Call 20261116 0900"), out, run=ffprobe())
+    faulty = publish(*pair("Call 20261117 0900"), out, run=ffprobe())
+    stem = {"mic": faulty[0], "app": faulty[1]}[side]
+    with_id = {path.resolve() for path in (*confirmed, *faulty)}
+    match fault:
+        case "no-item-id":
+            with_id.discard(stem.resolve())
+        case "changed-bytes":
+            stem.write_bytes(b"other bytes")
+        case _:
+            assert_never(fault)
+
+    def drive_item_id(path: Path) -> str | None:
+        return "item-id" if Path(path).resolve() in with_id else None
+
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    # The confirmed pair goes, so a pair that stays was kept by its own unconfirmed stem.
+    assert listing(rec / "published") == [
+        "Call 20261117 0900 app.mp4",
+        "Call 20261117 0900 mic.mp4",
+    ]
+
+
+def _drive_holds(monkeypatch: pytest.MonkeyPatch, *stems: Path) -> set[Path]:
+    """Give `stems` a fake Drive item id and fake the finishes; return the set to change."""
+    with_id = {path.resolve() for path in stems}
+
+    def drive_item_id(path: Path) -> str | None:
+        return "item-id" if Path(path).resolve() in with_id else None
+
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+    return with_id
+
+
+Moment = Literal["app-stem-read", "app-item-id-read", "app-held-read"]
+Event = Literal["gone", "no-item-id", "rewritten", "rewritten-in-place"]
+
+
+@pytest.mark.parametrize(
+    ("moment", "event"),
+    [
+        ("app-stem-read", "gone"),
+        ("app-stem-read", "no-item-id"),
+        ("app-stem-read", "rewritten"),
+        ("app-stem-read", "rewritten-in-place"),
+        ("app-held-read", "gone"),
+        ("app-held-read", "no-item-id"),
+        ("app-item-id-read", "gone"),
+    ],
+)
+def test_call_sweep_keeps_the_held_originals_when_a_stem_changes_while_the_other_is_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: Moment, event: Event
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    with_id = _drive_holds(monkeypatch, mic, far)
+    before = mic.stat()
+
+    def change() -> None:
+        # Drive cancels the mic's upload, or it is rewritten, after the mic was checked.
+        match event:
+            case "gone":
+                mic.unlink(missing_ok=True)
+            case "no-item-id":
+                with_id.discard(mic.resolve())
+            case "rewritten":
+                mic.write_bytes(b"other bytes")
+            case "rewritten-in-place":
+                with mic.open("r+b") as handle:
+                    handle.write(b"M")
+                # The mtime is put back; a coarse filesystem clock can need more than one try
+                # before the ctime moves.
+                os.utime(mic, ns=(before.st_atime_ns, before.st_mtime_ns))
+                while mic.stat().st_ctime_ns == before.st_ctime_ns:
+                    os.utime(mic, ns=(before.st_atime_ns, before.st_mtime_ns))
+            case _:
+                assert_never(event)
+
+    digest = call_publish._digest  # pyright: ignore[reportPrivateUsage]  # test seam
+    item_id = call_publish.drive_item_id
+    md5_at = call_publish._md5_at  # pyright: ignore[reportPrivateUsage]  # test seam
+    app_ids: list[Path] = []
+
+    def read(path: Path) -> tuple[int, str]:
+        if moment == "app-stem-read" and Path(path).resolve() == far.resolve():
+            change()
+        return digest(path)
+
+    def look_up(path: Path) -> str | None:
+        # The first lookup of the app stem's item id checks it; the second confirms it.
+        if moment == "app-item-id-read" and Path(path).resolve() == far.resolve():
+            app_ids.append(path)
+            if len(app_ids) == 2:
+                change()
+        return item_id(path)
+
+    def read_held(folder: int, name: str) -> tuple[str, os.stat_result]:
+        if moment == "app-held-read" and name.startswith(APP):
+            change()
+        return md5_at(folder, name)
+
+    monkeypatch.setattr(call_publish, "_digest", read)
+    monkeypatch.setattr(call_publish, "drive_item_id", look_up)
+    monkeypatch.setattr(call_publish, "_md5_at", read_held)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == [APP, MIC]
+
+
+def test_call_sweep_moves_no_published_stem_when_the_calls_go_into_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = tmp_path / "rec"
+    target = rec / "published"
+    target.mkdir(parents=True)
+    finals = publish(*recorded(rec), target, run=ffprobe())
+    said = {path.name: path.read_bytes() for path in finals}
+    _drive_holds(monkeypatch, *finals)
+    renamed: list[str] = []
+    rename = os.rename
+
+    def spy(
+        source: str, to: str, *, src_dir_fd: int | None = None, dst_dir_fd: int | None = None
+    ) -> None:
+        renamed.append(source)
+        rename(source, to, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    monkeypatch.setattr(os, "rename", spy)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert {path.name: path.read_bytes() for path in target.glob("*.mp4")} == said
+    # Drive would take a stem moved away and back for a change to sync.
+    assert renamed == []
+
+
+def test_call_sweep_deletes_nothing_through_a_published_link_to_the_recorder_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    said = {MIC: mic.read_bytes(), APP: far.read_bytes()}
+    (rec / "published").symlink_to(".")
+    _drive_holds(monkeypatch, *publish(mic, far, out, run=ffprobe()))
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert {path.name: path.read_bytes() for path in rec.glob("*.mp4")} == said
+    assert f"cannot open {rec / 'published'}: " in result.output
+
+
+def test_call_sweep_keeps_a_file_that_takes_a_held_name_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    _drive_holds(monkeypatch, *publish(*recorded(rec), out, run=ffprobe()))
+    held = rec / "published" / MIC
+    digest = call_publish._digest  # pyright: ignore[reportPrivateUsage]  # test seam
+    replaced: list[Path] = []
+
+    def read(path: Path) -> tuple[int, str]:
+        checked = digest(path)
+        if Path(path) == held and not replaced:
+            other = tmp_path / "other.mp4"
+            other.write_bytes(b"another recording")
+            other.replace(held)
+            replaced.append(held)
+        return checked
+
+    monkeypatch.setattr(call_publish, "_digest", read)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == [MIC]
+    assert held.read_bytes() == b"another recording"
+
+
+def test_call_sweep_reads_no_stem_of_a_pair_it_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    finals = publish(*recorded(rec), out, run=ffprobe())
+    _drive_holds(monkeypatch, *finals)
+    released = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    # Drive streams a stem it holds, so a read would download the recording again.
+    for path in finals:
+        path.chmod(0o000)
+    try:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    finally:
+        for path in finals:
+            path.chmod(0o644)
+
+    assert released.exit_code == 0, released.output
+    assert listing(rec / "published") == []
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+
+
+def test_call_sweep_keeps_a_held_original_another_publish_named_as_its_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    finals = publish(*recorded(rec), out, run=ffprobe())
+    # Another recorder publishes a copy of the same recording into rec/published/.
+    copies = publish(*recorded(tmp_path / "other"), rec / "published", run=ffprobe())
+    said = {path.name: path.read_bytes() for path in copies}
+    _drive_holds(monkeypatch, *finals)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert {path.name: path.read_bytes() for path in (rec / "published").glob("*.mp4")} == said
+
+
+def test_call_sweep_keeps_a_held_original_written_after_its_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    _drive_holds(monkeypatch, *publish(*recorded(rec), out, run=ffprobe()))
+    md5_at = call_publish._md5_at  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def read_held(folder: int, name: str) -> tuple[str, os.stat_result]:
+        checked = md5_at(folder, name)
+        if name.startswith(MIC):
+            # A writer that kept the file open adds to it after it was read.
+            descriptor = os.open(name, os.O_WRONLY | os.O_APPEND, dir_fd=folder)
+            os.write(descriptor, b"late")
+            os.close(descriptor)
+        return checked
+
+    monkeypatch.setattr(call_publish, "_md5_at", read_held)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == [MIC]
+    assert (rec / "published" / MIC).read_bytes().endswith(b"late")
+
+
+def test_call_sweep_reports_a_stem_it_cannot_stat_and_keeps_the_held_originals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    _drive_holds(monkeypatch, mic, far)
+    lstat = Path.lstat
+
+    def failing(path: Path) -> os.stat_result:
+        if path == far:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return lstat(path)
+
+    def reinstall_nothing(*_args: object, **_kwargs: object) -> list[str]:
+        return []
+
+    # Only the release is under test, so the reinstall that runs first looks at nothing.
+    monkeypatch.setattr(call_publish, "reinstall_held", reinstall_nothing)
+    monkeypatch.setattr(Path, "lstat", failing)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert f"{rec / RECEIPT}: cannot read {far}: Input/output error" in result.output
+    assert listing(rec / "published") == [APP, MIC]
+
+
+def test_call_sweep_installs_a_stem_again_after_its_held_original_failed_to_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    said = mic.read_bytes()
+    _drive_holds(monkeypatch, mic, far)
+    unlink = os.unlink
+    failed: list[str] = []
+
+    def failing(path: str | Path, *, dir_fd: int | None = None) -> None:
+        if str(path).endswith(".release") and not failed:
+            failed.append(str(path))
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", failing)
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    held_after_failure = listing(rec / "published")
+    monkeypatch.setattr(os, "unlink", unlink)
+    # Drive cancels the mic's upload and deletes the stem.
+    mic.unlink()
+    second = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert first.exit_code == 0, first.output
+    assert "Input/output error" in first.output
+    # The sweep whose delete failed gives the original its name back itself.
+    assert held_after_failure == [APP, MIC]
+    assert second.exit_code == 0, second.output
+    assert mic.is_file()
+    assert mic.read_bytes() == said
+
+
+def test_call_sweep_gives_a_held_original_its_name_back_after_a_failed_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    with_id = _drive_holds(monkeypatch, mic, far)
+    md5_at = call_publish._md5_at  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def read_held(folder: int, name: str) -> tuple[str, os.stat_result]:
+        # Drive drops the app stem's item id while a held original is read, so both stay.
+        with_id.discard(far.resolve())
+        return md5_at(folder, name)
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    link = os.link
+    monkeypatch.setattr(call_publish, "_md5_at", read_held)
+    monkeypatch.setattr(os, "link", full)
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    monkeypatch.setattr(os, "link", link)
+    second = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    assert listing(rec / "published") == [APP, MIC]

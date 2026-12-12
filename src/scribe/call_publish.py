@@ -52,9 +52,13 @@ SCHEMA = "scribe.call/1"
 # Audio Hijack names a second run in the same minute "... mic 2" and "... app 2".
 _RECEIPT_BASE = re.compile(r"(Call [0-9]{8} [0-9]{4})( [0-9]+)?")
 STEM = re.compile(r"(Call [0-9]{8} [0-9]{4}) (mic|app)( [0-9]+)?\.mp4")
+# A held original a release moved aside to check it before its delete.
+_ASIDE = re.compile(r"(.+\.mp4)\.[0-9]+-[0-9a-f]{8}\.release")
 PART = ".part"
 HELD = "published"
 RECEIPT_SUFFIX = ".published.json"
+# The Drive sync client records a file's Drive item id under this extended attribute.
+_ITEM_ID_XATTR = b"com.google.drivefs.item-id#S"
 LOCK_SECONDS = 300.0
 _RENAME_EXCL = 0x4
 
@@ -336,6 +340,39 @@ def install_final(part: Path, final: Path, platform: str = sys.platform) -> None
     part.unlink()
 
 
+@cache
+def _getxattr() -> Callable[..., int]:
+    function = ctypes.CDLL(None, use_errno=True).getxattr
+    head = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t)
+    # getxattr(2) on macOS also takes a position and options, both 0 here.
+    tail = (ctypes.c_uint32, ctypes.c_int) if sys.platform == "darwin" else ()
+    function.argtypes = (*head, *tail)
+    function.restype = ctypes.c_ssize_t
+    read: Callable[..., int] = function
+    return read
+
+
+def drive_item_id(path: Path) -> str | None:
+    """Return the Drive item id the sync client wrote on `path`, or None.
+
+    None when the file has no such extended attribute or it cannot be read.
+    """
+    name = os.fsencode(path)
+    # ctypes passes a path cut at its NUL byte, which names another file.
+    if b"\0" in name:
+        return None
+    buffer = ctypes.create_string_buffer(1024)
+    extra = (0, 0) if sys.platform == "darwin" else ()
+    try:
+        length = _getxattr()(name, _ITEM_ID_XATTR, buffer, len(buffer), *extra)
+    except AttributeError:
+        # A libc with no getxattr.
+        return None
+    if length <= 0:
+        return None
+    return buffer.raw[:length].decode("utf-8", errors="replace")
+
+
 def short_host() -> str:
     """Return this machine's host name up to its first dot."""
     return socket.gethostname().split(".")[0]
@@ -489,6 +526,7 @@ def reinstall_held(
     with _locked(home / "call-publish.lock", wait):
         # Read under the lock, so a publish that replaced the receipt meanwhile is the one obeyed.
         ticket = _read_receipt(receipt)
+        _take_back_asides(receipt.parent / HELD)
         stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
         for side in SIDES:
             final = Path(stems[side].path)
@@ -503,6 +541,142 @@ def reinstall_held(
             _logger().info("call stem installed again", side=side, path=str(final))
             installed.append(side)
     return installed
+
+
+def release_held(
+    receipt: Path, *, state: Path | None = None, lock_timeout: float | None = None
+) -> list[Path]:
+    """Delete the held originals of `receipt` once Drive holds both of its stems.
+
+    Both published stems the receipt names must carry a Drive item id and have the
+    receipt's md5; otherwise the originals stay. Only a held original whose md5 is the
+    receipt's is deleted. A receipt whose name holds no call deletes nothing.
+    Return the paths deleted. Runs wait on the `publish` lock.
+
+    Raises:
+        PublishError: the receipt is unreadable, published/ is a link or cannot be opened,
+            or a file could not be read or deleted.
+    """
+    base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
+    if base is None:
+        return []
+    home = state if state is not None else state_dir(os.environ, home=Path.home())
+    wait = lock_timeout if lock_timeout is not None else LOCK_SECONDS
+    with _locked(home / "call-publish.lock", wait):
+        # Read under the lock, so a publish that replaced the receipt meanwhile is the one obeyed.
+        ticket = _read_receipt(receipt)
+        _take_back_asides(receipt.parent / HELD)
+        stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+        finals: dict[Side, Path] = {side: Path(stems[side].path) for side in SIDES}
+        seen: dict[Side, os.stat_result] = {}
+        for side in SIDES:
+            info = _synced(finals[side])
+            if info is None:
+                return []
+            seen[side] = info
+        found: dict[Side, Path | None] = {
+            s: _held_original(receipt.parent / HELD, base, s, stems[s].md5) for s in SIDES
+        }
+        held: dict[Side, Path] = {s: path for s, path in found.items() if path is not None}
+        # Looked for before the stems are read, so a sweep after the release downloads neither
+        # from Drive again; a stem published into published/ itself is no held original of it.
+        if not held or any(
+            _published_beside(p) or _same_file(p, seen[s]) for p in held.values() for s in SIDES
+        ):
+            return []
+        if any(_md5_of(finals[side]) != stems[side].md5 for side in SIDES):
+            return []
+
+        def confirmed() -> bool:
+            # Drive can cancel an upload after its stem was checked, so both are checked again
+            # last, each stem's file after every item id, as a lookup can take its time.
+            synced = all(drive_item_id(finals[s]) is not None for s in SIDES)
+            return synced and all(_same_file(finals[s], seen[s]) for s in SIDES)
+
+        md5s: dict[Side, str] = {side: stems[side].md5 for side in SIDES}
+        return _delete_held(receipt.parent / HELD, held, md5s, confirmed)
+
+
+def _delete_held(
+    folder: Path,
+    held: Mapping[Side, Path],
+    md5s: Mapping[Side, str],
+    confirmed: Callable[[], bool],
+) -> list[Path]:
+    try:
+        # Not following a link, so a published/ that leads elsewhere deletes nothing there.
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise PublishError(f"cannot open {folder}: {exc.strerror or exc}") from exc
+    # Each held original is moved aside, so the file checked is the file deleted whatever takes
+    # its name meanwhile, and none goes before every one is read and Drive's stems are checked
+    # after that; a file that fails the check gets its name back.
+    asides: dict[Side, str] = {}
+    deleted: list[Path] = []
+    try:
+        for side, path in held.items():
+            aside = f"{path.name}.{os.getpid()}-{secrets.token_hex(4)}.release"
+            os.rename(path.name, aside, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+            asides[side] = aside
+        read: dict[Side, tuple[str, os.stat_result]] = {
+            side: _md5_at(descriptor, aside) for side, aside in asides.items()
+        }
+        confirmed_last = confirmed()
+        for side, (md5, info) in read.items():
+            # A writer that kept the file open can add to it after it was read.
+            now = os.stat(asides[side], dir_fd=descriptor, follow_symlinks=False)
+            if confirmed_last and md5 == md5s[side] and _unchanged(now, info):
+                os.unlink(asides[side], dir_fd=descriptor)
+                del asides[side]
+                _logger().info("call held original deleted", side=side, path=str(held[side]))
+                deleted.append(held[side])
+    except OSError as exc:
+        raise PublishError(
+            f"cannot delete a held original in {folder}: {exc.strerror or exc}"
+        ) from exc
+    finally:
+        for side, aside in asides.items():
+            _take_back(descriptor, aside, held[side].name)
+        os.close(descriptor)
+    return deleted
+
+
+def _take_back_asides(folder: Path) -> None:
+    # A release that failed or stopped while a held original had its aside name leaves it
+    # there, where no lookup of a held original finds it.
+    try:
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return
+    try:
+        for name in os.listdir(descriptor):  # noqa: PTH208  # lists an open folder, not a path
+            if (aside := _ASIDE.fullmatch(name)) is not None:
+                _take_back(descriptor, name, aside[1])
+    finally:
+        os.close(descriptor)
+
+
+def _take_back(folder: int, aside: str, name: str) -> None:
+    # A link replaces no file that took the name meanwhile, and the aside name goes only once
+    # the name is the same file; what fails here is tried again by the next sweep.
+    with contextlib.suppress(OSError):
+        with contextlib.suppress(FileExistsError):
+            os.link(aside, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+        both = (os.stat(n, dir_fd=folder, follow_symlinks=False) for n in (aside, name))
+        if os.path.samestat(*both):
+            os.unlink(aside, dir_fd=folder)
+
+
+def _md5_at(folder: int, name: str) -> tuple[str, os.stat_result]:
+    # A FIFO under the name would wait for a writer forever, so the open does not wait.
+    descriptor = os.open(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)
+    try:
+        info = os.fstat(descriptor)
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            digest = hashlib.file_digest(handle, lambda: hashlib.md5(usedforsecurity=False))
+            return digest.hexdigest(), info
+    finally:
+        os.close(descriptor)
 
 
 def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> Path | None:
@@ -527,6 +701,47 @@ def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> P
 
 def _holds(path: Path, md5: str) -> bool:
     return not path.is_symlink() and path.is_file() and _md5_of(path) == md5
+
+
+def _published_beside(path: Path) -> bool:
+    # Every publish writes a sidecar beside its stems, so a name with one is a published stem.
+    stem = STEM.fullmatch(path.name)
+    if stem is None:
+        return True
+    sidecar = path.with_name(f"{stem[1]}{_suffix(int(stem[3] or 1))}.json")
+    return sidecar.is_symlink() or sidecar.exists()
+
+
+def _synced(final: Path) -> os.stat_result | None:
+    # The lstat of a regular file with a Drive item id, taken before it is read.
+    info = _lstat(final)
+    if info is None or not stat.S_ISREG(info.st_mode) or drive_item_id(final) is None:
+        return None
+    return info
+
+
+def _same_file(path: Path, before: os.stat_result) -> bool:
+    now = _lstat(path)
+    return now is not None and _unchanged(now, before)
+
+
+def _lstat(path: Path) -> os.stat_result | None:
+    # None for a path that names no file; a failure to look is reported, not taken for one.
+    try:
+        return path.lstat()
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        # ValueError: a receipt path holding a NUL byte.
+        return None
+    except OSError as exc:
+        raise PublishError(f"cannot read {path}: {exc.strerror or exc}") from exc
+
+
+def _unchanged(now: os.stat_result, before: os.stat_result) -> bool:
+    # A file replaced or rewritten since `before` has another inode, size, mtime or ctime; a
+    # rewrite that puts its mtime back still moves its ctime.
+    times = (now.st_size, now.st_mtime_ns, now.st_ctime_ns)
+    same = times == (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+    return same and os.path.samestat(now, before)
 
 
 def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
