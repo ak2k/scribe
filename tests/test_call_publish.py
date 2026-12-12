@@ -3741,3 +3741,24 @@ def test_call_sweep_names_a_held_original_beside_a_sidecar_it_cannot_read(
         "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: "
         "mic and app not confirmed by Drive"
     ]
+
+
+def test_call_sweep_names_a_held_pair_whose_drive_folder_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe())
+    # The Drive folder is renamed away, so the reinstall of the published stems fails.
+    out.rename(tmp_path / "Calls gone")
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    assert [line for line in lines if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: "
+        "mic and app not confirmed by Drive"
+    ]
+    assert len([line for line in lines if f": {rec / RECEIPT}: " in line]) == 1
