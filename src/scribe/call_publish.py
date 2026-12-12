@@ -603,10 +603,11 @@ def unconfirmed_held(
     """Return what a held pair of `receipt` waits for, or None when no pair is held.
 
     A pair is held while a held original of the mic stem with the receipt's md5 is in
-    `published/` beside the receipt. The result is that file's name, the whole hours
-    since the receipt's modification time (0 for one dated ahead of `now_ns`), and the
-    sides not confirmed by Drive: a published stem with no Drive item id or an md5 other
-    than the receipt's. The sides are empty when both are confirmed.
+    `published/` beside the receipt and is no published stem: no publish's sidecar is
+    beside it and it is neither stem of the receipt. The result is that file's name, the
+    whole hours since the receipt's modification time (0 for one dated ahead of `now_ns`),
+    and the sides not confirmed by Drive: a published stem with no Drive item id or an
+    md5 other than the receipt's. The sides are empty when both are confirmed.
 
     Raises:
         PublishError: the receipt is unreadable or a published stem cannot be read.
@@ -616,9 +617,13 @@ def unconfirmed_held(
         return None
     ticket = _read_receipt(receipt)
     held = _held_original(receipt.parent / HELD, base, "mic", ticket.mic.md5)
-    if held is None:
-        return None
     stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+    finals = [_lstat(Path(stems[side].path)) for side in SIDES]
+    # A stem published into published/ itself is no held original of it, as in the release.
+    if held is None or _published_beside(held):
+        return None
+    if any(info is not None and _same_file(held, info) for info in finals):
+        return None
     sides: list[Side] = [
         side
         for side in SIDES
