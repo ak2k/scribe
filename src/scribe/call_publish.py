@@ -620,7 +620,8 @@ def _delete_held(
             # A writer that kept the file open can add to it after it was read.
             now = os.stat(asides[side], dir_fd=descriptor, follow_symlinks=False)
             if confirmed_last and md5 == md5s[side] and _unchanged(now, info):
-                os.unlink(asides.pop(side), dir_fd=descriptor)
+                os.unlink(asides[side], dir_fd=descriptor)
+                del asides[side]
                 _logger().info("call held original deleted", side=side, path=str(held[side]))
                 deleted.append(held[side])
     except OSError as exc:

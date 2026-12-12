@@ -3380,3 +3380,34 @@ def test_call_sweep_reports_a_stem_it_cannot_stat_and_keeps_the_held_originals(
     assert result.exit_code == 0, result.output
     assert f"{rec / RECEIPT}: cannot read {far}: Input/output error" in result.output
     assert listing(rec / "published") == [APP, MIC]
+
+
+def test_call_sweep_installs_a_stem_again_after_its_held_original_failed_to_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    said = mic.read_bytes()
+    _drive_holds(monkeypatch, mic, far)
+    unlink = os.unlink
+    failed: list[str] = []
+
+    def failing(path: str | Path, *, dir_fd: int | None = None) -> None:
+        if str(path).endswith(".release") and not failed:
+            failed.append(str(path))
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "unlink", failing)
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    monkeypatch.setattr(os, "unlink", unlink)
+    # Drive cancels the mic's upload and deletes the stem.
+    mic.unlink()
+    second = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert first.exit_code == 0, first.output
+    assert "Input/output error" in first.output
+    assert second.exit_code == 0, second.output
+    assert mic.is_file()
+    assert mic.read_bytes() == said
