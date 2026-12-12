@@ -397,3 +397,53 @@ def test_an_embedding_only_request_never_runs_the_diarization(
     request.write_text(json.dumps(body), encoding="utf-8")
     assert main([str(request), str(tmp_path / "out.json")]) == 0
     assert ran == ["diarization"]
+
+
+def test_an_embedding_only_request_still_embeds_each_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Mono(list[float]):
+        ndim = 1
+
+    class _Embedding:
+        min_num_samples = 1600
+
+        def __call__(self, waveform: list[float]) -> list[list[float]]:
+            # The vector names the stretch's length, so each answer shows what it embedded.
+            return [[float(len(waveform)), 0.5]]
+
+    class _Pipeline:
+        _embedding = _Embedding()
+
+        def __call__(self, _file: dict[str, object]) -> NoReturn:
+            raise AssertionError
+
+    def load(_model: str, _revision: str, _device: object) -> _Pipeline:
+        return _Pipeline()
+
+    def read(_path: str, *, dtype: str) -> tuple[_Mono, int]:
+        assert dtype == "float32"
+        return _Mono([0.0] * 32000), 16000
+
+    def from_numpy(audio: list[float]) -> dict[tuple[None, None], list[float]]:
+        return {(None, None): audio}
+
+    worker = _loaded(monkeypatch, LookupError())
+    monkeypatch.setattr(worker, "_load", load)
+    monkeypatch.setattr(worker, "_device", lambda: SimpleNamespace(type="cpu"))
+    monkeypatch.setattr(sys.modules["soundfile"], "read", read, raising=False)
+    monkeypatch.setattr(sys.modules["numpy"], "ascontiguousarray", list, raising=False)
+    monkeypatch.setattr(sys.modules["torch"], "from_numpy", from_numpy, raising=False)
+    request = tmp_path / "in.json"
+    intervals = [[0, 1], [0.5, 2], [1.95, 2]]
+    body = {"audio": "a.wav", "model": MODEL, "revision": "abc", "intervals": intervals}
+    request.write_text(json.dumps({**body, "timeline": False}), encoding="utf-8")
+
+    code = cast("Callable[[list[str]], int]", vars(worker)["main"])(
+        [str(request), str(tmp_path / "out.json")]
+    )
+
+    out = cast("dict[str, object]", json.loads((tmp_path / "out.json").read_text(encoding="utf-8")))
+    assert code == 0
+    # The last stretch is shorter than the model takes, so it has no embedding.
+    assert out["embeddings"] == [[16000.0, 0.5], [24000.0, 0.5], None]
