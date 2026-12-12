@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
 
+import pytest
 from typer.testing import CliRunner
 
 from scribe.cli import app
-
-if TYPE_CHECKING:
-    import pytest
+from scribe.errors import InputValidationError
+from scribe.voices import configured
 
 runner = CliRunner()
 
@@ -80,6 +79,21 @@ def test_voices_with_a_library_prints_the_group_help_and_exits_0(
     assert result.exit_code == 0
     assert "Usage: " in result.stdout
     assert "voices" in result.stdout
+
+
+def test_configured_is_none_unset_the_folder_set_and_refuses_a_bad_setting(
+    tmp_path: Path,
+) -> None:
+    assert configured({"SCRIBE_VOICES_DIR": str(tmp_path)}) == tmp_path
+    assert configured({}) is None
+    assert configured({"SCRIBE_VOICES_DIR": ""}) is None
+    refused = [
+        ("voices", "must be an absolute path, not voices"),
+        (str(tmp_path / "nowhere"), "which is not a folder"),
+    ]
+    for setting, said in refused:
+        with pytest.raises(InputValidationError, match=said):
+            configured({"SCRIBE_VOICES_DIR": setting})
 
 
 def test_the_suite_runs_without_a_voice_library_setting() -> None:
