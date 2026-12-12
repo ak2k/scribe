@@ -55,6 +55,8 @@ STEM = re.compile(r"(Call [0-9]{8} [0-9]{4}) (mic|app)( [0-9]+)?\.mp4")
 PART = ".part"
 HELD = "published"
 RECEIPT_SUFFIX = ".published.json"
+# The Drive sync client records a file's Drive item id under this extended attribute.
+_ITEM_ID_XATTR = b"com.google.drivefs.item-id#S"
 LOCK_SECONDS = 300.0
 _RENAME_EXCL = 0x4
 
@@ -336,6 +338,39 @@ def install_final(part: Path, final: Path, platform: str = sys.platform) -> None
     part.unlink()
 
 
+@cache
+def _getxattr() -> Callable[..., int]:
+    function = ctypes.CDLL(None, use_errno=True).getxattr
+    head = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t)
+    # getxattr(2) on macOS also takes a position and options, both 0 here.
+    tail = (ctypes.c_uint32, ctypes.c_int) if sys.platform == "darwin" else ()
+    function.argtypes = (*head, *tail)
+    function.restype = ctypes.c_ssize_t
+    read: Callable[..., int] = function
+    return read
+
+
+def drive_item_id(path: Path) -> str | None:
+    """Return the Drive item id the sync client wrote on `path`, or None.
+
+    None when the file has no such extended attribute or it cannot be read.
+    """
+    name = os.fsencode(path)
+    # ctypes passes a path cut at its NUL byte, which names another file.
+    if b"\0" in name:
+        return None
+    buffer = ctypes.create_string_buffer(1024)
+    extra = (0, 0) if sys.platform == "darwin" else ()
+    try:
+        length = _getxattr()(name, _ITEM_ID_XATTR, buffer, len(buffer), *extra)
+    except AttributeError:
+        # A libc with no getxattr.
+        return None
+    if length <= 0:
+        return None
+    return buffer.raw[:length].decode("utf-8", errors="replace")
+
+
 def short_host() -> str:
     """Return this machine's host name up to its first dot."""
     return socket.gethostname().split(".")[0]
@@ -503,6 +538,48 @@ def reinstall_held(
             _logger().info("call stem installed again", side=side, path=str(final))
             installed.append(side)
     return installed
+
+
+def release_held(
+    receipt: Path, *, state: Path | None = None, lock_timeout: float | None = None
+) -> list[Path]:
+    """Delete the held originals of `receipt` once Drive holds both of its stems.
+
+    Both published stems the receipt names must carry a Drive item id and have the
+    receipt's md5; otherwise the originals stay. Only a held original whose md5 is the
+    receipt's is deleted. A receipt whose name holds no call deletes nothing.
+    Return the paths deleted. Runs wait on the `publish` lock.
+
+    Raises:
+        PublishError: the receipt is unreadable, or a file could not be read or deleted.
+    """
+    base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
+    if base is None:
+        return []
+    home = state if state is not None else state_dir(os.environ, home=Path.home())
+    wait = lock_timeout if lock_timeout is not None else LOCK_SECONDS
+    deleted: list[Path] = []
+    with _locked(home / "call-publish.lock", wait):
+        # Read under the lock, so a publish that replaced the receipt meanwhile is the one obeyed.
+        ticket = _read_receipt(receipt)
+        stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+        for side in SIDES:
+            final = Path(stems[side].path)
+            if final.is_symlink() or not final.is_file() or drive_item_id(final) is None:
+                return []
+            if _md5_of(final) != stems[side].md5:
+                return []
+        for side in SIDES:
+            held = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
+            if held is None:
+                continue
+            try:
+                held.unlink()
+            except OSError as exc:
+                raise PublishError(f"cannot delete {held}: {exc.strerror or exc}") from exc
+            _logger().info("call held original deleted", side=side, path=str(held))
+            deleted.append(held)
+    return deleted
 
 
 def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> Path | None:
