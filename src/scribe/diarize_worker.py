@@ -6,7 +6,8 @@ nothing from scribe, whose dependencies are not there.
 
     python -P diarize_worker.py REQUEST.json OUT.json
 
-REQUEST: {"audio": 16 kHz mono wav, "model", "revision", "intervals": [[start, end], ...]}.
+REQUEST: {"audio": 16 kHz mono wav, "model", "revision", "intervals": [[start, end], ...],
+"timeline": false to embed only, which leaves "exclusive" empty; absent means true}.
 OUT: {"versions", "device", "runtime_s", "exclusive": [{"start", "end", "speaker"}, ...],
 "embeddings": [256 floats, or null where an interval cannot be embedded, per interval]}.
 A failure it can name is one line on stderr starting with FAILED, and exit 1.
@@ -124,11 +125,15 @@ def main(argv: list[str]) -> int:
     audio, rate = soundfile.read(request["audio"], dtype="float32")
     if rate != _RATE or audio.ndim != 1:
         return _fail(f"{request['audio']} is not {_RATE} Hz mono")
-    diarized = pipeline({"waveform": torch.from_numpy(audio)[None], "sample_rate": rate})
-    exclusive = [
-        {"start": round(turn.start, _DIGITS), "end": round(turn.end, _DIGITS), "speaker": label}
-        for turn, _, label in diarized.exclusive_speaker_diarization.itertracks(yield_label=True)
-    ]
+    exclusive: list[dict[str, object]] = []
+    if request.get("timeline", True):
+        diarized = pipeline({"waveform": torch.from_numpy(audio)[None], "sample_rate": rate})
+        exclusive = [
+            {"start": round(turn.start, _DIGITS), "end": round(turn.end, _DIGITS), "speaker": label}
+            for turn, _, label in diarized.exclusive_speaker_diarization.itertracks(
+                yield_label=True
+            )
+        ]
     embeddings = [_embed(pipeline, audio, start, end) for start, end in request["intervals"]]
     versions = {
         str(dist.metadata["Name"]): dist.version for dist in importlib.metadata.distributions()

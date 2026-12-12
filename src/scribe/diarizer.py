@@ -227,8 +227,13 @@ class PyannoteDiarizer:
             raise ExternalServiceError(f"cannot read the decoded audio: {exc}") from exc
         return max(self.timeout_s, CPU_S_PER_AUDIO_S * audio_s)
 
-    def diarize(self, audio: Path, intervals: Sequence[tuple[float, float]]) -> Diarization:
+    def diarize(
+        self, audio: Path, intervals: Sequence[tuple[float, float]], *, timeline: bool = True
+    ) -> Diarization:
         """Diarize `audio` and embed each of `intervals` of it, in seconds.
+
+        With `timeline` False the worker only embeds: it never runs the diarization,
+        and the answer's speech is empty.
 
         Raises:
             ExternalServiceError: `resolve` failed, a working file could not be written,
@@ -252,12 +257,14 @@ class PyannoteDiarizer:
             self._spawn(
                 [*decode, "-ac", "1", "-ar", _RATE, str(wav)], "ffmpeg", child_env(*TOKENLESS)
             )
-            body = {
+            body: dict[str, object] = {
                 "audio": str(wav),
                 "model": MODEL,
                 "revision": REVISION,
                 "intervals": [list(interval) for interval in intervals],
             }
+            if not timeline:
+                body["timeline"] = False
             try:
                 request.write_text(json.dumps(body), encoding="utf-8")
             except OSError as exc:

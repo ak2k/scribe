@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, NoReturn, cast
 
 import pytest
 
-from scribe.diarizer import FAILED, MODEL, TOKEN_NAMES
+from scribe.diarizer import DIMENSION, FAILED, MODEL, TOKEN_NAMES, parse_output
 from tests.diarizer_fakes import TOKEN
 
 if TYPE_CHECKING:
@@ -348,3 +348,106 @@ def test_a_failure_that_quotes_the_token_under_any_name_scribe_hands_over_does_n
         f"{FAILED}OSError: 401 <hidden>"
     ]
     assert TOKEN not in out + err
+
+
+def test_an_embedding_only_request_never_runs_the_diarization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[str] = []
+
+    class _NoTurns:
+        def itertracks(self, *, yield_label: bool) -> list[tuple[object, object, str]]:
+            assert yield_label
+            return []
+
+    class _Pipeline:
+        def __call__(self, _file: dict[str, object]) -> SimpleNamespace:
+            ran.append("diarization")
+            return SimpleNamespace(exclusive_speaker_diarization=_NoTurns())
+
+    def load(_model: str, _revision: str, _device: object) -> _Pipeline:
+        return _Pipeline()
+
+    def read(_path: str, *, dtype: str) -> tuple[SimpleNamespace, int]:
+        assert dtype == "float32"
+        return SimpleNamespace(ndim=1), 16000
+
+    def from_numpy(_audio: object) -> dict[None, str]:
+        return {None: "waveform"}
+
+    worker = _loaded(monkeypatch, LookupError())
+    # Past the model load the stand-ins hold nothing: the run needs a pipeline, a
+    # device with a type, the read and the tensor; no interval leaves nothing to embed.
+    monkeypatch.setattr(worker, "_load", load)
+    monkeypatch.setattr(worker, "_device", lambda: SimpleNamespace(type="cpu"))
+    monkeypatch.setattr(sys.modules["soundfile"], "read", read, raising=False)
+    monkeypatch.setattr(sys.modules["torch"], "from_numpy", from_numpy, raising=False)
+    request = tmp_path / "in.json"
+    body: dict[str, object] = {"audio": "a.wav", "model": MODEL, "revision": "abc", "intervals": []}
+    request.write_text(json.dumps({**body, "timeline": False}), encoding="utf-8")
+    main = cast("Callable[[list[str]], int]", vars(worker)["main"])
+
+    code = main([str(request), str(tmp_path / "out.json")])
+
+    out = cast("dict[str, object]", json.loads((tmp_path / "out.json").read_text(encoding="utf-8")))
+    assert code == 0
+    assert (out["exclusive"], out["embeddings"]) == ([], [])
+    assert ran == []
+    # A request without the key runs the diarization as before.
+    request.write_text(json.dumps(body), encoding="utf-8")
+    assert main([str(request), str(tmp_path / "out.json")]) == 0
+    assert ran == ["diarization"]
+
+
+def test_an_embedding_only_request_still_embeds_each_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Mono(list[float]):
+        ndim = 1
+
+    class _Embedding:
+        min_num_samples = 1600
+
+        def __call__(self, waveform: list[float]) -> list[list[float]]:
+            # The first value names the stretch's length, so each answer shows what it embedded.
+            return [[float(len(waveform)), *[0.5] * (DIMENSION - 1)]]
+
+    class _Pipeline:
+        _embedding = _Embedding()
+
+        def __call__(self, _file: dict[str, object]) -> NoReturn:
+            raise AssertionError
+
+    def load(_model: str, _revision: str, _device: object) -> _Pipeline:
+        return _Pipeline()
+
+    def read(_path: str, *, dtype: str) -> tuple[_Mono, int]:
+        assert dtype == "float32"
+        return _Mono([0.0] * 32000), 16000
+
+    def from_numpy(audio: list[float]) -> dict[tuple[None, None], list[float]]:
+        return {(None, None): audio}
+
+    worker = _loaded(monkeypatch, LookupError())
+    monkeypatch.setattr(worker, "_load", load)
+    monkeypatch.setattr(worker, "_device", lambda: SimpleNamespace(type="cpu"))
+    monkeypatch.setattr(sys.modules["soundfile"], "read", read, raising=False)
+    monkeypatch.setattr(sys.modules["numpy"], "ascontiguousarray", list, raising=False)
+    monkeypatch.setattr(sys.modules["torch"], "from_numpy", from_numpy, raising=False)
+    request = tmp_path / "in.json"
+    intervals = [[0, 1], [0.5, 2], [1.95, 2]]
+    body = {"audio": "a.wav", "model": MODEL, "revision": "abc", "intervals": intervals}
+    request.write_text(json.dumps({**body, "timeline": False}), encoding="utf-8")
+
+    code = cast("Callable[[list[str]], int]", vars(worker)["main"])(
+        [str(request), str(tmp_path / "out.json")]
+    )
+
+    answer = (tmp_path / "out.json").read_bytes()
+    out = cast("dict[str, object]", json.loads(answer))
+    assert code == 0
+    # The last stretch is shorter than the model takes, so it has no embedding.
+    rest = [0.5] * (DIMENSION - 1)
+    assert out["embeddings"] == [[16000.0, *rest], [24000.0, *rest], None]
+    # scribe's own reading accepts the answer, and it holds no speech.
+    assert parse_output(answer, len(intervals)).speech == ()
