@@ -3230,6 +3230,13 @@ def _reinstall_held(folder: Path) -> None:
         try:
             call_publish.reinstall_held(receipt)
             call_publish.release_held(receipt)
+            if (waiting := call_publish.unconfirmed_held(receipt)) is not None and waiting[2]:
+                name, hours, sides = waiting
+                typer.echo(
+                    f"scribe: call-sweep: held {name} for {hours} h: "
+                    f"{' and '.join(sides)} not confirmed by Drive",
+                    err=True,
+                )
         except (AppError, OSError) as exc:
             typer.echo(f"scribe: call-sweep: {receipt}: {_one_line(exc)}", err=True)
 
@@ -3261,7 +3268,9 @@ def call_sweep_command(
     original in FOLDER/published/ when that file's md5 is the receipt's, whatever the receipt's
     age; the held originals stay. After that, the held originals of a receipt of any age are
     deleted when both of its published stems carry a Drive item id and have the receipt's md5;
-    otherwise they stay. Exits 0, or 2 when FOLDER cannot be listed.
+    otherwise they stay. One stderr line per held pair says "held <mic file> for <hours> h:
+    <side> not confirmed by Drive" (side: mic, app, or mic and app). Exits 0,
+    or 2 when FOLDER cannot be listed.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_sweep, call_watch  # noqa: PLC0415  # see above

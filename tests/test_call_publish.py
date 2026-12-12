@@ -1612,7 +1612,9 @@ def test_call_sweep_installs_no_stem_again_from_a_held_original_that_is_not_the_
     result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
 
     assert result.exit_code == 0, result.output
-    assert "scribe: call-sweep:" not in result.output
+    # The held pair is named on stderr; no other sweep line is written.
+    others = [line for line in result.stderr.splitlines() if ": held " not in line]
+    assert "scribe: call-sweep:" not in "\n".join(others)
     assert not published[1].exists()
     assert (rec / "published" / APP).read_bytes() == b"another recording"
 

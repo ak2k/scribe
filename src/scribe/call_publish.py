@@ -597,6 +597,39 @@ def release_held(
         return _delete_held(receipt.parent / HELD, held, md5s, confirmed)
 
 
+def unconfirmed_held(
+    receipt: Path, *, now_ns: int | None = None
+) -> tuple[str, int, list[Side]] | None:
+    """Return what a held pair of `receipt` waits for, or None when no pair is held.
+
+    A pair is held while a held original of the mic stem with the receipt's md5 is in
+    `published/` beside the receipt. The result is that file's name, the whole hours
+    since the receipt's modification time (0 for one dated ahead of `now_ns`), and the
+    sides not confirmed by Drive: a published stem with no Drive item id or an md5 other
+    than the receipt's. The sides are empty when both are confirmed.
+
+    Raises:
+        PublishError: the receipt is unreadable or a published stem cannot be read.
+    """
+    base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
+    if base is None:
+        return None
+    ticket = _read_receipt(receipt)
+    held = _held_original(receipt.parent / HELD, base, "mic", ticket.mic.md5)
+    if held is None:
+        return None
+    stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+    sides: list[Side] = [
+        side
+        for side in SIDES
+        if drive_item_id(Path(stems[side].path)) is None
+        or _md5_of(Path(stems[side].path)) != stems[side].md5
+    ]
+    now = time.time_ns() if now_ns is None else now_ns
+    hours = max(0, now - receipt.stat().st_mtime_ns) // (3600 * 10**9)
+    return held.name, hours, sides
+
+
 def _delete_held(
     folder: Path,
     held: Mapping[Side, Path],
