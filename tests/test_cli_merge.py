@@ -790,3 +790,69 @@ def test_a_merge_over_a_set_group_id_output_keeps_the_bit(tmp_path: Path) -> Non
     assert result.exit_code == 0, result.output
     assert stat.S_IMODE(written.stat().st_mode) == 0o2750
     assert written.read_text() != "previous\n"
+
+
+def _folder_takes_no_new_file(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As a folder with mode 0o555 does for a user other than root, which ignores modes."""
+    real_open = os.open
+
+    def no_new_file(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        if flags & os.O_CREAT and Path(path).parent == folder.resolve():
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(os, "open", no_new_file)
+
+
+def test_merge_refuses_an_out_whose_folder_takes_no_new_file_before_merging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _pair(tmp_path)
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    out = folder / "m.json"
+    out.write_text("previous\n", encoding="utf-8")
+    _folder_takes_no_new_file(folder, monkeypatch)
+
+    def never(*_args: object, **_kwargs: object) -> Merged:
+        raise AssertionError("merged before the output was proven")
+
+    monkeypatch.setattr("scribe.cli.merge_tracks", never)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"cannot add a file to {folder.resolve()}: Permission denied\n"
+    ), result.stderr
+    assert result.stdout == ""
+    assert out.read_text(encoding="utf-8") == "previous\n"
+
+
+def test_fill_refuses_an_out_whose_folder_takes_no_new_file_before_filling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = [("we", 1.0), ("can", 1.3), ("ship", 1.6)]
+    transcript = _write(tmp_path / "plain.json", *said)
+    reference = _write(tmp_path / "other.json", *said)
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    out = folder / "f.json"
+    out.write_text("previous\n", encoding="utf-8")
+    _folder_takes_no_new_file(folder, monkeypatch)
+
+    def never(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("filled before the output was proven")
+
+    monkeypatch.setattr("scribe.cli.fill_holes", never)
+
+    result = runner.invoke(app, ["fill", str(transcript), str(reference), "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"cannot add a file to {folder.resolve()}: Permission denied\n"
+    ), result.stderr
+    assert result.stdout == ""
+    assert out.read_text(encoding="utf-8") == "previous\n"
