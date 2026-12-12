@@ -3696,3 +3696,25 @@ def test_call_sweep_reads_no_published_stem_for_a_receipt_whose_held_originals_a
     assert result.exit_code == 0, result.output
     assert listing(rec / "published") == []
     assert "scribe: call-sweep:" not in result.output
+
+
+def test_call_sweep_names_a_zero_padded_held_original_past_a_published_copy_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    padded = ("Call 20261118 0958 mic 01.mp4", "Call 20261118 0958 app 01.mp4")
+    publish(*recorded(rec, *padded), out, run=ffprobe())
+    # A copy of the same recording with its sidecar takes the receipt's spelling beside it.
+    publish(*recorded(tmp_path / "other"), run=ffprobe())
+    for name in (MIC, APP, "Call 20261118 0958.json"):
+        (rec / "published" / name).write_bytes((tmp_path / "other" / name).read_bytes())
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic 01.mp4 for 0 h: "
+        "mic and app not confirmed by Drive"
+    ]

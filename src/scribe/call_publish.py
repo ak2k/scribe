@@ -42,7 +42,7 @@ from scribe.gemini_stt import probe_duration
 from scribe.session_terms import state_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping
+    from collections.abc import Callable, Generator, Iterator, Mapping
 
     from structlog.stdlib import BoundLogger
 
@@ -602,12 +602,13 @@ def unconfirmed_held(
 ) -> tuple[str, int, list[Side]] | None:
     """Return what a held pair of `receipt` waits for, or None when no pair is held.
 
-    A pair is held while a held original of the mic stem with the receipt's md5 is in the
-    folder `published/` beside the receipt and is no published stem: no publish's sidecar
-    beside it names it and it is neither stem of the receipt. The result is that file's name, the
-    whole hours since the receipt's modification time (0 for one dated ahead of `now_ns`),
-    and the sides not confirmed by Drive: a published stem that is no regular file with a
-    Drive item id, or has an md5 other than the receipt's. The sides are empty when both
+    A pair is held while the folder `published/` beside the receipt holds a file under a
+    spelling of the receipt's mic name with the receipt's md5 that is no published stem. A
+    published stem is a file the sidecar beside it records under its name and md5, one whose
+    sidecar cannot be read, or either stem of the receipt. The result is the first held file's
+    name, the whole hours since the receipt's modification time (0 for one dated ahead of
+    `now_ns`), and the sides not confirmed by Drive: a published stem that is no regular file
+    with a Drive item id, or has an md5 other than the receipt's. The sides are empty when both
     are confirmed.
 
     Raises:
@@ -618,20 +619,26 @@ def unconfirmed_held(
     if base is None or (receipt.parent / HELD).is_symlink():
         return None
     ticket = _read_receipt(receipt)
-    held = _held_original(receipt.parent / HELD, base, "mic", ticket.mic.md5)
-    # A stem published into published/ itself is no held original of it, as in the release.
-    if held is None or _named_beside(held, ticket.mic.md5):
-        return None
-    # Looked at only now, so a receipt with nothing held reads nothing in the Drive folder.
     stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
-    finals = [_lstat(Path(stems[side].path)) for side in SIDES]
-    if any(info is not None and _same_file(held, info) for info in finals):
+    finals: dict[Side, Path] = {side: Path(stems[side].path) for side in SIDES}
+
+    def published(path: Path) -> bool:
+        # A stem published into published/ itself is no held original of it, as in the release.
+        # The stems are looked at only for a file found, so nothing held reads nothing in Drive.
+        if _named_beside(path, ticket.mic.md5):
+            return True
+        infos = (_lstat(final) for final in finals.values())
+        return any(info is not None and _same_file(path, info) for info in infos)
+
+    # A published stem can take a spelling of the call, so the search goes on past one.
+    found = _held_originals(receipt.parent / HELD, base, "mic", ticket.mic.md5)
+    held = next((path for path in found if not published(path)), None)
+    if held is None:
         return None
     sides: list[Side] = [
         side
         for side in SIDES
-        if _synced(Path(stems[side].path)) is None
-        or _md5_of(Path(stems[side].path)) != stems[side].md5
+        if _synced(finals[side]) is None or _md5_of(finals[side]) != stems[side].md5
     ]
     now = time.time_ns() if now_ns is None else now_ns
     hours = max(0, now - receipt.stat().st_mtime_ns) // (3600 * 10**9)
@@ -721,23 +728,26 @@ def _md5_at(folder: int, name: str) -> tuple[str, os.stat_result]:
 
 
 def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> Path | None:
-    # The receipt's own spelling needs no listing of the folder, which can be refused; a
-    # recorder name can also spell its number "02", which the receipt's name gives as " 2".
+    return next(_held_originals(folder, call, side, md5), None)
+
+
+def _held_originals(folder: Path, call: re.Match[str], side: Side, md5: str) -> Iterator[Path]:
+    # The receipt's own spelling comes first and needs no listing of the folder, which can be
+    # refused; a recorder name can also spell its number "02", which the receipt gives as " 2".
     named = folder / f"{call[1]} {side}{call[2] or ''}.mp4"
     if _holds(named, md5):
-        return named
+        yield named
     try:
         names = sorted(folder.iterdir())
     except (FileNotFoundError, NotADirectoryError):
-        return None
+        return
     want = (call[1], side, int(call[2] or 1))
     for path in names:
         stem = STEM.fullmatch(path.name)
         if stem is None or path == named or (stem[1], stem[2], int(stem[3] or 1)) != want:
             continue
         if _holds(path, md5):
-            return path
-    return None
+            yield path
 
 
 def _holds(path: Path, md5: str) -> bool:
