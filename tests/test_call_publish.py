@@ -3624,3 +3624,25 @@ def test_call_sweep_names_a_held_zero_padded_original_beside_another_calls_sidec
         "scribe: call-sweep: held Call 20261118 0958 mic 02.mp4 for 0 h: "
         "mic and app not confirmed by Drive"
     ]
+
+
+def test_call_sweep_names_a_stem_that_is_a_link_to_a_confirmed_copy_as_not_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    copy = tmp_path / "copy.mp4"
+    copy.write_bytes(mic.read_bytes())
+    mic.unlink()
+    mic.symlink_to(copy)
+    # Drive confirms the link's target, which the release does not take for the stem.
+    _drive_holds(monkeypatch, copy, far)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == [APP, MIC]
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: mic not confirmed by Drive"
+    ]

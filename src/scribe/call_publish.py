@@ -606,8 +606,8 @@ def unconfirmed_held(
     folder `published/` beside the receipt and is no published stem: no publish's sidecar
     beside it names it and it is neither stem of the receipt. The result is that file's name, the
     whole hours since the receipt's modification time (0 for one dated ahead of `now_ns`),
-    and the sides not confirmed by Drive: a published stem with no Drive item id or an
-    md5 other than the receipt's. The sides are empty when both are confirmed.
+    and the sides not confirmed by Drive: a published stem that is no regular file with a
+    Drive item id, or has an md5 other than the receipt's. The sides are empty when both are confirmed.
 
     Raises:
         PublishError: the receipt is unreadable or a published stem cannot be read.
@@ -628,7 +628,7 @@ def unconfirmed_held(
     sides: list[Side] = [
         side
         for side in SIDES
-        if drive_item_id(Path(stems[side].path)) is None
+        if _synced(Path(stems[side].path)) is None
         or _md5_of(Path(stems[side].path)) != stems[side].md5
     ]
     now = time.time_ns() if now_ns is None else now_ns
