@@ -3404,6 +3404,7 @@ def test_call_sweep_installs_a_stem_again_after_its_held_original_failed_to_dele
 
     monkeypatch.setattr(os, "unlink", failing)
     first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    held_after_failure = listing(rec / "published")
     monkeypatch.setattr(os, "unlink", unlink)
     # Drive cancels the mic's upload and deletes the stem.
     mic.unlink()
@@ -3411,6 +3412,8 @@ def test_call_sweep_installs_a_stem_again_after_its_held_original_failed_to_dele
 
     assert first.exit_code == 0, first.output
     assert "Input/output error" in first.output
+    # The sweep whose delete failed gives the original its name back itself.
+    assert held_after_failure == [APP, MIC]
     assert second.exit_code == 0, second.output
     assert mic.is_file()
     assert mic.read_bytes() == said
