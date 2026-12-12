@@ -25,6 +25,8 @@ _UNITS = {
     "eight": 8,
     "nine": 9,
 }
+# After "point", "oh" is the digit 0 ("two point oh five" is 2.05).
+_DECIMAL_DIGITS = _UNITS | {"oh": 0}
 _TEENS = {
     "ten": 10,
     "eleven": 11,
@@ -203,8 +205,8 @@ def _decimal(words: list[_Word], index: int) -> tuple[str, int]:
         return "", index
     digits = ""
     cursor = index + 1
-    while _at(words, cursor) in _UNITS:
-        digits += str(_UNITS[_at(words, cursor)])
+    while _at(words, cursor) in _DECIMAL_DIGITS:
+        digits += str(_DECIMAL_DIGITS[_at(words, cursor)])
         cursor += 1
     return (f".{digits}", cursor) if digits else ("", index)
 
