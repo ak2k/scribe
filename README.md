@@ -385,6 +385,10 @@ the held originals stay.
 After that the sweep deletes the held originals of a receipt of any age only when both
 published stems carry the Drive item id (extended attribute `com.google.drivefs.item-id#S`)
 and each stem's md5 is the receipt's; otherwise the pair stays held.
+A held pair with a stem Drive has not confirmed is named on stderr, one line each:
+`scribe: call-sweep: held <mic file> for <hours> h: <side> not confirmed by Drive`
+(`<hours>` the whole hours since the receipt's modification time, `<side>` `mic`, `app` or
+`mic and app`).
 
 `start` is the mic file's creation time (on Linux, its modification time less
 its length), `end` the later of the two modification times. A reader of the

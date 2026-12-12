@@ -42,7 +42,7 @@ from scribe.gemini_stt import probe_duration
 from scribe.session_terms import state_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping
+    from collections.abc import Callable, Generator, Iterator, Mapping
 
     from structlog.stdlib import BoundLogger
 
@@ -597,6 +597,53 @@ def release_held(
         return _delete_held(receipt.parent / HELD, held, md5s, confirmed)
 
 
+def unconfirmed_held(
+    receipt: Path, *, now_ns: int | None = None
+) -> tuple[str, int, list[Side]] | None:
+    """Return what a held pair of `receipt` waits for, or None when no pair is held.
+
+    A pair is held while the folder `published/` beside the receipt holds a file under a
+    spelling of the receipt's mic name with the receipt's md5 that is no published stem. A
+    published stem is a file a readable sidecar beside it records under its name and md5, or
+    either stem of the receipt. The result is the first held file's name, the whole hours since
+    the receipt's modification time (0 for one dated ahead of `now_ns`), and the sides not
+    confirmed by Drive: a published stem that is no regular file with a Drive item id, or has
+    an md5 other than the receipt's. The sides are empty when both are confirmed.
+
+    Raises:
+        PublishError: the receipt is unreadable or a published stem cannot be read.
+    """
+    base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
+    # A link holds nothing (see _hold), and one back to the recorder folder finds its originals.
+    if base is None or (receipt.parent / HELD).is_symlink():
+        return None
+    ticket = _read_receipt(receipt)
+    stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+    finals: dict[Side, Path] = {side: Path(stems[side].path) for side in SIDES}
+
+    def published(path: Path) -> bool:
+        # A stem published into published/ itself is no held original of it, as in the release.
+        # The stems are looked at only for a file found, so nothing held reads nothing in Drive.
+        if _named_beside(path, ticket.mic.md5):
+            return True
+        infos = (_lstat(final) for final in finals.values())
+        return any(info is not None and _same_file(path, info) for info in infos)
+
+    # A published stem can take a spelling of the call, so the search goes on past one.
+    found = _held_originals(receipt.parent / HELD, base, "mic", ticket.mic.md5)
+    held = next((path for path in found if not published(path)), None)
+    if held is None:
+        return None
+    sides: list[Side] = [
+        side
+        for side in SIDES
+        if _synced(finals[side]) is None or _md5_of(finals[side]) != stems[side].md5
+    ]
+    now = time.time_ns() if now_ns is None else now_ns
+    hours = max(0, now - receipt.stat().st_mtime_ns) // (3600 * 10**9)
+    return held.name, hours, sides
+
+
 def _delete_held(
     folder: Path,
     held: Mapping[Side, Path],
@@ -680,23 +727,26 @@ def _md5_at(folder: int, name: str) -> tuple[str, os.stat_result]:
 
 
 def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> Path | None:
-    # The receipt's own spelling needs no listing of the folder, which can be refused; a
-    # recorder name can also spell its number "02", which the receipt's name gives as " 2".
+    return next(_held_originals(folder, call, side, md5), None)
+
+
+def _held_originals(folder: Path, call: re.Match[str], side: Side, md5: str) -> Iterator[Path]:
+    # The receipt's own spelling comes first and needs no listing of the folder, which can be
+    # refused; a recorder name can also spell its number "02", which the receipt gives as " 2".
     named = folder / f"{call[1]} {side}{call[2] or ''}.mp4"
     if _holds(named, md5):
-        return named
+        yield named
     try:
         names = sorted(folder.iterdir())
     except (FileNotFoundError, NotADirectoryError):
-        return None
+        return
     want = (call[1], side, int(call[2] or 1))
     for path in names:
         stem = STEM.fullmatch(path.name)
         if stem is None or path == named or (stem[1], stem[2], int(stem[3] or 1)) != want:
             continue
         if _holds(path, md5):
-            return path
-    return None
+            yield path
 
 
 def _holds(path: Path, md5: str) -> bool:
@@ -710,6 +760,21 @@ def _published_beside(path: Path) -> bool:
         return True
     sidecar = path.with_name(f"{stem[1]}{_suffix(int(stem[3] or 1))}.json")
     return sidecar.is_symlink() or sidecar.exists()
+
+
+def _named_beside(path: Path, md5: str) -> bool:
+    # A recorder's "mic 02" maps to the sidecar name of another call's "mic 2", and a sidecar
+    # can outlive its recording, so the sidecar beside a file makes it a published stem only
+    # when it records the file's name with `md5`, the file's own; one unread records nothing.
+    stem = STEM.fullmatch(path.name)
+    if stem is None:
+        return True
+    sidecar = path.with_name(f"{stem[1]}{_suffix(int(stem[3] or 1))}.json")
+    try:
+        stems = Sidecar.model_validate_json(_read_regular(sidecar)).stems
+    except (OSError, ValidationError):
+        return False
+    return any(each.name == path.name and each.md5 == md5 for each in (stems.mic, stems.app))
 
 
 def _synced(final: Path) -> os.stat_result | None:

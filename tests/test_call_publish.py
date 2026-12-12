@@ -1612,7 +1612,9 @@ def test_call_sweep_installs_no_stem_again_from_a_held_original_that_is_not_the_
     result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
 
     assert result.exit_code == 0, result.output
-    assert "scribe: call-sweep:" not in result.output
+    # The held pair is named on stderr; no other sweep line is written.
+    others = [line for line in result.stderr.splitlines() if ": held " not in line]
+    assert "scribe: call-sweep:" not in "\n".join(others)
     assert not published[1].exists()
     assert (rec / "published" / APP).read_bytes() == b"another recording"
 
@@ -3446,3 +3448,296 @@ def test_call_sweep_gives_a_held_original_its_name_back_after_a_failed_restore(
     assert first.exit_code == 0, first.output
     assert second.exit_code == 0, second.output
     assert listing(rec / "published") == [APP, MIC]
+
+
+def test_call_sweep_names_on_stderr_each_held_pair_drive_has_not_confirmed_and_exits_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+
+    def pair(base: str) -> tuple[Path, Path]:
+        return recorded(rec, f"{base} mic.mp4", f"{base} app.mp4", call=base.encode())
+
+    confirmed = publish(*pair("Call 20261116 0900"), out, run=ffprobe())
+    half = publish(*pair("Call 20261117 0900"), out, run=ffprobe())
+    publish(*pair("Call 20261118 0900"), out, run=ffprobe())
+    five_hours_ago = time.time_ns() - (5 * 3600 + 60) * 10**9
+    os.utime(rec / "Call 20261117 0900.published.json", ns=(five_hours_ago, five_hours_ago))
+    with_id = {path.resolve() for path in (*confirmed, half[0])}
+
+    def drive_item_id(path: Path) -> str | None:
+        return "item-id" if Path(path).resolve() in with_id else None
+
+    # The sweep reads the Drive item id through this module attribute, so a test needs no Drive.
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    held = [line for line in lines if line.startswith("scribe: call-sweep: held ")]
+    assert held == [
+        "scribe: call-sweep: held Call 20261117 0900 mic.mp4 for 5 h: app not confirmed by Drive",
+        "scribe: call-sweep: held Call 20261118 0900 mic.mp4 for 0 h: "
+        "mic and app not confirmed by Drive",
+    ]
+
+
+def test_call_sweep_names_a_stem_whose_md5_differs_from_the_receipt_as_not_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(
+        *recorded(rec, "Call 20261119 0900 mic.mp4", "Call 20261119 0900 app.mp4", call=b"c"),
+        out,
+        run=ffprobe(),
+    )
+    mic.write_bytes(b"another recording")
+
+    def drive_item_id(_path: Path) -> str | None:
+        return "item-id"
+
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert far.exists()
+    held = [line for line in result.stderr.splitlines() if ": held " in line]
+    assert held == [
+        "scribe: call-sweep: held Call 20261119 0900 mic.mp4 for 0 h: mic not confirmed by Drive"
+    ]
+
+
+def test_readme_and_help_say_call_sweep_names_each_held_pair_on_stderr() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+    doc = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
+    assert 'One stderr line per held pair says "held <mic file> for <hours> h: <side>' in doc
+    assert (
+        "`scribe: call-sweep: held <mic file> for <hours> h: <side> not confirmed by Drive`"
+        in readme
+    )
+
+
+def test_call_sweep_names_no_held_pair_whose_stems_drive_has_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    base = "Call 20261120 0900"
+    stems = publish(
+        *recorded(rec, f"{base} mic.mp4", f"{base} app.mp4", call=b"c"), out, run=ffprobe()
+    )
+    with_id = _drive_holds(monkeypatch)
+    release_held = call_publish.release_held
+
+    def release_then_confirm(receipt: Path) -> list[Path]:
+        # Drive confirms both stems after the release looked, so the originals stay held.
+        released = release_held(receipt)
+        with_id.update(path.resolve() for path in stems)
+        return released
+
+    monkeypatch.setattr(call_publish, "release_held", release_then_confirm)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert (rec / "published" / f"{base} mic.mp4").exists()
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == []
+
+
+@pytest.mark.parametrize("sidecar", [True, False], ids=["sidecar", "no-sidecar"])
+def test_call_sweep_names_no_held_pair_for_a_stem_published_into_published_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sidecar: bool
+) -> None:
+    rec = tmp_path / "rec"
+    (rec / "published").mkdir(parents=True)
+    # The published stems take the originals' names in published/, so neither is held.
+    publish(*recorded(rec), rec / "published", run=ffprobe())
+    if not sidecar:
+        (rec / "published" / "Call 20261118 0958.json").unlink()
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(rec / "published")])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec) == [APP, MIC, "Call 20261118 0958.published.json", "published"]
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == []
+
+
+def test_call_sweep_names_no_held_pair_whose_held_original_another_publish_named_as_its_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe())
+    # Another recorder publishes a copy of the same recording into rec/published/.
+    publish(*recorded(tmp_path / "other"), rec / "published", run=ffprobe())
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == [APP, MIC, "Call 20261118 0958.json"]
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == []
+
+
+def test_call_sweep_names_no_held_pair_while_published_links_back_to_the_recorder_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    (rec / "published").symlink_to(".")
+    publish(mic, far, out, run=ffprobe())
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    # The link holds nothing, so the originals stayed in the recorder folder unheld.
+    assert listing(rec) == [APP, MIC, RECEIPT, "published"]
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == []
+
+
+def test_call_sweep_names_a_held_zero_padded_original_beside_another_calls_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    padded = ("Call 20261118 0958 mic 02.mp4", "Call 20261118 0958 app 02.mp4")
+    publish(*recorded(rec, *padded), out, run=ffprobe())
+    # Another call's " 2" pair and its sidecar share the sidecar name the "02" original maps to.
+    other = ("Call 20261118 0958 mic 2.mp4", "Call 20261118 0958 app 2.mp4")
+    publish(*recorded(tmp_path / "other", *other, call=b"x"), rec / "published", run=ffprobe())
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert (rec / "published" / "Call 20261118 0958 2.json").exists()
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic 02.mp4 for 0 h: "
+        "mic and app not confirmed by Drive"
+    ]
+
+
+def test_call_sweep_names_a_stem_that_is_a_link_to_a_confirmed_copy_as_not_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    copy = tmp_path / "copy.mp4"
+    copy.write_bytes(mic.read_bytes())
+    mic.unlink()
+    mic.symlink_to(copy)
+    # Drive confirms the link's target, which the release does not take for the stem.
+    _drive_holds(monkeypatch, copy, far)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == [APP, MIC]
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: mic not confirmed by Drive"
+    ]
+
+
+def test_call_sweep_names_a_held_original_a_sidecar_records_with_another_md5(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe())
+    # A sidecar left by another recording under the same names records other md5s.
+    publish(*recorded(tmp_path / "other", call=b"x"), run=ffprobe())
+    sidecar = "Call 20261118 0958.json"
+    (rec / "published" / sidecar).write_bytes((tmp_path / "other" / sidecar).read_bytes())
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: "
+        "mic and app not confirmed by Drive"
+    ]
+
+
+def test_call_sweep_reads_no_published_stem_for_a_receipt_whose_held_originals_are_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    stems = publish(*recorded(rec), out, run=ffprobe())
+    _drive_holds(monkeypatch, *stems)
+    release_held, lstat = call_publish.release_held, Path.lstat
+
+    def failing(path: Path) -> os.stat_result:
+        if path in stems:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return lstat(path)
+
+    def release_then_disconnect(receipt: Path) -> list[Path]:
+        # Drive becomes unreadable once the release deleted the held originals.
+        released = release_held(receipt)
+        monkeypatch.setattr(Path, "lstat", failing)
+        return released
+
+    monkeypatch.setattr(call_publish, "release_held", release_then_disconnect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == []
+    assert "scribe: call-sweep:" not in result.output
+
+
+def test_call_sweep_names_a_zero_padded_held_original_past_a_published_copy_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    padded = ("Call 20261118 0958 mic 01.mp4", "Call 20261118 0958 app 01.mp4")
+    publish(*recorded(rec, *padded), out, run=ffprobe())
+    # A copy of the same recording with its sidecar takes the receipt's spelling beside it.
+    publish(*recorded(tmp_path / "other"), run=ffprobe())
+    for name in (MIC, APP, "Call 20261118 0958.json"):
+        (rec / "published" / name).write_bytes((tmp_path / "other" / name).read_bytes())
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic 01.mp4 for 0 h: "
+        "mic and app not confirmed by Drive"
+    ]
+
+
+@pytest.mark.parametrize("body", [b"{}", None], ids=["not-a-sidecar", "folder"])
+def test_call_sweep_names_a_held_original_beside_a_sidecar_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: bytes | None
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe())
+    beside = rec / "published" / "Call 20261118 0958.json"
+    if body is None:
+        beside.mkdir()
+    else:
+        beside.write_bytes(body)
+    _drive_holds(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == [
+        "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: "
+        "mic and app not confirmed by Drive"
+    ]
