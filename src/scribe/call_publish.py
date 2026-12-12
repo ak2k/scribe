@@ -607,7 +607,8 @@ def unconfirmed_held(
     beside it names it and it is neither stem of the receipt. The result is that file's name, the
     whole hours since the receipt's modification time (0 for one dated ahead of `now_ns`),
     and the sides not confirmed by Drive: a published stem that is no regular file with a
-    Drive item id, or has an md5 other than the receipt's. The sides are empty when both are confirmed.
+    Drive item id, or has an md5 other than the receipt's. The sides are empty when both
+    are confirmed.
 
     Raises:
         PublishError: the receipt is unreadable or a published stem cannot be read.
