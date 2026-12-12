@@ -476,16 +476,15 @@ def transcribe(
                 typer.echo(str(voted))
                 return
             plan = plan_outputs({"--out": destination}, inputs)
+            _prove_room(plan["--out"])
             # The hash and the upload read the file separately, so a file that
             # changes between them (or between upload retries) is sent as bytes the
             # recorded digest does not describe: it names the bytes read here.
             # Accepted, rather than holding a 500 MB upload in memory to hash it.
             digest = _sha256(audio_path)
             transcript = xai(Source(kind="audio", ref=str(audio_path), sha256=digest))
-            # Told before the write: a FIFO's reader can remove its name once it has read.
-            kept = _kept_as_is(plan["--out"]) if cross_check else None
             try:
-                transcript.dump(plan["--out"])
+                kept = _write_out(transcript, plan["--out"], cross_check=cross_check)
             # ValueError too: `model_dump_json` raises PydanticSerializationError, a
             # ValueError, on upstream text that UTF-8 cannot encode.
             except (OSError, ValueError) as exc:
@@ -527,6 +526,39 @@ def _kept_as_is(out: Path) -> str | None:
     except OSError as exc:
         return f"cannot look up {shown}: {exc}"
     return None if stat.S_ISREG(mode) else f"{shown} is not a regular file"
+
+
+def _write_out(transcript: Transcript, out: Path, *, cross_check: bool) -> str | None:
+    """Write `transcript` to `out`; say in one line why the cross-check must leave it, or None."""
+    # Told before the write: a FIFO's reader can remove its name once it has read.
+    kept = _kept_as_is(out) if cross_check else None
+    # Whole for a regular file; a FIFO is written through, as it was.
+    _dump(transcript, out, None)
+    if cross_check and kept is None:
+        # Told again after: a FIFO put at the path during the write took the transcript.
+        kept = _kept_as_is(out)
+    return kept
+
+
+def _prove_room(out: Path) -> None:
+    """Refuse, before the upload, an `out` whose folder cannot take the file a whole write adds."""
+    # A FIFO or a device is written through and adds no file.
+    if _kept_as_is(out) is not None:
+        return
+    folder = out.resolve().parent
+    # Named as _write_whole names its temporary file, so a path too long for that fails here.
+    probe = folder / f".{secrets.token_hex(8)}"
+    try:
+        handle = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.close(handle)
+        finally:
+            probe.unlink()
+    except OSError as exc:
+        # The error's own text names the probe, a file nobody asked for.
+        raise InputValidationError(
+            f"cannot write transcript to {out}: cannot add a file to {folder}: {exc.strerror}"
+        ) from exc
 
 
 def _replace(transcript: Transcript, path: Path) -> None:
@@ -1963,7 +1995,8 @@ def _write_whole(text: str, path: Path) -> int | None:
     Returns None, or, replacing nothing, an open special file found at `path` after the write.
     """
     target = path.resolve()
-    temporary = target.with_name(f".{target.name}.{secrets.token_hex(8)}")
+    # Not named for `target`: a name near the limit would have no room for a longer one.
+    temporary = target.with_name(f".{secrets.token_hex(8)}")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
