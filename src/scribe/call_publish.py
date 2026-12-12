@@ -619,11 +619,12 @@ def unconfirmed_held(
         return None
     ticket = _read_receipt(receipt)
     held = _held_original(receipt.parent / HELD, base, "mic", ticket.mic.md5)
-    stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
-    finals = [_lstat(Path(stems[side].path)) for side in SIDES]
     # A stem published into published/ itself is no held original of it, as in the release.
     if held is None or _named_beside(held, ticket.mic.md5):
         return None
+    # Looked at only now, so a receipt with nothing held reads nothing in the Drive folder.
+    stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+    finals = [_lstat(Path(stems[side].path)) for side in SIDES]
     if any(info is not None and _same_file(held, info) for info in finals):
         return None
     sides: list[Side] = [

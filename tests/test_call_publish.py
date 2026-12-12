@@ -3667,3 +3667,32 @@ def test_call_sweep_names_a_held_original_a_sidecar_records_with_another_md5(
         "scribe: call-sweep: held Call 20261118 0958 mic.mp4 for 0 h: "
         "mic and app not confirmed by Drive"
     ]
+
+
+def test_call_sweep_reads_no_published_stem_for_a_receipt_whose_held_originals_are_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    stems = publish(*recorded(rec), out, run=ffprobe())
+    _drive_holds(monkeypatch, *stems)
+    release_held, lstat = call_publish.release_held, Path.lstat
+
+    def failing(path: Path) -> os.stat_result:
+        if path in stems:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return lstat(path)
+
+    def release_then_disconnect(receipt: Path) -> list[Path]:
+        # Drive becomes unreadable once the release deleted the held originals.
+        released = release_held(receipt)
+        monkeypatch.setattr(Path, "lstat", failing)
+        return released
+
+    monkeypatch.setattr(call_publish, "release_held", release_then_disconnect)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == []
+    assert "scribe: call-sweep:" not in result.output
