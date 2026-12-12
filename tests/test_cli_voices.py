@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from typer.testing import CliRunner
 
 from scribe.cli import app
 from scribe.errors import InputValidationError
-from scribe.voices import configured
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 runner = CliRunner()
 
@@ -101,6 +106,9 @@ def test_voices_help_describes_the_group_without_promising_a_command_it_lacks() 
 def test_configured_is_none_unset_the_folder_set_and_refuses_a_bad_setting(
     tmp_path: Path,
 ) -> None:
+    # The base has no scribe.voices: imported at the top, it stops this file collecting there.
+    from scribe.voices import configured  # noqa: PLC0415  # see above
+
     assert configured({"SCRIBE_VOICES_DIR": str(tmp_path)}) == tmp_path
     assert configured({}) is None
     assert configured({"SCRIBE_VOICES_DIR": ""}) is None
@@ -111,6 +119,17 @@ def test_configured_is_none_unset_the_folder_set_and_refuses_a_bad_setting(
     for setting, said in refused:
         with pytest.raises(InputValidationError, match=said):
             configured({"SCRIBE_VOICES_DIR": setting})
+
+
+def test_this_file_loads_without_scribe_voices_as_its_red_run_at_the_base_needs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "scribe.voices", cast("ModuleType", None))
+    spec = importlib.util.spec_from_file_location("voices_tests_at_the_base", __file__)
+    assert spec is not None
+    assert spec.loader is not None
+
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
 def test_the_suite_runs_without_a_voice_library_setting() -> None:
