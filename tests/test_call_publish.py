@@ -3371,8 +3371,11 @@ def test_call_sweep_reports_a_stem_it_cannot_stat_and_keeps_the_held_originals(
             raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
         return lstat(path)
 
+    def reinstall_nothing(*_args: object, **_kwargs: object) -> list[str]:
+        return []
+
     # Only the release is under test, so the reinstall that runs first looks at nothing.
-    monkeypatch.setattr(call_publish, "reinstall_held", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(call_publish, "reinstall_held", reinstall_nothing)
     monkeypatch.setattr(Path, "lstat", failing)
 
     result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
@@ -3411,3 +3414,32 @@ def test_call_sweep_installs_a_stem_again_after_its_held_original_failed_to_dele
     assert second.exit_code == 0, second.output
     assert mic.is_file()
     assert mic.read_bytes() == said
+
+
+def test_call_sweep_gives_a_held_original_its_name_back_after_a_failed_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    with_id = _drive_holds(monkeypatch, mic, far)
+    md5_at = call_publish._md5_at  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def read_held(folder: int, name: str) -> tuple[str, os.stat_result]:
+        # Drive drops the app stem's item id while a held original is read, so both stay.
+        with_id.discard(far.resolve())
+        return md5_at(folder, name)
+
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    link = os.link
+    monkeypatch.setattr(call_publish, "_md5_at", read_held)
+    monkeypatch.setattr(os, "link", full)
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    monkeypatch.setattr(os, "link", link)
+    second = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    assert listing(rec / "published") == [APP, MIC]

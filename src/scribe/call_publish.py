@@ -52,6 +52,8 @@ SCHEMA = "scribe.call/1"
 # Audio Hijack names a second run in the same minute "... mic 2" and "... app 2".
 _RECEIPT_BASE = re.compile(r"(Call [0-9]{8} [0-9]{4})( [0-9]+)?")
 STEM = re.compile(r"(Call [0-9]{8} [0-9]{4}) (mic|app)( [0-9]+)?\.mp4")
+# A held original a release moved aside to check it before its delete.
+_ASIDE = re.compile(r"(.+\.mp4)\.[0-9]+-[0-9a-f]{8}\.release")
 PART = ".part"
 HELD = "published"
 RECEIPT_SUFFIX = ".published.json"
@@ -524,6 +526,7 @@ def reinstall_held(
     with _locked(home / "call-publish.lock", wait):
         # Read under the lock, so a publish that replaced the receipt meanwhile is the one obeyed.
         ticket = _read_receipt(receipt)
+        _take_back_asides(receipt.parent / HELD)
         stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
         for side in SIDES:
             final = Path(stems[side].path)
@@ -562,6 +565,7 @@ def release_held(
     with _locked(home / "call-publish.lock", wait):
         # Read under the lock, so a publish that replaced the receipt meanwhile is the one obeyed.
         ticket = _read_receipt(receipt)
+        _take_back_asides(receipt.parent / HELD)
         stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
         finals: dict[Side, Path] = {side: Path(stems[side].path) for side in SIDES}
         seen: dict[Side, os.stat_result] = {}
@@ -606,7 +610,7 @@ def _delete_held(
         raise PublishError(f"cannot open {folder}: {exc.strerror or exc}") from exc
     # Each held original is moved aside, so the file checked is the file deleted whatever takes
     # its name meanwhile, and none goes before every one is read and Drive's stems are checked
-    # after that; a file that fails the check gets its name back, or keeps the aside name.
+    # after that; a file that fails the check gets its name back.
     asides: dict[Side, str] = {}
     deleted: list[Path] = []
     try:
@@ -614,7 +618,9 @@ def _delete_held(
             aside = f"{path.name}.{os.getpid()}-{secrets.token_hex(4)}.release"
             os.rename(path.name, aside, src_dir_fd=descriptor, dst_dir_fd=descriptor)
             asides[side] = aside
-        read = {side: _md5_at(descriptor, aside) for side, aside in asides.items()}
+        read: dict[Side, tuple[str, os.stat_result]] = {
+            side: _md5_at(descriptor, aside) for side, aside in asides.items()
+        }
         confirmed_last = confirmed()
         for side, (md5, info) in read.items():
             # A writer that kept the file open can add to it after it was read.
@@ -629,19 +635,36 @@ def _delete_held(
             f"cannot delete a held original in {folder}: {exc.strerror or exc}"
         ) from exc
     finally:
-        try:
-            for side, aside in asides.items():
-                os.link(
-                    aside,
-                    held[side].name,
-                    src_dir_fd=descriptor,
-                    dst_dir_fd=descriptor,
-                    follow_symlinks=False,
-                )
-                os.unlink(aside, dir_fd=descriptor)
-        finally:
-            os.close(descriptor)
+        for side, aside in asides.items():
+            _take_back(descriptor, aside, held[side].name)
+        os.close(descriptor)
     return deleted
+
+
+def _take_back_asides(folder: Path) -> None:
+    # A release that failed or stopped while a held original had its aside name leaves it
+    # there, where no lookup of a held original finds it.
+    try:
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return
+    try:
+        for name in os.listdir(descriptor):  # noqa: PTH208  # lists an open folder, not a path
+            if (aside := _ASIDE.fullmatch(name)) is not None:
+                _take_back(descriptor, name, aside[1])
+    finally:
+        os.close(descriptor)
+
+
+def _take_back(folder: int, aside: str, name: str) -> None:
+    # A link replaces no file that took the name meanwhile, and the aside name goes only once
+    # the name is the same file; what fails here is tried again by the next sweep.
+    with contextlib.suppress(OSError):
+        with contextlib.suppress(FileExistsError):
+            os.link(aside, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+        both = (os.stat(n, dir_fd=folder, follow_symlinks=False) for n in (aside, name))
+        if os.path.samestat(*both):
+            os.unlink(aside, dir_fd=folder)
 
 
 def _md5_at(folder: int, name: str) -> tuple[str, os.stat_result]:
