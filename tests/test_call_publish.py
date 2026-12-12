@@ -3150,6 +3150,7 @@ Event = Literal["gone", "no-item-id", "rewritten", "rewritten-in-place"]
         ("app-stem-read", "gone"),
         ("app-stem-read", "no-item-id"),
         ("app-stem-read", "rewritten"),
+        ("app-stem-read", "rewritten-in-place"),
         ("app-held-read", "gone"),
         ("app-held-read", "no-item-id"),
         ("app-item-id-read", "gone"),

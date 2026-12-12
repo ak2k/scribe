@@ -699,12 +699,18 @@ def _synced(final: Path) -> os.stat_result | None:
 
 
 def _same_file(path: Path, before: os.stat_result) -> bool:
-    # A file replaced or rewritten since `before` has another inode, size or mtime.
     try:
         now = path.lstat()
     except OSError:
         return False
-    same = (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    return _unchanged(now, before)
+
+
+def _unchanged(now: os.stat_result, before: os.stat_result) -> bool:
+    # A file replaced or rewritten since `before` has another inode, size, mtime or ctime; a
+    # rewrite that puts its mtime back still moves its ctime.
+    times = (now.st_size, now.st_mtime_ns, now.st_ctime_ns)
+    same = times == (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
     return same and os.path.samestat(now, before)
 
 
