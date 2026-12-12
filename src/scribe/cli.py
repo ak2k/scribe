@@ -3214,7 +3214,8 @@ def _holds_wordless_note(path: Path) -> bool:
 def _reinstall_held(folder: Path) -> None:
     """Install again each gone published stem of a receipt in `folder`, then release its originals.
 
-    For call-sweep: a receipt whose reinstall failed releases nothing.
+    For call-sweep: a receipt whose reinstall failed releases nothing, and still has its held
+    pair named when Drive has not confirmed it.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish  # noqa: PLC0415  # see above
@@ -3227,18 +3228,28 @@ def _reinstall_held(folder: Path) -> None:
         typer.echo(f"scribe: call-sweep: cannot list {folder}: {exc}", err=True)
         return
     for receipt in receipts:
+        failed = False
         try:
             call_publish.reinstall_held(receipt)
             call_publish.release_held(receipt)
-            if (waiting := call_publish.unconfirmed_held(receipt)) is not None and waiting[2]:
-                name, hours, sides = waiting
-                typer.echo(
-                    f"scribe: call-sweep: held {name} for {hours} h: "
-                    f"{' and '.join(sides)} not confirmed by Drive",
-                    err=True,
-                )
         except (AppError, OSError) as exc:
+            failed = True
             typer.echo(f"scribe: call-sweep: {receipt}: {_one_line(exc)}", err=True)
+        # Its own try, so a reinstall that raised (Drive's folder gone) still names the pair.
+        try:
+            waiting = call_publish.unconfirmed_held(receipt)
+        except (AppError, OSError) as exc:
+            # One error line per receipt: the first try already named it when it failed.
+            if not failed:
+                typer.echo(f"scribe: call-sweep: {receipt}: {_one_line(exc)}", err=True)
+            continue
+        if waiting is not None and waiting[2]:
+            name, hours, sides = waiting
+            typer.echo(
+                f"scribe: call-sweep: held {name} for {hours} h: "
+                f"{' and '.join(sides)} not confirmed by Drive",
+                err=True,
+            )
 
 
 @app.command(name="call-sweep")
