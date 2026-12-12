@@ -584,11 +584,10 @@ def release_held(
             return []
 
         def confirmed() -> bool:
-            # Drive can cancel an upload after its stem was checked, so both are checked again last.
-            return all(
-                _same_file(finals[s], seen[s]) and drive_item_id(finals[s]) is not None
-                for s in SIDES
-            )
+            # Drive can cancel an upload after its stem was checked, so both are checked again
+            # last, each stem's file after every item id, as a lookup can take its time.
+            synced = all(drive_item_id(finals[s]) is not None for s in SIDES)
+            return synced and all(_same_file(finals[s], seen[s]) for s in SIDES)
 
         md5s: dict[Side, str] = {side: stems[side].md5 for side in SIDES}
         return _delete_held(receipt.parent / HELD, held, md5s, confirmed)

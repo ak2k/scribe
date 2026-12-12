@@ -3152,6 +3152,7 @@ Event = Literal["gone", "no-item-id", "rewritten", "rewritten-in-place"]
         ("app-stem-read", "rewritten"),
         ("app-held-read", "gone"),
         ("app-held-read", "no-item-id"),
+        ("app-item-id-read", "gone"),
     ],
 )
 def test_call_sweep_keeps_the_held_originals_when_a_stem_changes_while_the_other_is_checked(
