@@ -10,6 +10,7 @@ import stat
 import struct
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.core import TyperGroup, TyperOption
@@ -18,6 +19,7 @@ from typer.testing import CliRunner
 
 from scribe.cli import app, terms_app
 from scribe.schema import Engine, Source, Transcript, Word
+from scribe.turns import turns_from_speakers
 from scribe.writers import to_markdown
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -452,6 +454,45 @@ def test_a_fifo_output_stays_a_fifo_and_its_reader_gets_the_markdown(tmp_path: P
 
     assert result.exit_code == 0, result.output
     assert stat.S_ISFIFO(fifo.stat().st_mode)
+    assert "Speaker 1" in received.decode()
+
+
+def test_turns_holds_a_fifo_output_open_from_its_proof_to_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = _staged(tmp_path)
+    fifo = tmp_path / "transcript_two_speakers.md"
+    os.mkfifo(fifo)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    between: list[object] = []
+    built = turns_from_speakers
+
+    def watched(*args: Any, **kwargs: Any) -> Any:
+        # After the writability proof, before the write: a reader waiting on
+        # the FIFO reads end of file if no writer holds it open here.
+        try:
+            between.append(os.read(reader, 1 << 16))
+        except BlockingIOError:
+            between.append(BlockingIOError)
+        return built(*args, **kwargs)
+
+    monkeypatch.setattr("scribe.cli.turns_from_speakers", watched)
+    # The held descriptor takes the text: a write by name would open the FIFO again.
+    named: list[Path] = []
+
+    def spy(path: Path, text: str) -> None:
+        named.append(path)
+
+    monkeypatch.setattr("scribe.cli._write_artifact", spy)
+    try:
+        result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])
+        received = os.read(reader, 1 << 16)
+    finally:
+        os.close(reader)
+
+    assert between == [BlockingIOError]
+    assert named == []
+    assert result.exit_code == 0, result.output
     assert "Speaker 1" in received.decode()
 
 
