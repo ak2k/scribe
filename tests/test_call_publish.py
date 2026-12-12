@@ -3446,3 +3446,76 @@ def test_call_sweep_gives_a_held_original_its_name_back_after_a_failed_restore(
     assert first.exit_code == 0, first.output
     assert second.exit_code == 0, second.output
     assert listing(rec / "published") == [APP, MIC]
+
+
+def test_call_sweep_names_on_stderr_each_held_pair_drive_has_not_confirmed_and_exits_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+
+    def pair(base: str) -> tuple[Path, Path]:
+        return recorded(rec, f"{base} mic.mp4", f"{base} app.mp4", call=base.encode())
+
+    confirmed = publish(*pair("Call 20261116 0900"), out, run=ffprobe())
+    half = publish(*pair("Call 20261117 0900"), out, run=ffprobe())
+    publish(*pair("Call 20261118 0900"), out, run=ffprobe())
+    five_hours_ago = time.time_ns() - (5 * 3600 + 60) * 10**9
+    os.utime(rec / "Call 20261117 0900.published.json", ns=(five_hours_ago, five_hours_ago))
+    with_id = {path.resolve() for path in (*confirmed, half[0])}
+
+    def drive_item_id(path: Path) -> str | None:
+        return "item-id" if Path(path).resolve() in with_id else None
+
+    # The sweep reads the Drive item id through this module attribute, so a test needs no Drive.
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    held = [line for line in lines if line.startswith("scribe: call-sweep: held ")]
+    assert held == [
+        "scribe: call-sweep: held Call 20261117 0900 mic.mp4 for 5 h: app not confirmed by Drive",
+        "scribe: call-sweep: held Call 20261118 0900 mic.mp4 for 0 h: "
+        "mic and app not confirmed by Drive",
+    ]
+
+
+def test_call_sweep_names_a_stem_whose_md5_differs_from_the_receipt_as_not_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(
+        *recorded(rec, "Call 20261119 0900 mic.mp4", "Call 20261119 0900 app.mp4", call=b"c"),
+        out,
+        run=ffprobe(),
+    )
+    mic.write_bytes(b"another recording")
+
+    def drive_item_id(_path: Path) -> str | None:
+        return "item-id"
+
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert far.exists()
+    held = [line for line in result.stderr.splitlines() if ": held " in line]
+    assert held == [
+        "scribe: call-sweep: held Call 20261119 0900 mic.mp4 for 0 h: mic not confirmed by Drive"
+    ]
+
+
+def test_readme_and_help_say_call_sweep_names_each_held_pair_on_stderr() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text()
+    doc = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
+    assert 'One stderr line per held pair says "held <mic file> for <hours> h: <side>' in doc
+    assert (
+        "`scribe: call-sweep: held <mic file> for <hours> h: <side> not confirmed by Drive`"
+        in readme
+    )
