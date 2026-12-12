@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, NoReturn, override
 import pytest
 from typer.testing import CliRunner
 
-from scribe import ensemble, gaps
+from scribe import cli, ensemble, gaps
 from scribe.claude_cli import ClaudeCliBackend
 from scribe.cli import app
 from scribe.coverage import fill_holes
@@ -380,16 +380,11 @@ def test_pick_model_and_context_reach_the_pick(
     assert (params["pick_model"], params["pick_context_chars"]) == ("sonnet", 31)
 
 
-def _refuse_dump(
-    monkeypatch: pytest.MonkeyPatch, refused: Callable[[str], bool], *, partway: bool = False
-) -> None:
+def _refuse_dump(monkeypatch: pytest.MonkeyPatch, refused: Callable[[str], bool]) -> None:
     dump = Transcript.dump
 
     def refuse(self: Transcript, path: Path) -> None:
         if refused(path.name):
-            if partway:
-                # As a disk that fills mid-write leaves it: truncated, then partly written.
-                path.write_text("{", encoding="utf-8")
             raise OSError("disk full")
         dump(self, path)
 
@@ -574,8 +569,15 @@ def _xai_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("scribe.cli.XaiStt", _XaiDown)
 
 
+def _whole_write_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(_text: str, _path: Path) -> NoReturn:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli, "_write_whole", refuse)
+
+
 def _out_write_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    _refuse_dump(monkeypatch, lambda name: name == "clip.transcript.json")
+    _whole_write_fails(monkeypatch)
 
 
 def _vote_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -608,22 +610,23 @@ def test_a_run_that_exits_two_leaves_an_earlier_list_as_it_was(
     assert listed.read_text(encoding="utf-8") == "an earlier run's list\n"
 
 
-def test_a_run_that_exits_two_once_it_wrote_out_partway_leaves_no_earlier_list(
+def test_a_run_that_exits_two_once_it_wrote_out_partway_leaves_out_and_the_list_as_they_were(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _setup(monkeypatch)
     _patch(monkeypatch)
-    _refuse_dump(monkeypatch, lambda name: name == "clip.transcript.json", partway=True)
+    _whole_write_fails(monkeypatch)
     listed = tmp_path / "clip.disputes.md"
     listed.write_text("an earlier run's list\n", encoding="utf-8")
+    out = tmp_path / "clip.transcript.json"
+    out.write_text("previous\n", encoding="utf-8")
 
     result = _transcribe(tmp_path)
 
     assert result.exit_code == 2, result.output
-    out = tmp_path / "clip.transcript.json"
     assert result.stderr == f"scribe: cannot write transcript to {out}: disk full\n"
-    assert out.read_text(encoding="utf-8") == "{"
-    assert not listed.exists()
+    assert out.read_text(encoding="utf-8") == "previous\n"
+    assert listed.read_text(encoding="utf-8") == "an earlier run's list\n"
 
 
 def _interrupted(*_args: object, **_kwargs: object) -> NoReturn:

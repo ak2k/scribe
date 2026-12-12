@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import inspect
 import os
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -808,3 +810,180 @@ def test_a_keyterm_file_line_with_a_zero_width_character_is_named_by_its_number_
         assert f"{terms}:2: holds an invisible zero-width character" in result.output
         assert "quarterly" not in result.output
     assert calls == []
+
+
+def test_a_transcript_write_that_fails_partway_leaves_the_previous_out_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    folder = tmp_path / "out"
+    folder.mkdir()
+    out = folder / "clip.transcript.json"
+    out.write_text("previous\n")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    # Ignored, SIGXFSZ turns a write past the cap into EFBIG, as a full disk fails a write.
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)]
+        )
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert result.exit_code == 2, result.output
+    # The upload ran and the cap's error is named: the write itself failed, not a check before it.
+    assert len(calls) == 2
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"[Errno {errno.EFBIG}] {os.strerror(errno.EFBIG)}\n"
+    )
+    assert out.read_text() == "previous\n"
+    assert [path.name for path in folder.iterdir()] == [out.name]
+
+
+def test_the_readme_says_a_failed_transcript_write_leaves_the_out_as_it_was() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    flat = " ".join(readme.split())
+
+    assert (
+        "Without `--vote`, a write that fails partway (a full disk) leaves a regular `--out` "
+        "file as it was." in flat
+    )
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
+def test_a_regular_out_in_a_folder_that_takes_no_new_file_exits_two_before_the_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    out = folder / "clip.transcript.json"
+    out.write_text("previous\n")
+    folder.chmod(0o555)
+    try:
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)]
+        )
+    finally:
+        folder.chmod(0o755)
+
+    assert result.exit_code == 2, result.output
+    assert calls == [{"api_key": "key-from-the-environment"}]
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"cannot add a file to {folder}: Permission denied\n"
+    )
+    assert out.read_text() == "previous\n"
+    assert [path.name for path in folder.iterdir()] == [out.name]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no FIFOs")
+def test_a_fifo_out_in_a_folder_that_takes_no_new_file_gets_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    fifo = folder / "out.json"
+    os.mkfifo(fifo)
+    folder.chmod(0o555)
+    # Without an open reader, the command's open of the FIFO for writing fails.
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--no-cross-check", "--out", str(fifo)]
+        )
+        sent = os.read(reader, 1 << 16)
+    finally:
+        os.close(reader)
+        folder.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert Transcript.model_validate_json(sent).text.startswith("In the beginning")
+
+
+def test_a_probe_whose_close_fails_is_removed_and_the_run_exits_two_before_the_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    folder = tmp_path / "out"
+    folder.mkdir()
+    out = folder / "clip.transcript.json"
+    out.write_text("previous\n")
+    real_close = os.close
+
+    def close(descriptor: int) -> None:
+        opened = os.fstat(descriptor)
+        real_close(descriptor)
+        added = (path.stat() for path in folder.iterdir() if path != out)
+        if any((entry.st_dev, entry.st_ino) == (opened.st_dev, opened.st_ino) for entry in added):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(os, "close", close)
+    result = runner.invoke(app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert calls == [{"api_key": "key-from-the-environment"}]
+    assert result.stderr == (
+        f"scribe: cannot write transcript to {out}: "
+        f"cannot add a file to {folder}: {os.strerror(errno.EIO)}\n"
+    )
+    assert out.read_text() == "previous\n"
+    assert [path.name for path in folder.iterdir()] == [out.name]
+
+
+def test_a_folder_whose_path_has_no_room_for_the_temporary_name_exits_two_before_the_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _stub_client(monkeypatch)
+    clip = _clip(tmp_path)
+    limit = os.pathconf(tmp_path, "PC_PATH_MAX")
+    # 18 bytes short of the limit: room for a short --out, none for a slash and
+    # the 17-character name the whole write gives its temporary file.
+    folder = tmp_path
+    while (short := limit - 18 - len(os.fsencode(folder))) > 255:
+        folder /= "d" * 149
+    folder /= "d" * (short - 1)
+    folder.mkdir(parents=True)
+    try:
+        out = folder / "a.json"
+        out.write_text("previous\n")
+
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)]
+        )
+
+        assert result.exit_code == 2, result.output
+        assert calls == [{"api_key": "key-from-the-environment"}]
+        assert result.stderr == (
+            f"scribe: cannot write transcript to {out}: "
+            f"cannot add a file to {folder}: {os.strerror(errno.ENAMETOOLONG)}\n"
+        )
+        assert out.read_text() == "previous\n"
+        assert [path.name for path in folder.iterdir()] == [out.name]
+    finally:
+        # Outside a build sandbox this tree sits under a longer prefix, past PATH_MAX,
+        # where the build cannot remove it. rmtree works down by folder descriptors.
+        shutil.rmtree(tmp_path / folder.relative_to(tmp_path).parts[0])
+
+
+def test_the_no_room_test_leaves_no_path_near_path_max_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    test_a_folder_whose_path_has_no_room_for_the_temporary_name_exits_two_before_the_upload(
+        tmp_path, monkeypatch
+    )
+
+    # A build sandbox's leftovers are removed from outside it, under a longer prefix:
+    # half of PATH_MAX leaves that prefix room.
+    limit = os.pathconf(tmp_path, "PC_PATH_MAX")
+    longest = max(len(os.fsencode(path)) for path in tmp_path.rglob("*"))
+    assert longest < limit // 2
