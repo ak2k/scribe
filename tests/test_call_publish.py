@@ -3521,3 +3521,26 @@ def test_readme_and_help_say_call_sweep_names_each_held_pair_on_stderr() -> None
         "`scribe: call-sweep: held <mic file> for <hours> h: <side> not confirmed by Drive`"
         in readme
     )
+
+
+def test_call_sweep_names_no_held_pair_whose_stems_drive_has_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    base = "Call 20261120 0900"
+    publish(*recorded(rec, f"{base} mic.mp4", f"{base} app.mp4", call=b"c"), out, run=ffprobe())
+    # A sidecar beside the held originals makes the release keep them.
+    (rec / "published" / f"{base}.json").write_text("{}")
+
+    def drive_item_id(_path: Path) -> str | None:
+        return "item-id"
+
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert (rec / "published" / f"{base} mic.mp4").exists()
+    assert [line for line in result.stderr.splitlines() if ": held " in line] == []
