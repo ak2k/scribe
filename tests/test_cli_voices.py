@@ -55,6 +55,21 @@ def test_voices_with_a_library_that_is_no_folder_exits_2_naming_it(
     assert result.exit_code == 2
 
 
+def test_voices_with_a_library_path_the_system_cannot_stat_exits_2_naming_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A component longer than any file system allows: stat fails with ENAMETOOLONG.
+    too_long = "/" + "a" * 300
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", too_long)
+
+    result = runner.invoke(app, ["voices"])
+
+    assert result.stderr.splitlines() == [
+        f"scribe: SCRIBE_VOICES_DIR names {too_long}, which is not a folder"
+    ]
+    assert result.exit_code == 2
+
+
 def test_voices_with_a_library_prints_the_group_help_and_exits_0(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
