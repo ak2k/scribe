@@ -1877,6 +1877,27 @@ def test_call_sweep_installs_again_a_stem_held_with_a_zero_padded_number(
     assert md5(published[1]) == want
 
 
+def test_call_sweep_installs_a_stem_again_from_a_held_folder_it_cannot_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    want = md5(far)
+    published = publish(mic, far, out, run=ffprobe())
+    published[1].unlink()
+    _sweep_fake(monkeypatch, [])
+    (rec / "published").chmod(0o100)
+    try:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    finally:
+        (rec / "published").chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert published[1].is_file(), "call-sweep needed a listing of published/ to find its stem"
+    assert md5(published[1]) == want
+
+
 def test_call_sweep_goes_on_past_a_path_it_cannot_look_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -506,7 +506,11 @@ def reinstall_held(
 
 
 def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> Path | None:
-    # A recorder name can spell its number "02", which the receipt's name gives as " 2".
+    # The receipt's own spelling needs no listing of the folder, which can be refused; a
+    # recorder name can also spell its number "02", which the receipt's name gives as " 2".
+    named = folder / f"{call[1]} {side}{call[2] or ''}.mp4"
+    if _holds(named, md5):
+        return named
     try:
         names = sorted(folder.iterdir())
     except (FileNotFoundError, NotADirectoryError):
@@ -514,11 +518,15 @@ def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> P
     want = (call[1], side, int(call[2] or 1))
     for path in names:
         stem = STEM.fullmatch(path.name)
-        if stem is None or (stem[1], stem[2], int(stem[3] or 1)) != want:
+        if stem is None or path == named or (stem[1], stem[2], int(stem[3] or 1)) != want:
             continue
-        if not path.is_symlink() and path.is_file() and _md5_of(path) == md5:
+        if _holds(path, md5):
             return path
     return None
+
+
+def _holds(path: Path, md5: str) -> bool:
+    return not path.is_symlink() and path.is_file() and _md5_of(path) == md5
 
 
 def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
