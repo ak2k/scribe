@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import os
 import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -952,16 +953,37 @@ def test_a_folder_whose_path_has_no_room_for_the_temporary_name_exits_two_before
         folder /= "d" * 149
     folder /= "d" * (short - 1)
     folder.mkdir(parents=True)
-    out = folder / "a.json"
-    out.write_text("previous\n")
+    try:
+        out = folder / "a.json"
+        out.write_text("previous\n")
 
-    result = runner.invoke(app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)])
+        result = runner.invoke(
+            app, ["transcribe", str(clip), "--no-cross-check", "--out", str(out)]
+        )
 
-    assert result.exit_code == 2, result.output
-    assert calls == [{"api_key": "key-from-the-environment"}]
-    assert result.stderr == (
-        f"scribe: cannot write transcript to {out}: "
-        f"cannot add a file to {folder}: {os.strerror(errno.ENAMETOOLONG)}\n"
+        assert result.exit_code == 2, result.output
+        assert calls == [{"api_key": "key-from-the-environment"}]
+        assert result.stderr == (
+            f"scribe: cannot write transcript to {out}: "
+            f"cannot add a file to {folder}: {os.strerror(errno.ENAMETOOLONG)}\n"
+        )
+        assert out.read_text() == "previous\n"
+        assert [path.name for path in folder.iterdir()] == [out.name]
+    finally:
+        # Outside a build sandbox this tree sits under a longer prefix, past PATH_MAX,
+        # where the build cannot remove it. rmtree works down by folder descriptors.
+        shutil.rmtree(tmp_path / folder.relative_to(tmp_path).parts[0])
+
+
+def test_the_no_room_test_leaves_no_path_near_path_max_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    test_a_folder_whose_path_has_no_room_for_the_temporary_name_exits_two_before_the_upload(
+        tmp_path, monkeypatch
     )
-    assert out.read_text() == "previous\n"
-    assert [path.name for path in folder.iterdir()] == [out.name]
+
+    # A build sandbox's leftovers are removed from outside it, under a longer prefix:
+    # half of PATH_MAX leaves that prefix room.
+    limit = os.pathconf(tmp_path, "PC_PATH_MAX")
+    longest = max(len(os.fsencode(path)) for path in tmp_path.rglob("*"))
+    assert longest < limit // 2
