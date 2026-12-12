@@ -563,16 +563,28 @@ def release_held(
         # Read under the lock, so a publish that replaced the receipt meanwhile is the one obeyed.
         ticket = _read_receipt(receipt)
         stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+        finals: dict[Side, Path] = {side: Path(stems[side].path) for side in SIDES}
+        seen: dict[Side, os.stat_result] = {}
         for side in SIDES:
-            final = Path(stems[side].path)
-            if final.is_symlink() or not final.is_file() or drive_item_id(final) is None:
+            try:
+                seen[side] = finals[side].lstat()
+            except (OSError, ValueError):
+                # ValueError: a receipt path holding a NUL byte.
                 return []
-            if _md5_of(final) != stems[side].md5:
+            if not stat.S_ISREG(seen[side].st_mode) or drive_item_id(finals[side]) is None:
+                return []
+            if _md5_of(finals[side]) != stems[side].md5:
                 return []
         for side in SIDES:
             held = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
             if held is None:
                 continue
+            # Drive can cancel an upload after its stem was checked, so both are checked again last.
+            if not all(
+                _same_file(finals[s], seen[s]) and drive_item_id(finals[s]) is not None
+                for s in SIDES
+            ):
+                return deleted
             try:
                 held.unlink()
             except OSError as exc:
@@ -604,6 +616,16 @@ def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> P
 
 def _holds(path: Path, md5: str) -> bool:
     return not path.is_symlink() and path.is_file() and _md5_of(path) == md5
+
+
+def _same_file(path: Path, before: os.stat_result) -> bool:
+    # A file replaced or rewritten since `before` has another inode, size or mtime.
+    try:
+        now = path.lstat()
+    except OSError:
+        return False
+    same = (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    return same and os.path.samestat(now, before)
 
 
 def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:

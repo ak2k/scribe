@@ -3126,3 +3126,45 @@ def test_call_sweep_keeps_the_held_originals_when_either_stem_is_unconfirmed(
         "Call 20261117 0900 app.mp4",
         "Call 20261117 0900 mic.mp4",
     ]
+
+
+def _drive_holds(monkeypatch: pytest.MonkeyPatch, *stems: Path) -> set[Path]:
+    """Give `stems` a fake Drive item id and fake the finishes; return the set to change."""
+    with_id = {path.resolve() for path in stems}
+
+    def drive_item_id(path: Path) -> str | None:
+        return "item-id" if Path(path).resolve() in with_id else None
+
+    monkeypatch.setattr(call_publish, "drive_item_id", drive_item_id, raising=False)
+    _sweep_fake(monkeypatch, [])
+    return with_id
+
+
+@pytest.mark.parametrize("event", ["gone", "no-item-id"])
+def test_call_sweep_keeps_the_held_originals_when_a_stem_changes_while_the_other_is_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: Literal["gone", "no-item-id"]
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    with_id = _drive_holds(monkeypatch, mic, far)
+    digest = call_publish._digest  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def read(path: Path) -> tuple[int, str]:
+        # Drive cancels the mic's upload while the app stem is read, after the mic was checked.
+        if Path(path).resolve() == far.resolve():
+            match event:
+                case "gone":
+                    mic.unlink(missing_ok=True)
+                case "no-item-id":
+                    with_id.discard(mic.resolve())
+                case _:
+                    assert_never(event)
+        return digest(path)
+
+    monkeypatch.setattr(call_publish, "_digest", read)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert listing(rec / "published") == [APP, MIC]
