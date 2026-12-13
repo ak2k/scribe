@@ -14,7 +14,7 @@ import pytest
 from scribe.cli import app
 from scribe.diarizer import MODEL, REVISION
 from scribe.errors import InputValidationError
-from tests.diarizer_fakes import FakeWorker
+from tests.diarizer_fakes import FFMPEG, FakeWorker
 from tests.voices_fakes import (
     axis,
     close,
@@ -28,6 +28,7 @@ from tests.voices_fakes import (
 )
 
 if TYPE_CHECKING:
+    import subprocess
     from types import ModuleType
 
 _NOT_SET = (
@@ -247,6 +248,37 @@ def test_scan_refuses_a_voices_file_that_links_to_another_file_before_any_decode
     ]
     assert len(fake.requests) == 1
     assert voices_path(second).exists()
+
+
+def test_scan_of_audio_replaced_while_it_is_read_is_one_line_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage(calls, "call", 2)
+    audio = calls / "call.mp3"
+    fake = hearing([axis(0), axis(1)])
+    run = fake.run
+
+    def replacing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # A sync client replaces the recording after its hash, before the decode reads it.
+        if argv[0] == FFMPEG:
+            audio.write_bytes(b"another recording")
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", replacing)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: {audio} changed while the scan read it",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert not voices_path(turns).exists()
 
 
 def test_scan_of_an_unparsable_transcript_is_one_line_and_the_next_is_still_scanned(

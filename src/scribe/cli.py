@@ -3066,6 +3066,9 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     device = "none"
     if intervals:
         diarization = PyannoteDiarizer().diarize(audio, intervals, timeline=False)
+        # A file replaced between the hash and the decode would be stored under the old hash.
+        if _sha256(audio) != sha256:
+            raise InputValidationError(f"{audio} changed while the scan read it")
         embeddings, device = diarization.embeddings, diarization.device
     speakers: list[VoicesSpeaker] = []
     at = 0
