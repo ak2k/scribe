@@ -538,8 +538,13 @@ def test_scan_of_a_speaker_number_too_long_to_read_is_one_line_and_the_scan_goes
     stored["turns"][0]["speaker"] = "Speaker " + "1" * 4301
     first.write_text(json.dumps(stored), encoding="utf-8")
     swap(monkeypatch, hearing([axis(0), axis(1)]))
-
-    result = runner.invoke(app, ["voices", "scan", str(calls)])
+    # PYTHONINTMAXSTRDIGITS or -X int_max_str_digits can set another limit.
+    limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        result = runner.invoke(app, ["voices", "scan", str(calls)])
+    finally:
+        sys.set_int_max_str_digits(limit)
 
     assert result.exit_code == 0, result.output
     assert result.stderr.splitlines() == [
