@@ -208,13 +208,14 @@ worker run reads the first 30 of them in shuffled order from the mic
 recording (sha256 checked before decode), and with 15 or more vectors the scan
 writes a `kind: "self"` entry named after the mic track's label, trimmed (`Me`
 by default), to the library; a label `name` would refuse as a PERSON, such as
-an empty one, enrolls nothing. Only a merged call is used because there the mic is
-the operator. The id is the first 16 hex digits of the sha256 of `self`, the
-mic audio's sha256 and the model key, so a rescan writes no second entry. The
-voices file gains `mic`: `label`, `segments`, `seconds`, `entry` (the entry's
-file name, or null with `reason: "thin"`); the mic centroid is never written
-to it. A failed mic run fails the whole transcript, writes no voices file and
-is retried by the next scan. `name` refuses a PERSON that matches the name of
+an empty one, enrolls nothing. Only a merged call is used because there the
+mic is the operator. The id is the first 16 hex digits of the sha256 of
+`self`, the mic audio's sha256 and the model key, so a rescan writes no second
+entry, though the first one's file was renamed; another file at the entry's
+name fails the transcript. That call's voices file gains `mic`: `label`,
+`segments`, `seconds`, `entry` (the entry's file name, or null with `reason:
+"thin"`); the mic centroid is never written to it. A failed mic run fails the
+whole transcript, writes no voices file and is retried by the next scan. `name` refuses a PERSON that matches the name of
 a self entry in any case; `list` prints a self name as `NAME (self)`; `forget
 NAME` deletes self entries of that name too.
 

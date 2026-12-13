@@ -116,6 +116,10 @@ class VoicesSpeaker(BaseModel):
     named: VoicesNamed | None = None
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
 class VoicesMic(BaseModel):
     """The mic side of a merged call: its own label, and where its voice went."""
 
@@ -144,7 +148,9 @@ class VoicesFile(BaseModel):
     audio: VoicesAudio
     turns_fingerprint: str
     speakers: list[VoicesSpeaker]
-    mic: VoicesMic | None = None
+    # Left out when None: a reader without the field refuses the key, and would rescan the
+    # file and put back a centroid a forget cleared.
+    mic: VoicesMic | None = Field(default=None, exclude_if=_is_none)
 
 
 def voices_path(turns_path: Path) -> Path:

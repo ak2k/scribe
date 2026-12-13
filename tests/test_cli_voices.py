@@ -462,6 +462,23 @@ def test_a_damaged_file_at_the_self_entry_name_fails_the_transcript_and_is_kept(
     assert damaged.read_text(encoding="utf-8") == '{"schema_version": 1, "na'
 
 
+def test_a_voices_file_with_no_mic_side_has_no_mic_key_after_scan_or_forget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = scanned(calls, "one", [axis(0), axis(1)], monkeypatch)
+    path = voices_path(turns)
+    keys = [list(cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8"))))]
+
+    result = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    keys.append(list(cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))))
+    # A reader from before the mic side refuses an unknown key, so it would rescan the file.
+    assert [[key for key in each if key == "mic"] for each in keys] == [[], []]
+
+
 def test_forget_removes_every_entry_for_the_name_and_leaves_no_copy_of_its_vectors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
