@@ -140,11 +140,18 @@ def test_name_reruns_after_a_failure_between_its_two_writes_without_a_second_fil
     voices = library(tmp_path, monkeypatch)
     turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
     kept = voices_path(turns).read_bytes()
+    # Two moments, so an entry the rerun wrote again would not hold the same bytes.
+    stamps = iter(["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"])
+    monkeypatch.setattr("scribe.cli.now", lambda: next(stamps))
     assert _name(turns, "Speaker 1", "Bob").exit_code == 0
     written = {path.name: path.read_bytes() for path in voices.glob("*.voice.json")}
+    (entry,) = voices.glob("*.voice.json")
     voices_path(turns).write_bytes(kept)
 
-    rerun = _name(turns, "Speaker 1", "Bob")
+    # Held open, so a file put in its place cannot take its inode number.
+    with entry.open("rb") as held:
+        rerun = _name(turns, "Speaker 1", "Bob")
+        assert entry.stat().st_ino == os.fstat(held.fileno()).st_ino
 
     assert rerun.exit_code == 0, rerun.output
     assert {path.name: path.read_bytes() for path in voices.glob("*.voice.json")} == written
