@@ -357,6 +357,40 @@ def test_a_rescan_after_the_self_entry_file_is_renamed_writes_no_second_entry(
     assert cast("dict[str, object]", stored["mic"])["entry"] == renamed.name
 
 
+def test_a_mic_source_replaced_while_the_mic_embeds_fails_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    run = fake.run
+
+    def replacing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # The second worker run is the mic's: the turns stay, the mic's recording does not.
+        if argv[0] != FFMPEG and len(fake.requests) == 1:
+            data = cast("dict[str, object]", json.loads(turns.read_text(encoding="utf-8")))
+            for track in cast("list[dict[str, object]]", data["tracks"]):
+                if track["role"] == "mic":
+                    cast("dict[str, object]", track["source"])["sha256"] = "0" * 64
+            turns.write_text(json.dumps(data), encoding="utf-8")
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", replacing)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: the transcript changed while the scan read it",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert len(fake.requests) == 2
+    assert not voices_path(turns).exists()
+    assert entries(voices) == []
+
+
 def test_forget_removes_every_entry_for_the_name_and_leaves_no_copy_of_its_vectors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

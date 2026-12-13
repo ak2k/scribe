@@ -3230,8 +3230,9 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
         speakers=speakers,
         mic=None if mic is None else mic[0],
     )
-    # Turns relabeled while the worker ran may have a newer scan's file, which this would replace.
-    if turns_fingerprint(Transcript.load(turns_path).turns) != stored.turns_fingerprint:
+    # Turns relabeled while the worker ran may have a newer scan's file, which this would replace,
+    # and a track or source changed makes the vectors another recording's.
+    if Transcript.load(turns_path) != transcript:
         raise InputValidationError("the transcript changed while the scan read it")
     try:
         text = stored.model_dump_json(indent=2) + "\n"
