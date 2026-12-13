@@ -117,6 +117,7 @@ from scribe.voices import (
     is_conflict_copy,
     is_current,
     is_turns_name,
+    is_voices_name,
     library_dir,
     model_key,
     speaker_number,
@@ -3021,6 +3022,23 @@ def _scan_audio(source: Source, turns_path: Path) -> tuple[Path, str]:
     return _source_audio(source, path), source.sha256
 
 
+def _voices_target(turns_path: Path) -> Path:
+    """Return the voices file beside `turns_path`, refused unless a write through it is safe.
+
+    Raises:
+        InputValidationError: A write through it would land on a file not named
+            *.voices.json, such as a transcript or a recording a link leads to.
+        OSError: A directory on the way is missing, or the links loop.
+    """
+    path = voices_path(turns_path)
+    target = _destination(path)
+    if not is_voices_name(target.name):
+        raise InputValidationError(
+            f"the voices file {path} links to {target}, which is not a *.voices.json file"
+        )
+    return path
+
+
 def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     """Embed `transcript`'s unnamed speakers and write NAME.voices.json beside it."""
     if not transcript.words:
@@ -3031,6 +3049,7 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
         raise InputValidationError("a merged transcript needs exactly one app track")
     words = [transcript.words[index] for index in scope.held]
     numbers = [speaker_number(labels[index]) for index in scope.held]
+    voices = _voices_target(turns_path)
     audio, sha256 = _scan_audio(scope.source, turns_path)
     segments = attribution.centroid_segments(words, numbers)
     order = attribution.shuffled(segments)
@@ -3065,7 +3084,7 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
         turns_fingerprint=turns_fingerprint(transcript.turns),
         speakers=speakers,
     )
-    _write_artifact(voices_path(turns_path), stored.model_dump_json(indent=2) + "\n")
+    _write_artifact(voices, stored.model_dump_json(indent=2) + "\n")
 
 
 @voices_app.command(name="scan")

@@ -216,6 +216,39 @@ def test_scan_of_audio_whose_sha_mismatches_is_one_line_and_no_decode(
     assert not voices_path(turns).exists()
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param("b.turns.json", id="next-transcript"),
+        pytest.param("a.turns.json", id="own-transcript"),
+        pytest.param("a.mp3", id="own-audio"),
+    ],
+)
+def test_scan_refuses_a_voices_file_that_links_to_another_file_before_any_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first, second = stage(calls, "a", 2), stage(calls, "b", 2)
+    link = voices_path(first)
+    link.symlink_to(calls / target)
+    kept = {path.name: path.read_bytes() for path in calls.iterdir() if path != link}
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert {name: (calls / name).read_bytes() for name in kept} == kept
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {first}: the voices file {link} links to {calls / target}, "
+        "which is not a *.voices.json file",
+        "scribe: voices scan: 1 scanned, 0 current, 1 failed",
+    ]
+    assert len(fake.requests) == 1
+    assert voices_path(second).exists()
+
+
 def test_scan_of_an_unparsable_transcript_is_one_line_and_the_next_is_still_scanned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

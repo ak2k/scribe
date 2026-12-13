@@ -63,6 +63,7 @@ def configured(environ: Mapping[str, str]) -> Path | None:
 # Impostor and genuine scores overlapped at 5 and 10 segments and separated from 15.
 MIN_SEGMENTS = 15
 _TURNS_SUFFIX = ".turns.json"
+_VOICES_SUFFIX = ".voices.json"
 _NUMBERED = re.compile(r"Speaker (\d+)")
 # A sync client's copy of a file: "call (2).turns.json".
 _CONFLICT = re.compile(r"\(\d+\)")
@@ -114,7 +115,12 @@ class VoicesFile(BaseModel):
 
 def voices_path(turns_path: Path) -> Path:
     """Return NAME.voices.json, beside NAME.turns.json."""
-    return turns_path.with_name(turns_path.name.removesuffix(_TURNS_SUFFIX) + ".voices.json")
+    return turns_path.with_name(turns_path.name.removesuffix(_TURNS_SUFFIX) + _VOICES_SUFFIX)
+
+
+def is_voices_name(name: str) -> bool:
+    """Whether `name` is a *.voices.json file name."""
+    return name.endswith(_VOICES_SUFFIX)
 
 
 def is_turns_name(name: str) -> bool:
