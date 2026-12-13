@@ -2,169 +2,32 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
-import math
 import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from typer.testing import CliRunner
 
 from scribe.cli import app
-from scribe.diarizer import DIMENSION, MODEL, REVISION, PyannoteDiarizer
+from scribe.diarizer import MODEL, REVISION
 from scribe.errors import InputValidationError
-from scribe.schema import Engine, Source, Transcript, Word
-from tests.diarizer_fakes import FakeWorker, answer, found
+from tests.voices_fakes import (
+    axis,
+    close,
+    hearing,
+    library,
+    runner,
+    speakers_of,
+    stage,
+    swap,
+    voices_path,
+)
 
 if TYPE_CHECKING:
     from types import ModuleType
-
-runner = CliRunner()
-# A word a second, so a turn of three is one 2.9 s centroid segment.
-TURN_WORDS = 3
-# One more than the 15 segments a centroid needs.
-TURNS_EACH = 16
-Voice = list[float]
-
-
-def axis(index: int) -> Voice:
-    """The unit voice along one axis."""
-    return [float(at == index) for at in range(DIMENSION)]
-
-
-def blend(*parts: tuple[int, float]) -> Voice:
-    """The unit voice with `weight` on axis `index`, for each (index, weight)."""
-    raw = [0.0] * DIMENSION
-    for index, weight in parts:
-        raw[index] += weight
-    length = math.sqrt(sum(value * value for value in raw))
-    return [value / length for value in raw]
-
-
-def library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Make the voice library's folder and point SCRIBE_VOICES_DIR at it."""
-    folder = tmp_path / "library"
-    folder.mkdir()
-    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(folder))
-    return folder
-
-
-def _audio(folder: Path, name: str) -> Source:
-    audio = folder / f"{name}.mp3"
-    audio.write_bytes(f"pretend this is the audio of {name}".encode())
-    digest = hashlib.sha256(audio.read_bytes()).hexdigest()
-    return Source(kind="audio", ref=str(audio), sha256=digest)
-
-
-def _rendered(staged: Path) -> Path:
-    result = runner.invoke(app, ["turns", str(staged), "--no-llm-speakers", "--no-audio-speakers"])
-    assert result.exit_code == 0, result.output
-    return staged.with_name(f"{staged.stem}.turns.json")
-
-
-def stage(folder: Path, name: str, speakers: int, *, turns_each: int = TURNS_EACH) -> Path:
-    """Write NAME.json with its audio in `folder`, run `scribe turns`, return NAME.turns.json.
-
-    Speaker ids 0 to `speakers` - 1 take TURN_WORDS-word turns in rotation, so
-    "Speaker N" is the voice at index N - 1 of the list `hearing` is given.
-    """
-    folder.mkdir(parents=True, exist_ok=True)
-    words = [
-        Word(text=f"w{index}", start=index, end=index + 0.9, speaker=index // TURN_WORDS % speakers)
-        for index in range(speakers * turns_each * TURN_WORDS)
-    ]
-    staged = folder / f"{name}.json"
-    Transcript(
-        source=_audio(folder, name),
-        engine=Engine(name="xai-stt", params={"diarize": True}),
-        duration=float(len(words)),
-        text=" ".join(word.text for word in words),
-        words=words,
-    ).dump(staged)
-    return _rendered(staged)
-
-
-def hearing(voices: list[Voice]) -> FakeWorker:
-    """A worker that embeds each interval as the voice whose turn holds its middle."""
-
-    def reply(intervals: list[list[float]]) -> dict[str, object]:
-        heard = [
-            voices[int((start + end) / 2) // TURN_WORDS % len(voices)] for start, end in intervals
-        ]
-        return answer(intervals, exclusive=[], embeddings=heard)
-
-    return FakeWorker(reply)
-
-
-def swap(monkeypatch: pytest.MonkeyPatch, fake: FakeWorker) -> None:
-    """Send every pyannote run the CLI makes to `fake`."""
-
-    def factory() -> PyannoteDiarizer:
-        return PyannoteDiarizer(run=fake.run, which=found, host=lambda: ("Darwin", "arm64"))
-
-    monkeypatch.setattr("scribe.cli.PyannoteDiarizer", factory)
-
-
-def scanned(folder: Path, name: str, voices: list[Voice], monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Stage NAME with one speaker per voice, scan it, and return NAME.turns.json."""
-    turns = stage(folder, name, len(voices))
-    swap(monkeypatch, hearing(voices))
-    result = runner.invoke(app, ["voices", "scan", str(turns)])
-    assert result.exit_code == 0, result.output
-    return turns
-
-
-def voices_path(turns: Path) -> Path:
-    """NAME.voices.json, beside NAME.turns.json."""
-    return turns.with_name(turns.name.removesuffix(".turns.json") + ".voices.json")
-
-
-def speakers_of(turns: Path) -> dict[str, dict[str, object]]:
-    """The voices file's speaker records, by label."""
-    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
-    records = cast("list[dict[str, object]]", stored["speakers"])
-    return {cast("str", record["label"]): record for record in records}
-
-
-def entries(folder: Path) -> list[dict[str, object]]:
-    """The library's entries, in file name order."""
-    return [
-        cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
-        for path in sorted(folder.glob("*.voice.json"))
-    ]
-
-
-def _near(items: list[object], vector: Voice) -> bool:
-    return len(items) == len(vector) and all(
-        isinstance(item, float | int) and math.isclose(item, value, abs_tol=1e-9)
-        for item, value in zip(items, vector, strict=True)
-    )
-
-
-def close(found: object, expected: float | Voice) -> bool:
-    """Whether `found` is `expected`, a number or a voice, to within rounding."""
-    if not isinstance(expected, list):
-        return isinstance(found, float | int) and math.isclose(found, expected, abs_tol=1e-9)
-    return isinstance(found, list) and _near(cast("list[object]", found), expected)
-
-
-def holds(path: Path, vector: Voice) -> bool:
-    """Whether the JSON file at `path` holds `vector`, to within rounding, anywhere."""
-
-    def found_in(node: object) -> bool:
-        if isinstance(node, dict):
-            return any(found_in(value) for value in cast("dict[str, object]", node).values())
-        if not isinstance(node, list):
-            return False
-        items = cast("list[object]", node)
-        return _near(items, vector) or any(found_in(item) for item in items)
-
-    return found_in(cast("object", json.loads(path.read_text(encoding="utf-8"))))
-
 
 _NOT_SET = (
     "SCRIBE_VOICES_DIR is not set; it names the voice library's folder, "
@@ -194,6 +57,215 @@ def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
         assert (record["segments"], record["reason"]) == (16, None)
         assert close(record["seconds"], 16 * 2.9)
         assert close(record["centroid"], voice)
+
+
+def test_scan_of_a_folder_with_one_current_and_one_stale_transcript_runs_one_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = stage(calls, "a", 2)
+    second = stage(calls, "b", 2)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(first)]).exit_code == 0
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.requests) == 1
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 1 current, 0 failed"]
+    assert voices_path(second).exists()
+
+
+def test_scan_of_a_moved_folder_reads_the_audio_beside_each_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    # The transcript's recorded audio path is absolute, and no longer exists.
+    moved = (tmp_path / "Calls").rename(tmp_path / "Moved")
+    monkeypatch.chdir(tmp_path)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", "Moved"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert voices_path(moved / turns.name).exists()
+
+
+def test_scan_reruns_a_voices_file_of_another_model_or_relabeled_turns_and_stores_split_half(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2, turns_each=31)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    first = speakers_of(turns)["Speaker 1"]
+    assert (first["segments"], close(first["split_half"], 1.0)) == (30, True)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text("utf-8")))
+    stored["model"] = "another/model@0"
+    voices_path(turns).write_text(json.dumps(stored), encoding="utf-8")
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    assert len(fake.requests) == 1
+
+    # The same boundaries under another label: the label is in the fingerprint.
+    relabeled = turns.read_text("utf-8").replace('"Speaker 1"', '"Ann"')
+    turns.write_text(relabeled, encoding="utf-8")
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    assert len(fake.requests) == 2
+    assert sorted(speakers_of(turns)) == ["Speaker 2"]
+
+
+def test_scan_of_a_merged_call_embeds_the_app_tracks_words_in_its_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    stored = cast("dict[str, object]", json.loads(turns.read_text("utf-8")))
+    source = cast("dict[str, object]", stored["source"])
+    words = cast("list[dict[str, object]]", stored["words"])
+    for word in words:
+        word["track"] = 1
+    mic = {"role": "mic", "label": "Me", "source": source, "transcript_sha256": "0" * 64}
+    app_side = {"role": "app", "source": source, "transcript_sha256": "1" * 64}
+    stored["tracks"] = [mic, app_side]
+    turns.write_text(json.dumps(stored), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.requests) == 1
+    assert sorted(speakers_of(turns)) == ["Speaker 1", "Speaker 2"]
+    stored["tracks"] = [mic, app_side, app_side]
+    turns.write_text(json.dumps(stored), encoding="utf-8")
+    voices_path(turns).unlink()
+    again = runner.invoke(app, ["voices", "scan", str(turns)])
+    assert again.stderr.splitlines()[0] == (
+        f"scribe: voices scan: {turns}: a merged transcript needs exactly one app track"
+    )
+
+
+def test_scan_stores_a_thin_label_with_its_reason_and_no_centroid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2, turns_each=5)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    record = speakers_of(turns)["Speaker 1"]
+    assert (record["segments"], record["centroid"], record["reason"]) == (5, None, "thin")
+    assert record["split_half"] is None
+
+
+def test_scan_of_audio_whose_sha_mismatches_is_one_line_and_no_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage(calls, "call", 2)
+    (calls / "call.mp3").write_bytes(b"a partly downloaded file")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: {calls / 'call.mp3'} is not the audio the transcript "
+        "was made from",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert fake.calls == []
+    assert not voices_path(turns).exists()
+
+
+def test_scan_of_an_unparsable_transcript_is_one_line_and_the_next_is_still_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    good = stage(calls, "b", 2)
+    broken = calls / "a.turns.json"
+    broken.write_text("{not json", encoding="utf-8")
+    ignored = calls / "b (2).turns.json"
+    ignored.write_text("{not json", encoding="utf-8")
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith(f"scribe: voices scan: {broken}: ")
+    assert lines[1] == "scribe: voices scan: 1 scanned, 0 current, 1 failed"
+    assert voices_path(good).exists()
+    other = tmp_path / "notes.txt"
+    other.write_text("x", encoding="utf-8")
+    refused = runner.invoke(app, ["voices", "scan", str(calls), str(other)])
+    assert refused.exit_code == 2
+    assert refused.stderr.splitlines() == [
+        f"scribe: {other} is neither a *.turns.json file nor a folder"
+    ]
+
+
+def test_scan_dry_run_lists_what_it_would_scan_and_writes_and_runs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", "--dry-run", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [str(turns)]
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 to scan, 0.03 hours of audio"]
+    assert fake.calls == []
+    assert not voices_path(turns).exists()
+
+
+def test_scan_of_a_misaligned_transcript_is_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(turns.read_text("utf-8")))
+    stored["turns"][0]["text"] = "not the words"
+    turns.write_text(json.dumps(stored), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: turn 1 is not made of the words that follow",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert fake.calls == []
+
+
+def test_scan_with_the_setting_unset_exits_2_with_the_gate_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SCRIBE_VOICES_DIR", raising=False)
+
+    result = runner.invoke(app, ["voices", "scan", str(tmp_path / "x.turns.json")])
+
+    assert result.stderr.splitlines() == [f"scribe: {_NOT_SET}"]
+    assert result.exit_code == 2
 
 
 def test_voices_without_an_absolute_library_folder_exits_2_naming_the_setting(
@@ -318,3 +390,11 @@ def test_readme_names_the_voices_setting_and_its_exit_code() -> None:
 
     assert "`SCRIBE_VOICES_DIR`" in section
     assert "exits 2" in section
+
+
+def test_readme_describes_the_scan_its_file_and_its_fields() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Name speakers from their voices", 1)[1].split("\n## ", 1)[0]
+
+    for text in ("voices scan PATH...", "NAME.voices.json", "turns_fingerprint", "--dry-run"):
+        assert text in section
