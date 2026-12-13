@@ -129,6 +129,7 @@ from scribe.voices import (
     is_conflict_copy,
     is_current,
     is_entry_name,
+    is_temporary,
     is_turns_name,
     library_dir,
     model_key,
@@ -3309,16 +3310,23 @@ def voices_name(
     _warn(f"enrolled {who} from {label} of {transcript}: {spoken}.")
 
 
-def _voices_files(folders: Sequence[Path]) -> list[Path]:
-    """Return every *.voices.json file directly in each folder, sync conflict copies included."""
+def _voices_files(folders: Sequence[Path]) -> tuple[list[Path], list[Path]]:
+    """Return every *.voices.json file directly in each folder, sync conflict copies included.
+
+    With them, the temporary files killed writes left there.
+    """
     found: list[Path] = []
+    left: list[Path] = []
     for folder in folders:
         try:
-            listed = [path for path in folder.iterdir() if path.name.endswith(".voices.json")]
-            found += sorted(path for path in listed if path.is_file())
+            listed = sorted(folder.iterdir())
+            found += [
+                path for path in listed if path.name.endswith(".voices.json") and path.is_file()
+            ]
         except OSError as exc:
             raise InputValidationError(f"cannot read {folder}: {exc}") from exc
-    return found
+        left += [path for path in listed if is_temporary(path.name)]
+    return found, left
 
 
 # A forgotten name's unit mean and vectors per model key and vector length.
@@ -3395,7 +3403,11 @@ def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[VoiceEnt
             held = NamedFile.model_validate_json(data)
         # ValueError covers pydantic's ValidationError.
         except ValueError as exc:
-            _warn(f"voices forget: kept {path.name}, which names nobody: {exc}")
+            # A write killed part way: its voice was never enrolled, and part of it is here.
+            if is_temporary(path.name):
+                paths.append(path)
+            else:
+                _warn(f"voices forget: kept {path.name}, which names nobody: {exc}")
             continue
         if fold(held.name) == folded:
             paths.append(path)
@@ -3420,8 +3432,11 @@ def voices_forget(
         if (name is None) != unnamed:
             raise InputValidationError("give exactly one of NAME and --unnamed")
         library = library_dir(os.environ)
-        files = _voices_files(folders)
+        files, left = _voices_files(folders)
         with _library_held(library):
+            # A scan writing one now fails that transcript, and a rerun writes it again.
+            for path in left:
+                path.unlink(missing_ok=True)
             if name is None:
                 cleared = _clear_centroids(files, "purged", None)
                 _warn(f"voices forget: cleared {cleared} centroids")

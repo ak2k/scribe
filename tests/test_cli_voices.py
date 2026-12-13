@@ -538,6 +538,27 @@ def test_forget_run_while_name_runs_is_refused_so_name_writes_back_no_forgotten_
     assert [path for path in tmp_path.rglob("*.json") if holds(path, axis(0))] == []
 
 
+def test_forget_deletes_the_temporaries_killed_writes_left_holding_a_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    published = calls / ".b.voices.json.3.tmp"
+    published.write_bytes(voices_path(second).read_bytes())
+    # Cut inside the vector, so it parses as nothing.
+    partial = voices / f".99.{entry.name}"
+    partial.write_bytes(entry.read_bytes()[:400])
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert (published.exists(), partial.exists()) == (False, False)
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

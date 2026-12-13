@@ -268,6 +268,11 @@ def fits(stored: VoicesFile, turns: Sequence[Turn]) -> bool:
 # A name that is not one of these is no entry: sync conflict copies and temporaries.
 _ENTRY_NAME = re.compile(r"[a-z0-9-]+\.[0-9a-f]{16}\.voice\.json")
 _ENTRY_ID_LENGTH = 16
+# What a write killed before its rename leaves: write_entry's temporary, and the
+# voices file's from cli._new_sibling.
+_TEMPORARY = re.compile(
+    r"\.[0-9]+\.[a-z0-9-]+\.[0-9a-f]{16}\.voice\.json|\..+\.voices\.json\.[0-9.]+\.tmp"
+)
 # No name is applied to a voice scoring below this, so a forget that clears every centroid
 # at or above it leaves none that would be named the forgotten person.
 FORGET_CUT = 0.60
@@ -356,7 +361,7 @@ def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
     # PydanticSerializationError, a ValueError, on a file name UTF-8 cannot encode.
     except ValueError as exc:
         raise InputValidationError(f"cannot write {name}: {exc}") from exc
-    # Named like an entry, so a forget run after a killed write deletes it as well.
+    # A forget deletes it, so a write killed part way leaves no part of the voice.
     temporary = folder / f".{os.getpid()}.{name}"
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
@@ -373,6 +378,11 @@ def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
 def is_entry_name(name: str) -> bool:
     """Whether `name` is SLUG.ID.voice.json, as no conflict copy or temporary file is."""
     return _ENTRY_NAME.fullmatch(name) is not None
+
+
+def is_temporary(name: str) -> bool:
+    """Whether `name` is a temporary file of an entry or a voices file, as a killed write leaves."""
+    return _TEMPORARY.fullmatch(name) is not None
 
 
 def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
