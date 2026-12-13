@@ -393,6 +393,29 @@ def test_name_and_show_refuse_a_voices_file_whose_transcript_was_relabeled_since
     assert voices_path(turns).read_bytes() == kept
 
 
+def test_name_refuses_a_short_centroid_and_a_rerun_whose_entry_holds_another_vector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    kept = voices_path(turns).read_bytes()
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    damaged = cast("dict[str, object]", json.loads(entry.read_bytes()))
+    entry.write_text(json.dumps({**damaged, "vector": []}), encoding="utf-8")
+    voices_path(turns).write_bytes(kept)
+    rerun = _name(turns, "Speaker 1", "Bob")
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(kept))
+    stored["speakers"][1]["centroid"] = [1.0]
+    voices_path(turns).write_text(json.dumps(stored), encoding="utf-8")
+
+    short = _name(turns, "Speaker 2", "Carol")
+
+    assert (rerun.exit_code, short.exit_code) == (2, 2), (rerun.output, short.output)
+    assert [path.name for path in voices.iterdir()] == [entry.name]
+    assert close(speakers_of(turns)["Speaker 1"]["centroid"], axis(0))
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

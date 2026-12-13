@@ -3201,18 +3201,14 @@ def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
 
 
 def _is_entry_of(path: Path, entry: VoiceEntry) -> bool:
-    """Whether `path` holds an entry of `entry`'s name, recording, label and model."""
+    """Whether `path` holds `entry`, but for when and where it was written."""
     try:
         held = VoiceEntry.model_validate_json(read_regular_bytes(path, "the entry"))
     # ValueError covers pydantic's ValidationError.
     except (AppError, ValueError):
         return False
-    return (fold(held.name), held.source.audio_sha256, held.source.label, held.model) == (
-        fold(entry.name),
-        entry.source.audio_sha256,
-        entry.source.label,
-        entry.model,
-    )
+    written = {"enrolled_at", "host"}
+    return held.model_dump(exclude=written) == entry.model_dump(exclude=written)
 
 
 @voices_app.command(name="name")
