@@ -229,6 +229,37 @@ def test_forget_clears_a_conflict_copy_and_unnamed_clears_every_stored_centroid(
     assert (record["centroid"], record["reason"]) == (None, "purged")
 
 
+def test_forget_clears_at_the_cut_in_conflict_copies_and_only_in_files_of_the_entrys_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    near = blend((0, 0.65), (5, math.sqrt(1 - 0.65**2)))
+    far = blend((0, 0.55), (6, math.sqrt(1 - 0.55**2)))
+    second = scanned(calls, "b", [near, far], monkeypatch)
+    other = scanned(calls, "c", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    copy = voices_path(second).with_name("b (1).voices.json")
+    copy.write_bytes(voices_path(second).read_bytes())
+    stored = cast("dict[str, object]", json.loads(voices_path(other).read_text(encoding="utf-8")))
+    model = json.dumps({**stored, "model": "pyannote/other@v9"})
+    voices_path(other).write_text(model, encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    for path in (voices_path(second), copy):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        cleared, kept = cast("list[dict[str, object]]", data["speakers"])
+        assert (cleared["centroid"], cleared["reason"]) == (None, "forgotten"), path.name
+        assert close(kept["centroid"], far), path.name
+        assert kept["reason"] is None
+    record = speakers_of(other)["Speaker 1"]
+    assert close(record["centroid"], axis(0))
+    assert record["reason"] is None
+
+
 def test_show_prints_each_record_with_its_state_and_leaves_out_its_own_recordings_entries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
