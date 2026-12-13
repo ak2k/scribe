@@ -140,6 +140,7 @@ from scribe.voices import (
     person_name,
     prototypes,
     read_entries,
+    slug,
     speaker_number,
     speaker_record,
     this_host,
@@ -3166,7 +3167,11 @@ def _scan_mic(
 
 
 def _self_entry_file(entry: VoiceEntry) -> str | None:
-    """The library file of a self entry of `entry`'s name, recording and model, as renamed."""
+    """The library file of a self entry of `entry`'s recording and model, as renamed.
+
+    Its name is matched as its file name is made, by slug: a name with the same slug is
+    given the same file name.
+    """
     # Quiet: the scan reads the library only to find this entry, and `list` names a damaged file.
     found = read_entries(library_dir(os.environ), lambda _: None)
     return next(
@@ -3174,7 +3179,7 @@ def _self_entry_file(entry: VoiceEntry) -> str | None:
             file_name
             for file_name, held in found
             if held.kind == "self"
-            and fold(held.name) == fold(entry.name)
+            and slug(held.name) == slug(entry.name)
             and held.source.audio_sha256 == entry.source.audio_sha256
             and held.model == entry.model
             and len(held.vector) == held.dimension == DIMENSION
