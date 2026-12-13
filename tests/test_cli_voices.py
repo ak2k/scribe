@@ -154,12 +154,26 @@ def test_name_reruns_after_a_failure_between_its_two_writes_without_a_second_fil
     swap(monkeypatch, fake)
     assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
     assert fake.requests == []
-    # The same name taken by a file that does not parse: kept as it is, never rewritten.
+
+
+def test_name_refuses_a_file_at_the_entry_name_that_is_not_its_entry_and_keeps_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    kept = voices_path(turns).read_bytes()
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
     voices_path(turns).write_bytes(kept)
     (taken,) = voices.glob("*.voice.json")
     taken.write_text("{", encoding="utf-8")
-    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+
+    result = _name(turns, "Speaker 1", "Bob")
+
+    assert result.exit_code == 2, result.output
     assert taken.read_text(encoding="utf-8") == "{"
+    record = speakers_of(turns)["Speaker 1"]
+    assert close(record["centroid"], axis(0))
+    assert (record["reason"], record["named"]) == (None, None)
 
 
 def test_list_prints_one_line_per_name_in_casefold_order_and_leaves_out_a_conflict_copy(

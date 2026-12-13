@@ -3199,6 +3199,21 @@ def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
     _publish(path, stored.model_dump_json(indent=2) + "\n")
 
 
+def _is_entry_of(path: Path, entry: VoiceEntry) -> bool:
+    """Whether `path` holds an entry of `entry`'s name, recording, label and model."""
+    try:
+        held = VoiceEntry.model_validate_json(read_regular_bytes(path, "the entry"))
+    # ValueError covers pydantic's ValidationError.
+    except (AppError, ValueError):
+        return False
+    return (fold(held.name), held.source.audio_sha256, held.source.label, held.model) == (
+        fold(entry.name),
+        entry.source.audio_sha256,
+        entry.source.label,
+        entry.model,
+    )
+
+
 @voices_app.command(name="name")
 def voices_name(
     transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
@@ -3248,7 +3263,13 @@ def voices_name(
             host=this_host(),
         )
         # An entry already at the name is this rerun's: it is kept, never rewritten.
-        file_name, _ = write_entry(folder, entry)
+        file_name, wrote = write_entry(folder, entry)
+        # Anything else there would leave the cleared centroid with no readable copy.
+        if not wrote and not _is_entry_of(folder / file_name, entry):
+            raise InputValidationError(
+                f"{folder / file_name} exists and is no entry of {who} from {label} "
+                "of this recording; nothing was changed"
+            )
         named = VoicesNamed(name=who, by="enrolled", entry=file_name)
         cleared = record.model_copy(update={"centroid": None, "reason": "named", "named": named})
         speakers = [cleared if each.label == label else each for each in stored.speakers]
