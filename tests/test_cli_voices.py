@@ -678,6 +678,22 @@ def test_forget_in_the_library_folder_takes_no_voices_file_there_for_an_entry(
     assert result.stderr.count("\n") == 1, result.stderr
 
 
+def test_forget_deletes_no_entry_while_a_voices_file_does_not_parse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    path = voices_path(scanned(calls, "b", [axis(2), axis(0)], monkeypatch))
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    path.write_bytes(path.read_bytes()[:-3])
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert len(entries(voices)) == 1
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

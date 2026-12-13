@@ -3395,11 +3395,12 @@ def _clear_centroids(
 ) -> int:
     """Null each centroid `_forgets` picks in `files`; return how many it nulled.
 
-    A file that does not parse is one stderr line and is skipped.
+    Clearing all, a file that does not parse is one stderr line and is skipped.
 
     Raises:
-        InputValidationError: A file cannot be read; the forget deletes no entry, so
-            a rerun still finds what it would clear.
+        InputValidationError: A file cannot be read, or does not parse while
+            clearing a name's voice; the forget deletes no entry, so a rerun
+            still finds what it would clear.
     """
     cleared = 0
     for path in files:
@@ -3408,6 +3409,8 @@ def _clear_centroids(
             stored = VoicesFile.model_validate_json(data)
         # ValueError covers pydantic's ValidationError.
         except ValueError as exc:
+            if cuts is not None:
+                raise InputValidationError(f"{path} is not a voices file: {exc}") from exc
             _warn(f"voices forget: skipped {path}: {exc}")
             continue
         speakers = [
