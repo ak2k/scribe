@@ -665,6 +665,19 @@ def test_name_rerun_finishes_with_its_entry_after_a_rename_of_it_or_the_transcri
     assert speakers_of(moved)["Speaker 1"]["named"] == named
 
 
+def test_forget_in_the_library_folder_takes_no_voices_file_there_for_an_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(voices, "a", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(voices)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.count("\n") == 1, result.stderr
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

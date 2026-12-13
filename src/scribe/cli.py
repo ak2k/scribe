@@ -3225,11 +3225,17 @@ def _library_held(folder: Path) -> Generator[None]:
 
 
 def _library_files(folder: Path) -> list[Path]:
-    """Return each regular file in `folder` named *.voice*.json, entry files first."""
+    """Return each regular file in `folder` named *.voice*.json but *.voices.json, entries first.
+
+    A scan's voices files are in it when it is also a folder of transcripts.
+    """
     return [
         path
         for path in sorted(folder.iterdir(), key=lambda each: (not is_entry_name(each.name), each))
-        if ".voice" in path.name and path.name.endswith(".json") and path.is_file()
+        if ".voice" in path.name
+        and path.name.endswith(".json")
+        and not path.name.endswith(".voices.json")
+        and path.is_file()
     ]
 
 
