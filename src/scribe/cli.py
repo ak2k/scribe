@@ -3236,6 +3236,9 @@ def voices_name(
             raise InputValidationError(f"{label} has no stored voice in {target}")
         for _, held in read_entries(folder, _warn):
             if fold(held.name) != fold(who):
+                # A run stopped before its voices file write leaves the centroid stored.
+                if held.model == stored.model and held.vector == record.centroid:
+                    raise InputValidationError(f"{label} is already enrolled as {held.name}")
                 continue
             if unicodedata.normalize("NFC", held.name) != who:
                 raise InputValidationError(

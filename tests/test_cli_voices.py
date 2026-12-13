@@ -416,6 +416,22 @@ def test_name_refuses_a_short_centroid_and_a_rerun_whose_entry_holds_another_vec
     assert close(speakers_of(turns)["Speaker 1"]["centroid"], axis(0))
 
 
+def test_name_refuses_a_voice_an_interrupted_run_enrolled_under_another_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    kept = voices_path(turns).read_bytes()
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    voices_path(turns).write_bytes(kept)
+
+    result = _name(turns, "Speaker 1", "Robert")
+
+    assert result.exit_code == 2, result.output
+    assert [entry["name"] for entry in entries(voices)] == ["Bob"]
+    assert close(speakers_of(turns)["Speaker 1"]["centroid"], axis(0))
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
