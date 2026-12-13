@@ -9,11 +9,11 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from scribe.attribution import unit
 from scribe.cleanup import read_regular_bytes
-from scribe.diarizer import MODEL, REVISION
+from scribe.diarizer import DIMENSION, MODEL, REVISION
 from scribe.errors import AppError, InputValidationError
 
 if TYPE_CHECKING:
@@ -94,7 +94,7 @@ class VoicesSpeaker(BaseModel):
     segments: int
     seconds: float
     split_half: float | None
-    centroid: list[float] | None
+    centroid: list[FiniteFloat] | None
     reason: Literal["thin"] | None
     intervals: list[tuple[float, float]]
 
@@ -221,11 +221,23 @@ def speaker_record(
 
 
 def is_current(path: Path, turns: Sequence[Turn]) -> bool:
-    """Whether the voices file at `path` parses, has this model key and these turns' fingerprint."""
+    """Whether the voices file at `path` parses, has this model key and these turns' fingerprint.
+
+    Its centroids must have DIMENSION values each, as every vector the worker gives does.
+    """
     try:
         # Not read_bytes: opening a FIFO with no writer would wait forever.
         stored = VoicesFile.model_validate_json(read_regular_bytes(path, "the voices file"))
     # ValueError covers pydantic's ValidationError: a file of another shape is stale.
     except (AppError, ValueError):
         return False
-    return stored.model == model_key() and stored.turns_fingerprint == turns_fingerprint(turns)
+    sized = stored.dimension == DIMENSION and all(
+        len(speaker.centroid) == DIMENSION
+        for speaker in stored.speakers
+        if speaker.centroid is not None
+    )
+    return (
+        sized
+        and stored.model == model_key()
+        and stored.turns_fingerprint == turns_fingerprint(turns)
+    )

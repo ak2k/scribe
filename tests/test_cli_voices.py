@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import signal
 import stat
@@ -168,6 +169,36 @@ def test_scan_reruns_a_voices_file_holding_a_label_the_scan_never_writes(
     assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
     assert len(fake.requests) == 1
     assert sorted(speakers_of(turns)) == ["Speaker 1", "Speaker 2"]
+
+
+@pytest.mark.parametrize(
+    ("dimension", "length", "first"),
+    [
+        pytest.param(256, 1, 1.0, id="short-centroid"),
+        pytest.param(256, 256, math.nan, id="non-finite-value"),
+        pytest.param(128, 256, 1.0, id="another-dimension"),
+    ],
+)
+def test_scan_reruns_a_voices_file_holding_a_centroid_the_worker_never_gives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dimension: int, length: int, first: float
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text("utf-8")))
+    record = cast("list[dict[str, list[float]]]", stored["speakers"])[0]
+    stored["dimension"] = dimension
+    record["centroid"] = [first, *record["centroid"][1:]][:length]
+    voices_path(turns).write_text(json.dumps(stored), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert len(fake.requests) == 1
+    assert close(speakers_of(turns)["Speaker 1"]["centroid"], axis(0))
 
 
 def test_scan_of_a_merged_call_embeds_the_app_tracks_words_in_its_recording(
