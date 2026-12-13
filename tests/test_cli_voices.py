@@ -356,6 +356,23 @@ def test_each_new_command_without_the_setting_exits_2_with_the_scan_message(
         assert _NOT_SET in result.stderr
 
 
+def test_forget_leaves_a_voices_file_holding_a_number_json_cannot_hold_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    path = voices_path(scanned(calls, "a", [axis(0), axis(1)], monkeypatch))
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(path.read_bytes()))
+    stored["speakers"][0]["seconds"] = 7.25
+    path.write_text(json.dumps(stored, indent=2).replace("7.25", "1e309"), encoding="utf-8")
+    written = path.read_bytes()
+
+    result = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert path.read_bytes() == written
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

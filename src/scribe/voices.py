@@ -107,11 +107,12 @@ class VoicesSpeaker(BaseModel):
     # Only the labels a scan writes: a file holding a name is not a scan's, so it is stale.
     label: str = Field(pattern=r"^Speaker (0|[1-9][0-9]*)$")
     segments: int
-    seconds: float
-    split_half: float | None
+    # Finite, as every number here is: JSON holds no infinity, so a rewrite would write null.
+    seconds: FiniteFloat
+    split_half: FiniteFloat | None
     centroid: list[FiniteFloat] | None
     reason: Literal["thin", "named", "forgotten", "purged"] | None
-    intervals: list[tuple[float, float]]
+    intervals: list[tuple[FiniteFloat, FiniteFloat]]
     named: VoicesNamed | None = None
 
 
@@ -276,7 +277,7 @@ class VoiceSource(BaseModel):
     transcript: str
     audio_sha256: str
     label: str
-    intervals: list[tuple[float, float]]
+    intervals: list[tuple[FiniteFloat, FiniteFloat]]
 
 
 class VoiceEntry(BaseModel):
@@ -291,7 +292,7 @@ class VoiceEntry(BaseModel):
     package: str
     dimension: int
     vector: list[FiniteFloat]
-    seconds: float
+    seconds: FiniteFloat
     segments: int
     source: VoiceSource
     enrolled_at: str
