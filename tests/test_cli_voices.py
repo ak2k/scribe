@@ -88,11 +88,14 @@ def _call_audio(folder: Path, name: str) -> Source:
     return Source(kind="audio", ref=str(audio), sha256=digest)
 
 
-def stage_call(folder: Path, name: str, far: int, *, turns_each: int = TURNS_EACH) -> Path:
+def stage_call(
+    folder: Path, name: str, far: int, *, turns_each: int = TURNS_EACH, me: str | None = None
+) -> Path:
     """Merge a mic side and an app side of `far` speakers into NAME.json, then run turns.
 
     The mic and app speakers 0 to `far` - 1 take turns in that rotation, so the
-    list `hearing` is given starts with the mic's voice. Returns NAME.turns.json.
+    list `hearing` is given starts with the mic's voice. `me` is merge's --me when
+    given. Returns NAME.turns.json.
     """
     folder.mkdir(parents=True, exist_ok=True)
     seats = far + 1
@@ -121,6 +124,7 @@ def stage_call(folder: Path, name: str, far: int, *, turns_each: int = TURNS_EAC
             str(folder / f"{name} app.json"),
             "--out",
             str(merged),
+            *([] if me is None else ["--me", me]),
         ],
     )
     assert result.exit_code == 0, result.output
@@ -301,6 +305,37 @@ def test_list_never_leaves_out_an_entry_of_a_kind_it_does_not_print(
     result = runner.invoke(app, ["voices", "list"])
 
     assert "Pat" in result.stdout or "'guest'" in str(result.exception), result.output
+
+
+@pytest.mark.parametrize("me", ["", "  ", "Smith, Ann"])
+def test_a_mic_label_name_would_refuse_as_a_person_runs_no_mic_worker_and_enrolls_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, me: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2, me=me)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.requests) == 1
+    assert entries(voices) == []
+
+
+def test_a_padded_mic_label_enrolls_a_self_entry_that_forget_of_that_label_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2, me=" Ann ")
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+
+    result = runner.invoke(app, ["voices", "forget", " Ann ", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert entries(voices) == []
 
 
 def test_forget_removes_every_entry_for_the_name_and_leaves_no_copy_of_its_vectors(

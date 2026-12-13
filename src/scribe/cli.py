@@ -3115,6 +3115,12 @@ def _scan_mic(
     label = track.label
     if label is None:
         return None
+    # The entry is found by its name as `name` and `forget` take a PERSON, so a label
+    # that rule refuses, such as an empty one, enrolls nothing.
+    try:
+        name = person_name(label)
+    except InputValidationError:
+        return None
     numbers = [0 if word.track == mic else None for word in transcript.words]
     segments = attribution.centroid_segments(transcript.words, numbers)
     order = attribution.shuffled(segments)
@@ -3137,7 +3143,7 @@ def _scan_mic(
         return thin, None
     entry = VoiceEntry(
         schema_version=1,
-        name=label,
+        name=name,
         kind="self",
         model=model_key(),
         package=f"{PACKAGE} {VERSION}",
@@ -3151,7 +3157,7 @@ def _scan_mic(
         enrolled_at=now(),
         host=this_host(),
     )
-    file_name = entry_file_name(label, sha256, entry.model, entry.kind)
+    file_name = entry_file_name(name, sha256, entry.model, entry.kind)
     held = VoicesMic(
         label=label, segments=record.segments, seconds=record.seconds, entry=file_name, reason=None
     )

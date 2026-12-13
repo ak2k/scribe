@@ -206,8 +206,9 @@ A merged call with exactly one labeled mic track is also scanned on the mic
 side: the mic's words make segments by the same rules, a second embed-only
 worker run reads the first 30 of them in shuffled order from the mic
 recording (sha256 checked before decode), and with 15 or more vectors the scan
-writes a `kind: "self"` entry named after the mic track's label (`Me` by
-default) to the library. Only a merged call is used because there the mic is
+writes a `kind: "self"` entry named after the mic track's label, trimmed (`Me`
+by default), to the library; a label `name` would refuse as a PERSON, such as
+an empty one, enrolls nothing. Only a merged call is used because there the mic is
 the operator. The id is the first 16 hex digits of the sha256 of `self`, the
 mic audio's sha256 and the model key, so a rescan writes no second entry. The
 voices file gains `mic`: `label`, `segments`, `seconds`, `entry` (the entry's
