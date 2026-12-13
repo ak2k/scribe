@@ -3437,7 +3437,7 @@ def _clear_centroids(
 
 
 def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[HeldVoice]]:
-    """Return each file in `folder` named *.voice*.json whose `name` folds to `folded`.
+    """Return each `_library_files` file whose `name` folds to `folded` or is a broken temporary.
 
     With it, the entries among those files, an entry file before its conflict copies:
     a copy may hold the only vector a scanned centroid repeats.
