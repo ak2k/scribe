@@ -127,6 +127,7 @@ from scribe.voices import (
     fold,
     is_conflict_copy,
     is_current,
+    is_entry_name,
     is_turns_name,
     library_dir,
     model_key,
@@ -3345,22 +3346,29 @@ def _clear_centroids(
     return cleared
 
 
-def _delete_entries(folder: Path, folded: str) -> int:
-    """Delete each file in `folder` named *.voice*.json whose `name` folds to `folded`."""
-    deleted = 0
-    for path in sorted(folder.iterdir()):
+def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[VoiceEntry]]:
+    """Return each file in `folder` named *.voice*.json whose `name` folds to `folded`.
+
+    With it, the entries among those files, an entry file before its conflict copies:
+    a copy may hold the only vector a scanned centroid repeats.
+    """
+    paths: list[Path] = []
+    found: list[VoiceEntry] = []
+    for path in sorted(folder.iterdir(), key=lambda each: (not is_entry_name(each.name), each)):
         if ".voice" not in path.name or not path.name.endswith(".json"):
             continue
         try:
-            held = NamedFile.model_validate_json(read_regular_bytes(path, "the entry"))
+            data = read_regular_bytes(path, "the entry")
+            held = NamedFile.model_validate_json(data)
         # ValueError covers pydantic's ValidationError.
         except (AppError, ValueError) as exc:
             _warn(f"voices forget: kept {path.name}, which names nobody: {exc}")
             continue
         if fold(held.name) == folded:
-            path.unlink()
-            deleted += 1
-    return deleted
+            paths.append(path)
+            with suppress(ValueError):
+                found.append(VoiceEntry.model_validate_json(data))
+    return paths, found
 
 
 @voices_app.command(name="forget")
@@ -3384,15 +3392,22 @@ def voices_forget(
             cleared = _clear_centroids(files, "purged", None)
             _warn(f"voices forget: cleared {cleared} centroids")
             return
-        folded = fold(name.strip())
+        paths, found = _entries_named(library, fold(name.strip()))
         # Keyed by the vector's length too: only vectors of one length average.
-        grouped: dict[tuple[str, int], list[list[float]]] = {}
-        for _, entry in read_entries(library, _warn):
-            if fold(entry.name) == folded:
-                grouped.setdefault((entry.model, len(entry.vector)), []).append(entry.vector)
-        cuts = {key: (unit_mean(vectors), vectors) for key, vectors in grouped.items()}
+        grouped: dict[tuple[str, int], tuple[list[list[float]], list[list[float]]]] = {}
+        seen: set[tuple[str, str]] = set()
+        for entry in found:
+            averaged, every = grouped.setdefault((entry.model, len(entry.vector)), ([], []))
+            every.append(entry.vector)
+            # An entry and its conflict copies are one enrollment in the mean.
+            if (entry.source.audio_sha256, entry.model) not in seen:
+                seen.add((entry.source.audio_sha256, entry.model))
+                averaged.append(entry.vector)
+        cuts = {key: (unit_mean(averaged), every) for key, (averaged, every) in grouped.items()}
         cleared = _clear_centroids(files, "forgotten", cuts)
-        deleted = _delete_entries(library, folded)
+        for path in paths:
+            path.unlink()
+        deleted = len(paths)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
     _warn(

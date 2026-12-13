@@ -370,6 +370,11 @@ def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
     return name, True
 
 
+def is_entry_name(name: str) -> bool:
+    """Whether `name` is SLUG.ID.voice.json, as no conflict copy or temporary file is."""
+    return _ENTRY_NAME.fullmatch(name) is not None
+
+
 def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
     """Return the library's entries with their file names, one per (name, recording, model).
 
@@ -378,7 +383,7 @@ def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, V
     """
     kept: dict[tuple[str, str, str], tuple[str, VoiceEntry]] = {}
     for path in sorted(folder.iterdir()):
-        if _ENTRY_NAME.fullmatch(path.name) is None:
+        if not is_entry_name(path.name):
             continue
         try:
             entry = VoiceEntry.model_validate_json(read_regular_bytes(path, "the entry"))

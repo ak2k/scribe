@@ -450,6 +450,34 @@ def test_forget_clears_an_exact_copy_of_one_entry_that_the_mean_scores_below_the
     assert close(speakers_of(fourth)["Speaker 1"]["centroid"], axis(4))
 
 
+def test_forget_counts_each_conflict_copied_entry_once_and_one_left_only_as_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for name, voice in [("a", axis(0)), ("b", axis(1))]:
+        turns = scanned(calls, name, [voice, axis(2)], monkeypatch)
+        assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    # 0.64 against the mean of a and b; 0.40 were a's entry counted twice.
+    near = blend((1, 0.9), (3, math.sqrt(1 - 0.9**2)))
+    third = scanned(calls, "c", [axis(4), near], monkeypatch)
+    for entry in voices.glob("*.voice.json"):
+        copy = entry.with_name(entry.name.replace(".voice.json", " (1).voice.json"))
+        held = cast("dict[str, dict[str, str]]", json.loads(entry.read_bytes()))
+        if held["source"]["transcript"] == "b.voices.json":
+            entry.rename(copy)
+        else:
+            copy.write_bytes(entry.read_bytes())
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert list(voices.iterdir()) == []
+    record = speakers_of(third)["Speaker 2"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+    assert close(speakers_of(third)["Speaker 1"]["centroid"], axis(4))
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
