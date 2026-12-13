@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, NoReturn, cast
+from typing import TYPE_CHECKING, NamedTuple, NoReturn, assert_never, cast
 
 import typer
 from pydantic import ValidationError
@@ -46,7 +46,7 @@ from scribe.cleanup import (
 )
 from scribe.coverage import describe, fill_holes, moved, possible_drop
 from scribe.curated import fill_ranges, read_front, render_curated
-from scribe.diarizer import MODEL, PACKAGE, REVISION, VERSION, PyannoteDiarizer
+from scribe.diarizer import DIMENSION, MODEL, PACKAGE, REVISION, VERSION, PyannoteDiarizer
 from scribe.disputes import (
     clips_directory,
     cut_clips,
@@ -110,7 +110,20 @@ from scribe.turns import (
     word_speakers,
 )
 from scribe.vocab import TermsFile
-from scribe.voices import library_dir
+from scribe.voices import (
+    VoicesAudio,
+    VoicesFile,
+    align,
+    is_conflict_copy,
+    is_current,
+    is_turns_name,
+    library_dir,
+    model_key,
+    speaker_number,
+    speaker_record,
+    turns_fingerprint,
+    voices_path,
+)
 from scribe.vote import first_decrease, vote_transcripts
 from scribe.writers import to_markdown, to_srt, to_vtt
 from scribe.xai_stt import (
@@ -139,6 +152,7 @@ if TYPE_CHECKING:
     from scribe.schema import Word
     from scribe.speakers import Relabeling
     from scribe.tracks import Merged
+    from scribe.voices import VoicesSpeaker
 
 # Enough of a stderr line to act on without pasting a whole transcript into it.
 _MISSING_SHOWN = 10
@@ -2959,6 +2973,142 @@ def voices_group(ctx: typer.Context) -> None:
         _fail(exc)
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
+
+
+def _scan_transcripts(paths: Sequence[Path]) -> list[Path]:
+    """Expand each PATH into the *.turns.json files it names; a folder lists its own, sorted.
+
+    Raises:
+        InputValidationError: A PATH is neither a *.turns.json file nor a folder, or
+            cannot be read.
+    """
+    found: list[Path] = []
+    for path in paths:
+        try:
+            if path.is_dir():
+                found += sorted(
+                    child
+                    for child in path.iterdir()
+                    if is_turns_name(child.name)
+                    and not is_conflict_copy(child.name)
+                    and child.is_file()
+                )
+            elif is_turns_name(path.name) and path.is_file():
+                found.append(path)
+            else:
+                raise InputValidationError(f"{path} is neither a *.turns.json file nor a folder")
+        except OSError as exc:
+            raise InputValidationError(f"cannot read {path}: {exc}") from exc
+    return list(dict.fromkeys(found))
+
+
+def _scan_audio(source: Source, turns_path: Path) -> tuple[Path, str]:
+    """Return the transcript's audio and its sha256, checked before any decode."""
+    match source.kind:
+        case "audio":
+            pass
+        case "krisp" | "other":
+            raise InputValidationError("the transcript names no source audio")
+        case _:
+            assert_never(source.kind)
+    if source.sha256 is None:
+        raise InputValidationError("the source audio has no recorded sha256")
+    named = Path(source.ref)
+    # A folder moved since transcription still holds its audio beside the transcript.
+    path = named if named.is_absolute() and named.exists() else turns_path.parent / named.name
+    if not path.exists():
+        raise InputValidationError(f"the source audio {named.name} is not found")
+    return _source_audio(source, path), source.sha256
+
+
+def _scan_one(turns_path: Path, transcript: Transcript) -> None:
+    """Embed `transcript`'s unnamed speakers and write NAME.voices.json beside it."""
+    if not transcript.words:
+        raise InputValidationError("the transcript has no words")
+    labels = align(transcript.turns, transcript.words)
+    scope = _pass_scope(transcript)
+    if scope is None:
+        raise InputValidationError("a merged transcript needs exactly one app track")
+    words = [transcript.words[index] for index in scope.held]
+    numbers = [speaker_number(labels[index]) for index in scope.held]
+    audio, sha256 = _scan_audio(scope.source, turns_path)
+    segments = attribution.centroid_segments(words, numbers)
+    order = attribution.shuffled(segments)
+    present = sorted({number for number in numbers if number is not None})
+    taken = {
+        number: [
+            (segments[index].start, segments[index].end)
+            for index in order.get(number, ())[: attribution.CENTROID_SEGMENTS]
+        ]
+        for number in present
+    }
+    intervals = [interval for number in present for interval in taken[number]]
+    embeddings: Sequence[Sequence[float] | None] = ()
+    device = "none"
+    if intervals:
+        diarization = PyannoteDiarizer().diarize(audio, intervals, timeline=False)
+        embeddings, device = diarization.embeddings, diarization.device
+    speakers: list[VoicesSpeaker] = []
+    at = 0
+    for number in present:
+        count = len(taken[number])
+        record = speaker_record(f"Speaker {number}", taken[number], embeddings[at : at + count])
+        speakers.append(record)
+        at += count
+    stored = VoicesFile(
+        model=model_key(),
+        package=f"{PACKAGE} {VERSION}",
+        dimension=DIMENSION,
+        device=device,
+        audio=VoicesAudio(ref=str(audio.absolute()), sha256=sha256),
+        turns_fingerprint=turns_fingerprint(transcript.turns),
+        speakers=speakers,
+    )
+    _write_artifact(voices_path(turns_path), stored.model_dump_json(indent=2) + "\n")
+
+
+@voices_app.command(name="scan")
+def voices_scan(
+    paths: list[Path] = typer.Argument(
+        ..., metavar="PATH...", help="A *.turns.json file, or a folder of them."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="List the transcripts it would scan; run and write nothing."
+    ),
+) -> None:
+    """Write NAME.voices.json beside each NAME.turns.json: each unnamed speaker's voice.
+
+    A transcript whose voices file has this model and these turns is current and
+    skipped without reading its audio. A transcript that fails is one stderr
+    line, and the scan goes on; the exit is 0.
+    """
+    try:
+        transcripts = _scan_transcripts(paths)
+    except AppError as exc:
+        _fail(exc)
+    scanned = current = failed = 0
+    hours = 0.0
+    for turns_path in transcripts:
+        try:
+            transcript = Transcript.load(turns_path)
+            if is_current(voices_path(turns_path), transcript.turns):
+                current += 1
+            elif dry_run:
+                typer.echo(str(turns_path))
+                scanned += 1
+                last = transcript.words[-1].end if transcript.words else 0.0
+                hours += (last if transcript.duration is None else transcript.duration) / 3600
+            else:
+                _scan_one(turns_path, transcript)
+                scanned += 1
+        # OSError too: a stat of the audio or the write of the voices file can fail.
+        except (AppError, OSError) as exc:
+            failed += 1
+            _warn(f"voices scan: {turns_path}: {exc}")
+    if dry_run:
+        _warn(f"voices scan: {scanned} to scan, {hours:.2f} hours of audio")
+    else:
+        _warn(f"voices scan: {scanned} scanned, {current} current, {failed} failed")
 
 
 @app.command(name="call-watch")
