@@ -302,6 +302,27 @@ def test_show_scores_no_record_of_a_voices_file_made_by_another_model(
     assert lines[1].startswith("Speaker 2: 46.4 s, 16 segments, unnamed; top none; ")
 
 
+def test_list_and_show_leave_out_an_entry_of_another_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = entries(voices)
+    zed = json.dumps({**entry, "name": "Zed", "model": "pyannote/other@v9"})
+    (voices / "zed.0123456789abcdef.voice.json").write_text(zed, encoding="utf-8")
+
+    listed = runner.invoke(app, ["voices", "list"])
+    shown = runner.invoke(app, ["voices", "show", str(second)])
+
+    assert listed.exit_code == 0, listed.output
+    assert listed.stdout.splitlines() == ["Bob: 1 entry, 46.4 s of speech"]
+    assert shown.exit_code == 0, shown.output
+    assert "; top Bob 1.00; " in shown.stdout.splitlines()[0]
+
+
 def test_each_new_command_without_the_setting_exits_2_with_the_scan_message(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
