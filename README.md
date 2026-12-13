@@ -191,8 +191,8 @@ scribe voices scan Calls/ [--dry-run]
 ("Speaker N") of a `*.turns.json` file, or of each one directly inside a folder
 (sync conflict copies like `call (2).turns.json` are skipped), and writes
 `NAME.voices.json` beside it; a PATH that is neither exits 2. The audio is the
-transcript's recorded path, or the file of that name beside the transcript, and
-must match its recorded sha256. The file holds the model key, the audio's path
+transcript's recorded path when that is absolute and exists, else the file of
+that name beside the transcript, and must match its recorded sha256. The file holds the model key, the audio's path
 and sha256, the `turns_fingerprint` and, per label, `segments`, `seconds`,
 `intervals`, a `centroid` (null with `reason: "thin"` below 15 segments) and
 `split_half`, a flag that the label may hold two voices when low. A file with
