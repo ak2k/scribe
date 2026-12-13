@@ -583,6 +583,28 @@ def test_forget_reads_the_voice_of_an_entry_holding_a_field_it_does_not_know_and
     assert voiceless.exists()
 
 
+def test_forget_averages_an_intact_conflict_copy_of_an_entry_whose_vector_is_cut_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [blend((0, 0.8), (5, 0.6)), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    entry.with_name(entry.name.replace(".voice.json", " (1).voice.json")).write_bytes(
+        entry.read_bytes()
+    )
+    held = cast("dict[str, object]", json.loads(entry.read_bytes()))
+    entry.write_text(json.dumps({**held, "vector": []}), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    record = speakers_of(second)["Speaker 1"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

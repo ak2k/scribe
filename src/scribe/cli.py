@@ -3447,16 +3447,16 @@ def voices_forget(
                 return
             paths, found = _entries_named(library, fold(name.strip()))
             # Keyed by the vector's length too: only vectors of one length average.
-            grouped: dict[tuple[str, int], tuple[list[list[float]], list[list[float]]]] = {}
-            seen: set[tuple[str, str]] = set()
+            grouped: dict[tuple[str, int], tuple[dict[str, list[float]], list[list[float]]]] = {}
             for entry in found:
-                averaged, every = grouped.setdefault((entry.model, len(entry.vector)), ([], []))
+                averaged, every = grouped.setdefault((entry.model, len(entry.vector)), ({}, []))
                 every.append(entry.vector)
-                # An entry and its conflict copies are one enrollment in the mean.
-                if (entry.source.audio_sha256, entry.model) not in seen:
-                    seen.add((entry.source.audio_sha256, entry.model))
-                    averaged.append(entry.vector)
-            cuts = {key: (unit_mean(averaged), every) for key, (averaged, every) in grouped.items()}
+                # An entry and its conflict copies of one length are one enrollment in the mean.
+                averaged.setdefault(entry.source.audio_sha256, entry.vector)
+            cuts = {
+                key: (unit_mean(list(averaged.values())), every)
+                for key, (averaged, every) in grouped.items()
+            }
             cleared = _clear_centroids(files, "forgotten", cuts)
             for path in paths:
                 path.unlink()
