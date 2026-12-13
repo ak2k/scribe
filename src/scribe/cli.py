@@ -3252,17 +3252,6 @@ def _library_entries(folder: Path) -> list[tuple[str, VoiceEntry]]:
     return found
 
 
-def _is_entry_of(path: Path, entry: VoiceEntry) -> bool:
-    """Whether `path` holds `entry`, but for when and where it was written."""
-    try:
-        held = VoiceEntry.model_validate_json(read_regular_bytes(path, "the entry"))
-    # ValueError covers pydantic's ValidationError.
-    except (AppError, ValueError):
-        return False
-    written = {"enrolled_at", "host"}
-    return held.model_dump(exclude=written) == entry.model_dump(exclude=written)
-
-
 @voices_app.command(name="name")
 def voices_name(
     transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
@@ -3292,7 +3281,8 @@ def voices_name(
             record = next((each for each in stored.speakers if each.label == label), None)
             if record is None or record.centroid is None:
                 raise InputValidationError(f"{label} has no stored voice in {target}")
-            for _, held in _library_entries(folder):
+            found = _library_entries(folder)
+            for _, held in found:
                 if fold(held.name) != fold(who):
                     # A run stopped before its voices file write leaves the centroid stored.
                     if held.model == stored.model and held.vector == record.centroid:
@@ -3324,14 +3314,26 @@ def voices_name(
                 enrolled_at=now(),
                 host=this_host(),
             )
-            # An entry already at the name is this rerun's: it is kept, never rewritten.
-            file_name, wrote = write_entry(folder, entry)
-            # Anything else there would leave the cleared centroid with no readable copy.
-            if not wrote and not _is_entry_of(folder / file_name, entry):
-                raise InputValidationError(
-                    f"{folder / file_name} exists and is no entry of {who} from {label} "
-                    "of this recording; nothing was changed"
-                )
+            # An earlier run's entry is kept, never rewritten, though it or the transcript
+            # was renamed since: when, where and from which file it was written may differ.
+            written = {"enrolled_at": True, "host": True, "source": {"transcript": True}}
+            file_name = next(
+                (
+                    each
+                    for each, held in found
+                    if is_entry_name(each)
+                    and held.model_dump(exclude=written) == entry.model_dump(exclude=written)
+                ),
+                None,
+            )
+            if file_name is None:
+                file_name, wrote = write_entry(folder, entry)
+                # Anything else at the name would leave the cleared centroid with no readable copy.
+                if not wrote:
+                    raise InputValidationError(
+                        f"{folder / file_name} exists and is no entry of {who} from {label} "
+                        "of this recording; nothing was changed"
+                    )
             named = VoicesNamed(name=who, by="enrolled", entry=file_name)
             cleared = record.model_copy(
                 update={"centroid": None, "reason": "named", "named": named}

@@ -645,6 +645,26 @@ def test_name_checks_conflict_copies_and_refuses_while_a_library_file_cannot_be_
     assert list(voices.iterdir()) == [copy]
 
 
+def test_name_rerun_finishes_with_its_entry_after_a_rename_of_it_or_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    kept = voices_path(turns).read_bytes()
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    renamed = entry.rename(voices / "bob.0000000000000000.voice.json")
+    moved = turns.rename(turns.with_name("moved.turns.json"))
+    voices_path(moved).write_bytes(kept)
+
+    result = _name(moved, "Speaker 1", "Bob")
+
+    assert result.exit_code == 0, result.output
+    assert list(voices.iterdir()) == [renamed]
+    named = {"name": "Bob", "by": "enrolled", "entry": renamed.name}
+    assert speakers_of(moved)["Speaker 1"]["named"] == named
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
