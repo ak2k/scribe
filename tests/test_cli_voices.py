@@ -422,7 +422,7 @@ def test_scan_of_a_failing_worker_is_one_line_per_transcript_and_the_scan_goes_o
             id="no-sha256",
         ),
         pytest.param(
-            {"source": {"kind": "audio", "ref": "/gone/lost.mp3", "sha256": "0" * 64}},
+            {"source": {"kind": "audio", "ref": "TMP/gone/lost.mp3", "sha256": "0" * 64}},
             "the source audio lost.mp3 is not found",
             id="missing-audio",
         ),
@@ -438,7 +438,9 @@ def test_scan_of_a_transcript_it_cannot_embed_is_one_line_before_any_decode(
     library(tmp_path, monkeypatch)
     turns = stage(tmp_path / "Calls", "call", 2)
     stored = cast("dict[str, object]", json.loads(turns.read_text("utf-8")))
-    turns.write_text(json.dumps({**stored, **change}), encoding="utf-8")
+    # Under tmp_path: an absolute path elsewhere could name a file this host holds.
+    changed = json.dumps({**stored, **change}).replace('"TMP/', f'"{tmp_path}/')
+    turns.write_text(changed, encoding="utf-8")
     fake = hearing([axis(0), axis(1)])
     swap(monkeypatch, fake)
 
