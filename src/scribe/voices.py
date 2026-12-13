@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from scribe.attribution import unit
 from scribe.diarizer import MODEL, REVISION
@@ -88,7 +88,8 @@ class VoicesSpeaker(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    label: str
+    # Only the labels a scan writes: a file holding a name is not a scan's, so it is stale.
+    label: str = Field(pattern=r"^Speaker (0|[1-9][0-9]*)$")
     segments: int
     seconds: float
     split_half: float | None
