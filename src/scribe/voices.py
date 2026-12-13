@@ -157,7 +157,8 @@ def align(turns: Sequence[Turn], words: Sequence[Word]) -> list[str]:
     for number, turn in enumerate(turns, start=1):
         taken = ""
         count = 0
-        while taken != turn.text and len(labels) + count < len(words):
+        # At least one word: a turn of one empty word has the text "" it starts with.
+        while (count == 0 or taken != turn.text) and len(labels) + count < len(words):
             word = words[len(labels) + count].text
             taken = word if count == 0 else f"{taken} {word}"
             count += 1

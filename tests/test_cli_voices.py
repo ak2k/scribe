@@ -421,6 +421,27 @@ def test_scan_dry_run_counts_the_duration_else_the_last_words_end(
     assert result.stderr.splitlines() == ["scribe: voices scan: 2 to scan, 2.03 hours of audio"]
 
 
+def test_scan_aligns_a_turn_of_one_empty_word_as_turns_writes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    staged = turns.with_name("call.json")
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(staged.read_text("utf-8")))
+    stored["words"].append({"text": "", "start": 96.0, "end": 96.9, "speaker": 2})
+    staged.write_text(json.dumps(stored), encoding="utf-8")
+    rendered = ["turns", str(staged), "--no-llm-speakers", "--no-audio-speakers"]
+    assert runner.invoke(app, rendered).exit_code == 0
+    last = cast("list[dict[str, object]]", json.loads(turns.read_text("utf-8"))["turns"])[-1]
+    assert (last["speaker"], last["text"]) == ("Speaker 3", "")
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert sorted(speakers_of(turns)) == ["Speaker 1", "Speaker 2", "Speaker 3"]
+
+
 def test_scan_of_a_misaligned_transcript_is_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
