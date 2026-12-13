@@ -3296,17 +3296,22 @@ def _voices_files(folders: Sequence[Path]) -> list[Path]:
     return found
 
 
-# A forgotten name's unit mean per model key and vector length.
-type _Cuts = Mapping[tuple[str, int], Sequence[float]]
+# A forgotten name's unit mean and vectors per model key and vector length.
+type _Cuts = Mapping[tuple[str, int], tuple[Sequence[float] | None, Sequence[list[float]]]]
 
 
-def _forgets(centroid: Sequence[float] | None, model: str, cuts: _Cuts | None) -> bool:
-    """Whether a stored centroid is cleared: any one when `cuts` is None, else one at FORGET_CUT."""
+def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None) -> bool:
+    """Whether a stored centroid is cleared: any one when `cuts` is None, else one at FORGET_CUT.
+
+    A copy of one of the vectors is cleared too: the mean of several can score it lower.
+    """
     if centroid is None:
         return False
     if cuts is None:
         return True
-    prototype = cuts.get((model, len(centroid)))
+    prototype, vectors = cuts.get((model, len(centroid)), (None, ()))
+    if centroid in vectors:
+        return True
     return prototype is not None and math.sumprod(prototype, centroid) >= FORGET_CUT
 
 
@@ -3385,8 +3390,7 @@ def voices_forget(
         for _, entry in read_entries(library, _warn):
             if fold(entry.name) == folded:
                 grouped.setdefault((entry.model, len(entry.vector)), []).append(entry.vector)
-        means = {key: unit_mean(vectors) for key, vectors in grouped.items()}
-        cuts = {key: mean for key, mean in means.items() if mean is not None}
+        cuts = {key: (unit_mean(vectors), vectors) for key, vectors in grouped.items()}
         cleared = _clear_centroids(files, "forgotten", cuts)
         deleted = _delete_entries(library, folded)
     except (AppError, OSError) as exc:

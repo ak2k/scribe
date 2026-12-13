@@ -432,6 +432,24 @@ def test_name_refuses_a_voice_an_interrupted_run_enrolled_under_another_name(
     assert close(speakers_of(turns)["Speaker 1"]["centroid"], axis(0))
 
 
+def test_forget_clears_an_exact_copy_of_one_entry_that_the_mean_scores_below_the_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for name, voice in [("a", axis(0)), ("b", axis(1)), ("c", axis(1))]:
+        turns = scanned(calls, name, [voice, axis(5)], monkeypatch)
+        assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    fourth = scanned(calls, "d", [axis(4), axis(0)], monkeypatch)
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    record = speakers_of(fourth)["Speaker 2"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+    assert close(speakers_of(fourth)["Speaker 1"]["centroid"], axis(4))
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
