@@ -3100,7 +3100,7 @@ def _embed_private(
 def _scan_mic(
     turns_path: Path, transcript: Transcript, voices: Path
 ) -> tuple[VoicesMic, VoiceEntry | None] | None:
-    """Embed the mic words of a merged call with one labeled mic track; its self entry, if any.
+    """Embed the mic words of a merged call with one labeled mic track; its record, new entry.
 
     Only a merged call's mic side is known to be the operator. The mic words are
     speaker 0 and every other word None over the whole word list, so an app word
@@ -3157,11 +3157,30 @@ def _scan_mic(
         enrolled_at=now(),
         host=this_host(),
     )
-    file_name = entry_file_name(name, sha256, entry.model, entry.kind)
+    kept = _self_entry_file(entry)
+    file_name = entry_file_name(name, sha256, entry.model, entry.kind) if kept is None else kept
     held = VoicesMic(
         label=label, segments=record.segments, seconds=record.seconds, entry=file_name, reason=None
     )
-    return held, entry
+    return held, entry if kept is None else None
+
+
+def _self_entry_file(entry: VoiceEntry) -> str | None:
+    """The library file of a self entry of `entry`'s name, recording and model, as renamed."""
+    # Quiet: the scan reads the library only to find this entry, and `list` names a damaged file.
+    found = read_entries(library_dir(os.environ), lambda _: None)
+    return next(
+        (
+            file_name
+            for file_name, held in found
+            if held.kind == "self"
+            and fold(held.name) == fold(entry.name)
+            and held.source.audio_sha256 == entry.source.audio_sha256
+            and held.model == entry.model
+            and len(held.vector) == held.dimension == DIMENSION
+        ),
+        None,
+    )
 
 
 def _scan_one(turns_path: Path, transcript: Transcript) -> None:

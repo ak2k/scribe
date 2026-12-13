@@ -338,6 +338,25 @@ def test_a_padded_mic_label_enrolls_a_self_entry_that_forget_of_that_label_delet
     assert entries(voices) == []
 
 
+def test_a_rescan_after_the_self_entry_file_is_renamed_writes_no_second_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    (made,) = voices.glob("*.voice.json")
+    renamed = made.rename(voices / f"operator{made.name.removeprefix('me')}")
+    voices_path(turns).unlink()
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert [path.name for path in voices.glob("*.voice.json")] == [renamed.name]
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
+    assert cast("dict[str, object]", stored["mic"])["entry"] == renamed.name
+
+
 def test_forget_removes_every_entry_for_the_name_and_leaves_no_copy_of_its_vectors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
