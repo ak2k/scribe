@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     import subprocess
     from types import ModuleType
 
+    from typer.testing import Result
+
 _NOT_SET = (
     "SCRIBE_VOICES_DIR is not set; it names the voice library's folder, "
     "and `scribe voices` is off without it"
@@ -366,6 +368,39 @@ def test_scan_decodes_the_bytes_it_hashed_though_the_audio_is_replaced_and_put_b
     assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
     stored = cast("dict[str, str]", json.loads(voices_path(turns).read_text("utf-8"))["audio"])
     assert (stored["ref"], decoded) == (str(audio), [stored["sha256"]])
+
+
+def test_scan_keeps_the_voices_file_of_turns_relabeled_while_it_embedded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    fake = hearing([axis(0), axis(1)])
+    run = fake.run
+    later: list[Result] = []
+
+    def relabeling(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # The operator names Speaker 1 and a second scan finishes while this one embeds.
+        if argv[0] != FFMPEG:
+            relabeled = turns.read_text("utf-8").replace('"Speaker 1"', '"Lee"')
+            turns.write_text(relabeled, encoding="utf-8")
+            swap(monkeypatch, hearing([axis(0), axis(1)]))
+            later.append(runner.invoke(app, ["voices", "scan", str(turns)]))
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", relabeling)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert later[0].stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: the transcript changed while the scan read it",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert sorted(speakers_of(turns)) == ["Speaker 2"]
 
 
 def test_scan_of_a_voices_path_that_is_a_pipe_is_one_line_and_never_blocks(

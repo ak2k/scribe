@@ -3112,6 +3112,9 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
         turns_fingerprint=turns_fingerprint(transcript.turns),
         speakers=speakers,
     )
+    # Turns relabeled while the worker ran may have a newer scan's file, which this would replace.
+    if turns_fingerprint(Transcript.load(turns_path).turns) != stored.turns_fingerprint:
+        raise InputValidationError("the transcript changed while the scan read it")
     _publish(voices, stored.model_dump_json(indent=2) + "\n")
 
 
