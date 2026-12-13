@@ -323,6 +323,23 @@ def test_list_and_show_leave_out_an_entry_of_another_model(
     assert "; top Bob 1.00; " in shown.stdout.splitlines()[0]
 
 
+def test_show_prints_the_three_closest_names_of_four_in_score_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1), axis(2), axis(3)], monkeypatch)
+    for number, person in enumerate(["Ann", "Ben", "Cy", "Di"], start=1):
+        assert _name(first, f"Speaker {number}", person).exit_code == 0
+    mixed = blend((0, 0.5), (1, 0.4), (2, 0.3), (3, 0.2), (7, 0.6))
+    second = scanned(calls, "b", [mixed, axis(5)], monkeypatch)
+
+    result = runner.invoke(app, ["voices", "show", str(second)])
+
+    assert result.exit_code == 0, result.output
+    assert "; top Ann 0.53, Ben 0.42, Cy 0.32; " in result.stdout.splitlines()[0]
+
+
 def test_each_new_command_without_the_setting_exits_2_with_the_scan_message(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
