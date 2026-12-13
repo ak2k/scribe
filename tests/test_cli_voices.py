@@ -507,6 +507,30 @@ def test_forget_deletes_nothing_while_an_entry_or_a_voices_file_cannot_be_read(
     assert copies == []
 
 
+def test_forget_run_while_name_runs_is_refused_so_name_writes_back_no_forgotten_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    forget = ["voices", "forget", "Bob", "--in", str(calls)]
+    during: list[int] = []
+
+    def racing() -> str:
+        # Name has read the voices file and has not written it back.
+        during.append(runner.invoke(app, forget).exit_code)
+        return "2026-12-13T00:00:00Z"
+
+    monkeypatch.setattr("scribe.cli.now", racing)
+    named = _name(second, "Speaker 2", "Carol")
+    result = runner.invoke(app, forget)
+
+    assert (named.exit_code, during, result.exit_code) == (0, [2], 0), named.output
+    assert [path for path in tmp_path.rglob("*.json") if holds(path, axis(0))] == []
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

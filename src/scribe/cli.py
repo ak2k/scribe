@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import fcntl
 import hashlib
 import inspect
 import io
@@ -3201,6 +3202,26 @@ def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
     _publish(path, stored.model_dump_json(indent=2) + "\n")
 
 
+@contextmanager
+def _library_held(folder: Path) -> Generator[None]:
+    """Hold the library folder's lock, refused while another name or forget holds it.
+
+    A forget run between a name's read and its write of a voices file would see
+    that write put back the voice it cleared.
+    """
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise InputValidationError(
+                f"another voices name or forget is using {folder}; run this again after it"
+            ) from None
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def _is_entry_of(path: Path, entry: VoiceEntry) -> bool:
     """Whether `path` holds `entry`, but for when and where it was written."""
     try:
@@ -3227,58 +3248,61 @@ def voices_name(
         folder = library_dir(os.environ)
         who = person_name(person)
         target = companion(transcript, ".voices.json")
-        stored = _read_voices(target)
-        # A relabel since the scan moves a label onto another voice.
-        turns = companion(transcript, ".turns.json")
-        if not fits(stored, Transcript.load(turns).turns):
-            raise InputValidationError(f"{target} is stale; run scribe voices scan {turns}")
-        record = next((each for each in stored.speakers if each.label == label), None)
-        if record is None or record.centroid is None:
-            raise InputValidationError(f"{label} has no stored voice in {target}")
-        for _, held in read_entries(folder, _warn):
-            if fold(held.name) != fold(who):
-                # A run stopped before its voices file write leaves the centroid stored.
-                if held.model == stored.model and held.vector == record.centroid:
-                    raise InputValidationError(f"{label} is already enrolled as {held.name}")
-                continue
-            if unicodedata.normalize("NFC", held.name) != who:
-                raise InputValidationError(
-                    f"{who} differs from the library's {held.name} only in case"
-                )
-            if held.source.audio_sha256 == stored.audio.sha256 and held.source.label != label:
-                raise InputValidationError(f"{who} already has an entry from this recording")
-        source = VoiceSource(
-            transcript=target.name,
-            audio_sha256=stored.audio.sha256,
-            label=label,
-            intervals=record.intervals,
-        )
-        entry = VoiceEntry(
-            schema_version=1,
-            name=who,
-            kind="named",
-            model=stored.model,
-            package=stored.package,
-            dimension=stored.dimension,
-            vector=record.centroid,
-            seconds=record.seconds,
-            segments=record.segments,
-            source=source,
-            enrolled_at=now(),
-            host=this_host(),
-        )
-        # An entry already at the name is this rerun's: it is kept, never rewritten.
-        file_name, wrote = write_entry(folder, entry)
-        # Anything else there would leave the cleared centroid with no readable copy.
-        if not wrote and not _is_entry_of(folder / file_name, entry):
-            raise InputValidationError(
-                f"{folder / file_name} exists and is no entry of {who} from {label} "
-                "of this recording; nothing was changed"
+        with _library_held(folder):
+            stored = _read_voices(target)
+            # A relabel since the scan moves a label onto another voice.
+            turns = companion(transcript, ".turns.json")
+            if not fits(stored, Transcript.load(turns).turns):
+                raise InputValidationError(f"{target} is stale; run scribe voices scan {turns}")
+            record = next((each for each in stored.speakers if each.label == label), None)
+            if record is None or record.centroid is None:
+                raise InputValidationError(f"{label} has no stored voice in {target}")
+            for _, held in read_entries(folder, _warn):
+                if fold(held.name) != fold(who):
+                    # A run stopped before its voices file write leaves the centroid stored.
+                    if held.model == stored.model and held.vector == record.centroid:
+                        raise InputValidationError(f"{label} is already enrolled as {held.name}")
+                    continue
+                if unicodedata.normalize("NFC", held.name) != who:
+                    raise InputValidationError(
+                        f"{who} differs from the library's {held.name} only in case"
+                    )
+                if held.source.audio_sha256 == stored.audio.sha256 and held.source.label != label:
+                    raise InputValidationError(f"{who} already has an entry from this recording")
+            source = VoiceSource(
+                transcript=target.name,
+                audio_sha256=stored.audio.sha256,
+                label=label,
+                intervals=record.intervals,
             )
-        named = VoicesNamed(name=who, by="enrolled", entry=file_name)
-        cleared = record.model_copy(update={"centroid": None, "reason": "named", "named": named})
-        speakers = [cleared if each.label == label else each for each in stored.speakers]
-        _rewrite_voices(target, stored.model_copy(update={"speakers": speakers}))
+            entry = VoiceEntry(
+                schema_version=1,
+                name=who,
+                kind="named",
+                model=stored.model,
+                package=stored.package,
+                dimension=stored.dimension,
+                vector=record.centroid,
+                seconds=record.seconds,
+                segments=record.segments,
+                source=source,
+                enrolled_at=now(),
+                host=this_host(),
+            )
+            # An entry already at the name is this rerun's: it is kept, never rewritten.
+            file_name, wrote = write_entry(folder, entry)
+            # Anything else there would leave the cleared centroid with no readable copy.
+            if not wrote and not _is_entry_of(folder / file_name, entry):
+                raise InputValidationError(
+                    f"{folder / file_name} exists and is no entry of {who} from {label} "
+                    "of this recording; nothing was changed"
+                )
+            named = VoicesNamed(name=who, by="enrolled", entry=file_name)
+            cleared = record.model_copy(
+                update={"centroid": None, "reason": "named", "named": named}
+            )
+            speakers = [cleared if each.label == label else each for each in stored.speakers]
+            _rewrite_voices(target, stored.model_copy(update={"speakers": speakers}))
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
     spoken = f"{record.segments} segments, {record.seconds:.1f} s"
@@ -3397,26 +3421,27 @@ def voices_forget(
             raise InputValidationError("give exactly one of NAME and --unnamed")
         library = library_dir(os.environ)
         files = _voices_files(folders)
-        if name is None:
-            cleared = _clear_centroids(files, "purged", None)
-            _warn(f"voices forget: cleared {cleared} centroids")
-            return
-        paths, found = _entries_named(library, fold(name.strip()))
-        # Keyed by the vector's length too: only vectors of one length average.
-        grouped: dict[tuple[str, int], tuple[list[list[float]], list[list[float]]]] = {}
-        seen: set[tuple[str, str]] = set()
-        for entry in found:
-            averaged, every = grouped.setdefault((entry.model, len(entry.vector)), ([], []))
-            every.append(entry.vector)
-            # An entry and its conflict copies are one enrollment in the mean.
-            if (entry.source.audio_sha256, entry.model) not in seen:
-                seen.add((entry.source.audio_sha256, entry.model))
-                averaged.append(entry.vector)
-        cuts = {key: (unit_mean(averaged), every) for key, (averaged, every) in grouped.items()}
-        cleared = _clear_centroids(files, "forgotten", cuts)
-        for path in paths:
-            path.unlink()
-        deleted = len(paths)
+        with _library_held(library):
+            if name is None:
+                cleared = _clear_centroids(files, "purged", None)
+                _warn(f"voices forget: cleared {cleared} centroids")
+                return
+            paths, found = _entries_named(library, fold(name.strip()))
+            # Keyed by the vector's length too: only vectors of one length average.
+            grouped: dict[tuple[str, int], tuple[list[list[float]], list[list[float]]]] = {}
+            seen: set[tuple[str, str]] = set()
+            for entry in found:
+                averaged, every = grouped.setdefault((entry.model, len(entry.vector)), ([], []))
+                every.append(entry.vector)
+                # An entry and its conflict copies are one enrollment in the mean.
+                if (entry.source.audio_sha256, entry.model) not in seen:
+                    seen.add((entry.source.audio_sha256, entry.model))
+                    averaged.append(entry.vector)
+            cuts = {key: (unit_mean(averaged), every) for key, (averaged, every) in grouped.items()}
+            cleared = _clear_centroids(files, "forgotten", cuts)
+            for path in paths:
+                path.unlink()
+            deleted = len(paths)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
     _warn(
