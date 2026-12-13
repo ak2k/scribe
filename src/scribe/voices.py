@@ -172,9 +172,20 @@ def align(turns: Sequence[Turn], words: Sequence[Word]) -> list[str]:
 
 
 def speaker_number(label: str) -> int | None:
-    """Return N for the label "Speaker N", and None for any other label."""
+    """Return N for the label "Speaker N", and None for any other label.
+
+    Raises:
+        InputValidationError: N has more digits than Python reads as an int.
+    """
     found = _NUMBERED.fullmatch(label)
-    return None if found is None else int(found.group(1))
+    if found is None:
+        return None
+    digits = found.group(1)
+    try:
+        return int(digits)
+    except ValueError:
+        too_large = f"a speaker number of {len(digits)} digits is too large"
+        raise InputValidationError(too_large) from None
 
 
 def unit_mean(vectors: Sequence[Sequence[float]]) -> tuple[float, ...] | None:

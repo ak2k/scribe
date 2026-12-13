@@ -442,6 +442,28 @@ def test_scan_of_a_misaligned_transcript_is_one_line(
     assert fake.calls == []
 
 
+def test_scan_of_a_speaker_number_too_long_to_read_is_one_line_and_the_scan_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first, second = stage(calls, "a", 2), stage(calls, "b", 2)
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(first.read_text("utf-8")))
+    # More digits than Python reads as an int by default (4300).
+    stored["turns"][0]["speaker"] = "Speaker " + "1" * 4301
+    first.write_text(json.dumps(stored), encoding="utf-8")
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {first}: a speaker number of 4301 digits is too large",
+        "scribe: voices scan: 1 scanned, 0 current, 1 failed",
+    ]
+    assert voices_path(second).exists()
+
+
 def test_scan_of_a_failing_worker_is_one_line_per_transcript_and_the_scan_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
