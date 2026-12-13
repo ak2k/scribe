@@ -3322,12 +3322,18 @@ def _clear_centroids(
     """Null each centroid `_forgets` picks in `files`; return how many it nulled.
 
     A file that does not parse is one stderr line and is skipped.
+
+    Raises:
+        InputValidationError: A file cannot be read; the forget deletes no entry, so
+            a rerun still finds what it would clear.
     """
     cleared = 0
     for path in files:
+        data = read_regular_bytes(path, "the voices file")
         try:
-            stored = _read_voices(path)
-        except AppError as exc:
+            stored = VoicesFile.model_validate_json(data)
+        # ValueError covers pydantic's ValidationError.
+        except ValueError as exc:
             _warn(f"voices forget: skipped {path}: {exc}")
             continue
         speakers = [
@@ -3351,17 +3357,20 @@ def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[VoiceEnt
 
     With it, the entries among those files, an entry file before its conflict copies:
     a copy may hold the only vector a scanned centroid repeats.
+
+    Raises:
+        InputValidationError: A file cannot be read, so its vector is unknown.
     """
     paths: list[Path] = []
     found: list[VoiceEntry] = []
     for path in sorted(folder.iterdir(), key=lambda each: (not is_entry_name(each.name), each)):
-        if ".voice" not in path.name or not path.name.endswith(".json"):
+        if ".voice" not in path.name or not path.name.endswith(".json") or not path.is_file():
             continue
+        data = read_regular_bytes(path, "the entry")
         try:
-            data = read_regular_bytes(path, "the entry")
             held = NamedFile.model_validate_json(data)
         # ValueError covers pydantic's ValidationError.
-        except (AppError, ValueError) as exc:
+        except ValueError as exc:
             _warn(f"voices forget: kept {path.name}, which names nobody: {exc}")
             continue
         if fold(held.name) == folded:

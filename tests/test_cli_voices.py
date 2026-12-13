@@ -478,6 +478,35 @@ def test_forget_counts_each_conflict_copied_entry_once_and_one_left_only_as_a_co
     assert close(speakers_of(third)["Speaker 1"]["centroid"], axis(4))
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode bits")
+def test_forget_deletes_nothing_while_an_entry_or_a_voices_file_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(2), axis(0)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    forget = ["voices", "forget", "Bob", "--in", str(calls)]
+    failed: list[int] = []
+    for locked in (entry, voices_path(second)):
+        locked.chmod(0)
+        try:
+            failed.append(runner.invoke(app, forget).exit_code)
+        finally:
+            locked.chmod(0o644)
+    # No file to read, so no reason to stop.
+    (voices / "kept.voice.json").mkdir()
+
+    result = runner.invoke(app, forget)
+
+    assert failed == [2, 2]
+    assert result.exit_code == 0, result.output
+    copies = [path for path in tmp_path.rglob("*.json") if path.is_file() and holds(path, axis(0))]
+    assert copies == []
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
