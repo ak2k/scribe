@@ -433,12 +433,12 @@ def is_temporary(name: str) -> bool:
 
 
 def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
-    """Return the library's entries with their file names, one per (name, recording, model).
+    """Return the library's entries with their file names, one per (kind, name, recording, model).
 
     Only SLUG.ID.voice.json files are read, in name order; one that does not parse is
     one `warn` line and is skipped.
     """
-    kept: dict[tuple[str, str, str], tuple[str, VoiceEntry]] = {}
+    kept: dict[tuple[str, str, str, str], tuple[str, VoiceEntry]] = {}
     for path in sorted(folder.iterdir()):
         if not is_entry_name(path.name):
             continue
@@ -448,17 +448,22 @@ def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, V
         except (AppError, ValueError) as exc:
             warn(f"voices: skipped {path.name}: {exc}")
             continue
-        key = (fold(entry.name), entry.source.audio_sha256, entry.model)
+        key = (entry.kind, fold(entry.name), entry.source.audio_sha256, entry.model)
         kept.setdefault(key, (path.name, entry))
     return list(kept.values())
 
 
 def prototypes(entries: Sequence[VoiceEntry]) -> dict[str, tuple[float, ...]]:
-    """Return each folded name's unit mean of `entries`, leaving out one with no direction."""
-    grouped: dict[str, list[list[float]]] = {}
+    """Return each folded name's unit mean of `entries`, leaving out one with no direction.
+
+    A recording counts once per name and model, as the first of its entries: a named and a
+    self entry of one recording are one voice.
+    """
+    grouped: dict[str, dict[tuple[str, str], list[float]]] = {}
     for entry in entries:
-        grouped.setdefault(fold(entry.name), []).append(entry.vector)
-    found = {name: unit_mean(vectors) for name, vectors in grouped.items()}
+        recording = (entry.source.audio_sha256, entry.model)
+        grouped.setdefault(fold(entry.name), {}).setdefault(recording, entry.vector)
+    found = {name: unit_mean(list(vectors.values())) for name, vectors in grouped.items()}
     return {name: mean for name, mean in found.items() if mean is not None}
 
 
