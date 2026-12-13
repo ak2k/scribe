@@ -3391,10 +3391,14 @@ def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None) -> bo
 
 
 def _clear_centroids(
-    files: Sequence[Path], reason: Literal["forgotten", "purged"], cuts: _Cuts | None
+    files: Sequence[Path],
+    reason: Literal["forgotten", "purged"],
+    cuts: _Cuts | None,
+    folded: str | None = None,
 ) -> int:
     """Null each centroid `_forgets` picks in `files`; return how many it nulled.
 
+    A record named as `folded` is marked with `reason` too, and names nobody after.
     Clearing all, a file that does not parse is one stderr line and is skipped.
 
     Raises:
@@ -3414,18 +3418,21 @@ def _clear_centroids(
             _warn(f"voices forget: skipped {path}: {exc}")
             continue
         speakers = [
-            speaker.model_copy(update={"centroid": None, "reason": reason})
+            speaker.model_copy(update={"centroid": None, "reason": reason, "named": None})
             if _forgets(speaker.centroid, stored.model, cuts)
+            or (speaker.named is not None and fold(speaker.named.name) == folded)
             else speaker
             for speaker in stored.speakers
         ]
-        changed = sum(new is not old for new, old in zip(speakers, stored.speakers, strict=True))
+        changed = [
+            old for new, old in zip(speakers, stored.speakers, strict=True) if new is not old
+        ]
         if changed:
             try:
                 _rewrite_voices(path, stored.model_copy(update={"speakers": speakers}))
             except (AppError, OSError) as exc:
                 raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc
-            cleared += changed
+            cleared += sum(old.centroid is not None for old in changed)
     return cleared
 
 
@@ -3487,7 +3494,8 @@ def voices_forget(
                 cleared = _clear_centroids(files, "purged", None)
                 _warn(f"voices forget: cleared {cleared} centroids")
                 return
-            paths, found = _entries_named(library, fold(name.strip()))
+            folded = fold(name.strip())
+            paths, found = _entries_named(library, folded)
             # Keyed by the vector's length too: only vectors of one length average.
             grouped: dict[tuple[str, int], tuple[dict[str, list[float]], list[list[float]]]] = {}
             for entry in found:
@@ -3499,7 +3507,7 @@ def voices_forget(
                 key: (unit_mean(list(averaged.values())), every)
                 for key, (averaged, every) in grouped.items()
             }
-            cleared = _clear_centroids(files, "forgotten", cuts)
+            cleared = _clear_centroids(files, "forgotten", cuts, folded)
             for path in paths:
                 path.unlink()
             deleted = len(paths)

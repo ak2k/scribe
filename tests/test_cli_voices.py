@@ -694,6 +694,21 @@ def test_forget_deletes_no_entry_while_a_voices_file_does_not_parse(
     assert len(entries(voices)) == 1
 
 
+def test_forget_marks_the_record_named_as_the_person_forgotten_and_names_nobody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "a", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+
+    result = runner.invoke(app, ["voices", "forget", "bob", "--in", str(turns.parent)])
+
+    assert result.exit_code == 0, result.output
+    assert "deleted 1 entries and cleared 0 centroids" in result.stderr
+    record = speakers_of(turns)["Speaker 1"]
+    assert (record["centroid"], record["reason"], record["named"]) == (None, "forgotten", None)
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
