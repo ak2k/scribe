@@ -3402,11 +3402,12 @@ def voices_show(
         turns = Transcript.load(companion(transcript, ".turns.json")).turns
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
-    # An entry of this recording would score its own speaker.
+    # An entry of this recording would score its own speaker, and a centroid of
+    # another model is not comparable with this model's entries.
     others = [
         entry
         for entry in current_entries(library)
-        if entry.source.audio_sha256 != stored.audio.sha256
+        if entry.source.audio_sha256 != stored.audio.sha256 and stored.model == model_key()
     ]
     shown = display_names(others)
     means = prototypes(others)

@@ -237,6 +237,26 @@ def test_show_prints_each_record_with_its_state_and_leaves_out_its_own_recording
     assert lines[1].startswith("Speaker 2: 46.4 s, 16 segments, unnamed; top Bob 0.00; ")
 
 
+def test_show_scores_no_record_of_a_voices_file_made_by_another_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    path = voices_path(second)
+    stored = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+    path.write_text(json.dumps({**stored, "model": "pyannote/other@v9"}), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "show", str(second)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith("Speaker 1: 46.4 s, 16 segments, unnamed; top none; ")
+    assert lines[1].startswith("Speaker 2: 46.4 s, 16 segments, unnamed; top none; ")
+
+
 def test_each_new_command_without_the_setting_exits_2_with_the_scan_message(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
