@@ -3056,6 +3056,7 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
         speakers.append(record)
         at += count
     stored = VoicesFile(
+        schema_version=1,
         model=model_key(),
         package=f"{PACKAGE} {VERSION}",
         dimension=DIMENSION,

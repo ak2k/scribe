@@ -123,6 +123,26 @@ def test_scan_reruns_a_voices_file_of_another_model_or_relabeled_turns_and_store
     assert sorted(speakers_of(turns)) == ["Speaker 2"]
 
 
+def test_scan_reruns_a_voices_file_that_names_no_schema_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text("utf-8")))
+    del stored["schema_version"]
+    voices_path(turns).write_text(json.dumps(stored), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert len(fake.requests) == 1
+    assert json.loads(voices_path(turns).read_text("utf-8"))["schema_version"] == 1
+
+
 def test_scan_of_a_merged_call_embeds_the_app_tracks_words_in_its_recording(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

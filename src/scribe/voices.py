@@ -101,7 +101,8 @@ class VoicesFile(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal[1] = 1
+    # No default: a file without the key is of no known version, so a scan redoes it.
+    schema_version: Literal[1]
     model: str
     package: str
     dimension: int
