@@ -620,6 +620,31 @@ def test_name_refuses_a_voices_file_of_other_audio_with_the_same_turns(
     assert list(voices.iterdir()) == []
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode bits")
+def test_name_checks_conflict_copies_and_refuses_while_a_library_file_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(2), axis(3)], monkeypatch)
+    kept = voices_path(first).read_bytes()
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    voices_path(first).write_bytes(kept)
+    (entry,) = voices.glob("*.voice.json")
+    copy = entry.rename(entry.with_name(entry.name.replace(".voice.json", " (1).voice.json")))
+
+    robert = _name(first, "Speaker 1", "Robert")
+    copy.chmod(0)
+    try:
+        upper = _name(second, "Speaker 1", "BOB")
+    finally:
+        copy.chmod(0o644)
+
+    assert (robert.exit_code, upper.exit_code) == (2, 2), (robert.output, upper.output)
+    assert list(voices.iterdir()) == [copy]
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

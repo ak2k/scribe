@@ -3224,6 +3224,34 @@ def _library_held(folder: Path) -> Generator[None]:
         os.close(descriptor)
 
 
+def _library_files(folder: Path) -> list[Path]:
+    """Return each regular file in `folder` named *.voice*.json, entry files first."""
+    return [
+        path
+        for path in sorted(folder.iterdir(), key=lambda each: (not is_entry_name(each.name), each))
+        if ".voice" in path.name and path.name.endswith(".json") and path.is_file()
+    ]
+
+
+def _library_entries(folder: Path) -> list[tuple[str, VoiceEntry]]:
+    """Return every entry in `folder` with its file name, conflict copies included.
+
+    One that does not parse is one stderr line and is skipped.
+
+    Raises:
+        InputValidationError: A file cannot be read, so whose voice it holds is unknown.
+    """
+    found: list[tuple[str, VoiceEntry]] = []
+    for path in _library_files(folder):
+        data = read_regular_bytes(path, "the entry")
+        try:
+            found.append((path.name, VoiceEntry.model_validate_json(data)))
+        # ValueError covers pydantic's ValidationError.
+        except ValueError as exc:
+            _warn(f"voices: skipped {path.name}: {exc}")
+    return found
+
+
 def _is_entry_of(path: Path, entry: VoiceEntry) -> bool:
     """Whether `path` holds `entry`, but for when and where it was written."""
     try:
@@ -3264,7 +3292,7 @@ def voices_name(
             record = next((each for each in stored.speakers if each.label == label), None)
             if record is None or record.centroid is None:
                 raise InputValidationError(f"{label} has no stored voice in {target}")
-            for _, held in read_entries(folder, _warn):
+            for _, held in _library_entries(folder):
                 if fold(held.name) != fold(who):
                     # A run stopped before its voices file write leaves the centroid stored.
                     if held.model == stored.model and held.vector == record.centroid:
@@ -3402,9 +3430,7 @@ def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[HeldVoic
     """
     paths: list[Path] = []
     found: list[HeldVoice] = []
-    for path in sorted(folder.iterdir(), key=lambda each: (not is_entry_name(each.name), each)):
-        if ".voice" not in path.name or not path.name.endswith(".json") or not path.is_file():
-            continue
+    for path in _library_files(folder):
         data = read_regular_bytes(path, "the entry")
         try:
             held = NamedFile.model_validate_json(data)
