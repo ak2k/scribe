@@ -242,6 +242,24 @@ def test_scan_dry_run_lists_what_it_would_scan_and_writes_and_runs_nothing(
     assert not voices_path(turns).exists()
 
 
+def test_scan_dry_run_counts_the_duration_else_the_last_words_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for name, duration in [("a", 7200.0), ("b", None)]:
+        turns = stage(calls, name, 2)
+        stored = cast("dict[str, object]", json.loads(turns.read_text("utf-8")))
+        turns.write_text(json.dumps({**stored, "duration": duration}), encoding="utf-8")
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", "--dry-run", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    # 7200 s, then 95.9 s, where b's last word ends.
+    assert result.stderr.splitlines() == ["scribe: voices scan: 2 to scan, 2.03 hours of audio"]
+
+
 def test_scan_of_a_misaligned_transcript_is_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
