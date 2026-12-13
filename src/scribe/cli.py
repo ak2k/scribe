@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, NoReturn, assert_never, cast
+from typing import TYPE_CHECKING, Literal, NamedTuple, NoReturn, assert_never, cast
 
 import typer
 from pydantic import ValidationError
@@ -112,18 +112,34 @@ from scribe.turns import (
 )
 from scribe.vocab import TermsFile
 from scribe.voices import (
+    FORGET_CUT,
+    NamedFile,
+    VoiceEntry,
     VoicesAudio,
     VoicesFile,
+    VoicesNamed,
+    VoiceSource,
     align,
+    companion,
+    current_entries,
+    display_names,
+    fold,
     is_conflict_copy,
     is_current,
     is_turns_name,
     library_dir,
     model_key,
+    now,
+    person_name,
+    prototypes,
+    read_entries,
     speaker_number,
     speaker_record,
+    this_host,
     turns_fingerprint,
+    unit_mean,
     voices_path,
+    write_entry,
 )
 from scribe.vote import first_decrease, vote_transcripts
 from scribe.writers import to_markdown, to_srt, to_vtt
@@ -3165,6 +3181,258 @@ def voices_scan(
         _warn(f"voices scan: {scanned} to scan, {hours:.2f} hours of audio")
     else:
         _warn(f"voices scan: {scanned} scanned, {current} current, {failed} failed")
+
+
+def _read_voices(path: Path) -> VoicesFile:
+    """Return the voices file at `path`; one that is not of this version is refused."""
+    try:
+        return VoicesFile.model_validate_json(read_regular_bytes(path, "the voices file"))
+    # ValueError covers pydantic's ValidationError.
+    except ValueError as exc:
+        raise InputValidationError(f"{path} is not a voices file: {exc}") from exc
+
+
+def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
+    """Replace the regular file `path` with `stored`, whole."""
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise InputValidationError(f"the voices file {path} is not a regular file")
+    _publish(path, stored.model_dump_json(indent=2) + "\n")
+
+
+@voices_app.command(name="name")
+def voices_name(
+    transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
+    label: str = typer.Argument(..., help='The speaker record, such as "Speaker 1".'),
+    person: str = typer.Argument(..., help="Who the speaker is."),
+) -> None:
+    """Enroll one speaker's stored voice as PERSON, then clear it from the voices file.
+
+    Run again after a failure between the two writes, it keeps the entry written
+    and finishes the voices file.
+    """
+    try:
+        folder = library_dir(os.environ)
+        who = person_name(person)
+        target = companion(transcript, ".voices.json")
+        stored = _read_voices(target)
+        record = next((each for each in stored.speakers if each.label == label), None)
+        if record is None or record.centroid is None:
+            raise InputValidationError(f"{label} has no stored voice in {target}")
+        for _, held in read_entries(folder, _warn):
+            if fold(held.name) != fold(who):
+                continue
+            if unicodedata.normalize("NFC", held.name) != who:
+                raise InputValidationError(
+                    f"{who} differs from the library's {held.name} only in case"
+                )
+            if held.source.audio_sha256 == stored.audio.sha256 and held.source.label != label:
+                raise InputValidationError(f"{who} already has an entry from this recording")
+        source = VoiceSource(
+            transcript=target.name,
+            audio_sha256=stored.audio.sha256,
+            label=label,
+            intervals=record.intervals,
+        )
+        entry = VoiceEntry(
+            schema_version=1,
+            name=who,
+            kind="named",
+            model=stored.model,
+            package=stored.package,
+            dimension=stored.dimension,
+            vector=record.centroid,
+            seconds=record.seconds,
+            segments=record.segments,
+            source=source,
+            enrolled_at=now(),
+            host=this_host(),
+        )
+        # An entry already at the name is this rerun's: it is kept, never rewritten.
+        file_name, _ = write_entry(folder, entry)
+        named = VoicesNamed(name=who, by="enrolled", entry=file_name)
+        cleared = record.model_copy(update={"centroid": None, "reason": "named", "named": named})
+        speakers = [cleared if each.label == label else each for each in stored.speakers]
+        _rewrite_voices(target, stored.model_copy(update={"speakers": speakers}))
+    except (AppError, OSError) as exc:
+        _fail(AppError(str(exc)))
+    spoken = f"{record.segments} segments, {record.seconds:.1f} s"
+    _warn(f"enrolled {who} from {label} of {transcript}: {spoken}.")
+
+
+def _voices_files(folders: Sequence[Path]) -> list[Path]:
+    """Return every *.voices.json file directly in each folder, sync conflict copies included."""
+    found: list[Path] = []
+    for folder in folders:
+        try:
+            listed = [path for path in folder.iterdir() if path.name.endswith(".voices.json")]
+            found += sorted(path for path in listed if path.is_file())
+        except OSError as exc:
+            raise InputValidationError(f"cannot read {folder}: {exc}") from exc
+    return found
+
+
+# A forgotten name's unit mean per model key and vector length.
+type _Cuts = Mapping[tuple[str, int], Sequence[float]]
+
+
+def _forgets(centroid: Sequence[float] | None, model: str, cuts: _Cuts | None) -> bool:
+    """Whether a stored centroid is cleared: any one when `cuts` is None, else one at FORGET_CUT."""
+    if centroid is None:
+        return False
+    if cuts is None:
+        return True
+    prototype = cuts.get((model, len(centroid)))
+    return prototype is not None and math.sumprod(prototype, centroid) >= FORGET_CUT
+
+
+def _clear_centroids(
+    files: Sequence[Path], reason: Literal["forgotten", "purged"], cuts: _Cuts | None
+) -> int:
+    """Null each centroid `_forgets` picks in `files`; return how many it nulled.
+
+    A file that does not parse is one stderr line and is skipped.
+    """
+    cleared = 0
+    for path in files:
+        try:
+            stored = _read_voices(path)
+        except AppError as exc:
+            _warn(f"voices forget: skipped {path}: {exc}")
+            continue
+        speakers = [
+            speaker.model_copy(update={"centroid": None, "reason": reason})
+            if _forgets(speaker.centroid, stored.model, cuts)
+            else speaker
+            for speaker in stored.speakers
+        ]
+        changed = sum(new is not old for new, old in zip(speakers, stored.speakers, strict=True))
+        if changed:
+            try:
+                _rewrite_voices(path, stored.model_copy(update={"speakers": speakers}))
+            except (AppError, OSError) as exc:
+                raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc
+            cleared += changed
+    return cleared
+
+
+def _delete_entries(folder: Path, folded: str) -> int:
+    """Delete each file in `folder` named *.voice*.json whose `name` folds to `folded`."""
+    deleted = 0
+    for path in sorted(folder.iterdir()):
+        if ".voice" not in path.name or not path.name.endswith(".json"):
+            continue
+        try:
+            held = NamedFile.model_validate_json(read_regular_bytes(path, "the entry"))
+        # ValueError covers pydantic's ValidationError.
+        except (AppError, ValueError) as exc:
+            _warn(f"voices forget: kept {path.name}, which names nobody: {exc}")
+            continue
+        if fold(held.name) == folded:
+            path.unlink()
+            deleted += 1
+    return deleted
+
+
+@voices_app.command(name="forget")
+def voices_forget(
+    name: str | None = typer.Argument(None, help="The name to forget."),
+    unnamed: bool = typer.Option(False, "--unnamed", help="Clear every stored centroid instead."),
+    folders: list[Path] = typer.Option(
+        ..., "--in", metavar="FOLDER", help="A folder whose voices files are cleared. Repeatable."
+    ),
+) -> None:
+    """Delete a name's entries and clear each stored centroid that matches it, or clear them all.
+
+    Copies may remain in the synced folder's trash and version history.
+    """
+    try:
+        if (name is None) != unnamed:
+            raise InputValidationError("give exactly one of NAME and --unnamed")
+        library = library_dir(os.environ)
+        files = _voices_files(folders)
+        if name is None:
+            cleared = _clear_centroids(files, "purged", None)
+            _warn(f"voices forget: cleared {cleared} centroids")
+            return
+        folded = fold(name.strip())
+        # Keyed by the vector's length too: only vectors of one length average.
+        grouped: dict[tuple[str, int], list[list[float]]] = {}
+        for _, entry in read_entries(library, _warn):
+            if fold(entry.name) == folded:
+                grouped.setdefault((entry.model, len(entry.vector)), []).append(entry.vector)
+        means = {key: unit_mean(vectors) for key, vectors in grouped.items()}
+        cuts = {key: mean for key, mean in means.items() if mean is not None}
+        cleared = _clear_centroids(files, "forgotten", cuts)
+        deleted = _delete_entries(library, folded)
+    except (AppError, OSError) as exc:
+        _fail(AppError(str(exc)))
+    _warn(
+        f"voices forget: deleted {deleted} entries and cleared {cleared} centroids; copies "
+        "may remain in the synced folder's trash and version history"
+    )
+
+
+@voices_app.command(name="list")
+def voices_list() -> None:
+    """Print one line per name in the library: its entries and seconds of speech."""
+    try:
+        entries = current_entries(read_entries(library_dir(os.environ), _warn))
+    except (AppError, OSError) as exc:
+        _fail(AppError(str(exc)))
+    shown = display_names(entries)
+    for folded in sorted(shown):
+        mine = [entry for entry in entries if fold(entry.name) == folded]
+        noun = "entry" if len(mine) == 1 else "entries"
+        seconds = sum(entry.seconds for entry in mine)
+        typer.echo(f"{shown[folded]}: {len(mine)} {noun}, {seconds:.1f} s of speech")
+
+
+_SHOWN_WORDS = 12
+_TOP_NAMES = 3
+
+
+@voices_app.command(name="show")
+def voices_show(
+    transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
+) -> None:
+    """Print each speaker record: its speech, state, closest library names and longest turn."""
+    try:
+        library = read_entries(library_dir(os.environ), _warn)
+        stored = _read_voices(companion(transcript, ".voices.json"))
+        turns = Transcript.load(companion(transcript, ".turns.json")).turns
+    except (AppError, OSError) as exc:
+        _fail(AppError(str(exc)))
+    # An entry of this recording would score its own speaker.
+    others = [
+        entry
+        for entry in current_entries(library)
+        if entry.source.audio_sha256 != stored.audio.sha256
+    ]
+    shown = display_names(others)
+    means = prototypes(others)
+    for record in stored.speakers:
+        match record.reason:
+            case None:
+                state = "unnamed"
+            case "named":
+                state = "named" if record.named is None else f"named {record.named.name}"
+            case "thin" | "forgotten" | "purged":
+                state = record.reason
+            case _:
+                assert_never(record.reason)
+        centroid = record.centroid
+        scores = [
+            (math.sumprod(mean, centroid), folded)
+            for folded, mean in means.items()
+            if centroid is not None and len(mean) == len(centroid)
+        ]
+        best = sorted(scores, key=lambda pair: (-pair[0], pair[1]))[:_TOP_NAMES]
+        top = ", ".join(f"{shown[folded]} {score:.2f}" for score, folded in best) or "none"
+        mine = [turn for turn in turns if turn.speaker == record.label]
+        longest = max(mine, key=lambda turn: turn.end - turn.start, default=None)
+        words = " ".join(longest.text.split()[:_SHOWN_WORDS]) if longest else ""
+        spoken = f"{record.seconds:.1f} s, {record.segments} segments"
+        typer.echo(f'{record.label}: {spoken}, {state}; top {top}; "{words}"')
 
 
 @app.command(name="call-watch")

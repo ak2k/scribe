@@ -123,6 +123,8 @@ def test_name_refuses_a_label_look_alike_a_line_break_a_case_variant_and_a_secon
         # Named, so the record holds no centroid.
         (turns, "Speaker 1", "Carol"),
         (turns, "Speaker 9", "Carol"),
+        # How an argument of bytes that are not UTF-8 arrives.
+        (turns, "Speaker 2", "Bo\udcffb"),
     ]
     for each, label, person in refused:
         result = _name(each, label, person)

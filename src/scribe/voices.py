@@ -5,19 +5,24 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import platform
 import re
+import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
+from scribe.attendees import looks_like_label
 from scribe.attribution import unit
 from scribe.cleanup import read_regular_bytes
 from scribe.diarizer import DIMENSION, MODEL, REVISION
 from scribe.errors import AppError, InputValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from scribe.schema import Turn, Word
 
@@ -84,8 +89,18 @@ class VoicesAudio(BaseModel):
     sha256: str
 
 
+class VoicesNamed(BaseModel):
+    """Who a speaker was enrolled as, and the library file that holds the voice."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    by: Literal["enrolled"]
+    entry: str
+
+
 class VoicesSpeaker(BaseModel):
-    """One unnamed speaker's voice in one transcript."""
+    """One speaker's voice in one transcript."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -95,8 +110,9 @@ class VoicesSpeaker(BaseModel):
     seconds: float
     split_half: float | None
     centroid: list[FiniteFloat] | None
-    reason: Literal["thin"] | None
+    reason: Literal["thin", "named", "forgotten", "purged"] | None
     intervals: list[tuple[float, float]]
+    named: VoicesNamed | None = None
 
 
 class VoicesFile(BaseModel):
@@ -241,3 +257,193 @@ def is_current(path: Path, turns: Sequence[Turn]) -> bool:
         and stored.model == model_key()
         and stored.turns_fingerprint == turns_fingerprint(turns)
     )
+
+
+# A name that is not one of these is no entry: sync conflict copies and temporaries.
+_ENTRY_NAME = re.compile(r"[a-z0-9-]+\.[0-9a-f]{16}\.voice\.json")
+_ENTRY_ID_LENGTH = 16
+# No name is applied to a voice scoring below this, so a forget that clears every centroid
+# at or above it leaves none that would be named the forgotten person.
+FORGET_CUT = 0.60
+_NAME_REFUSED = (",", "|", "<", ">")
+
+
+class VoiceSource(BaseModel):
+    """The speech an entry was made from; the intervals let a later model embed it again."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    transcript: str
+    audio_sha256: str
+    label: str
+    intervals: list[tuple[float, float]]
+
+
+class VoiceEntry(BaseModel):
+    """One enrollment: one person's voice from one recording under one model."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[1]
+    name: str
+    kind: Literal["named"]
+    model: str
+    package: str
+    dimension: int
+    vector: list[FiniteFloat]
+    seconds: float
+    segments: int
+    source: VoiceSource
+    enrolled_at: str
+    host: str
+
+
+class NamedFile(BaseModel):
+    """The one key `forget` reads of a file that may hold an entry."""
+
+    # DIVERGE: extra="ignore": a conflict copy or an entry of another version is
+    # deleted by its name alone, whatever else it holds.
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    name: str
+
+
+def now() -> str:
+    """Return the present moment as ISO 8601 UTC."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def this_host() -> str:
+    """Return the name of this machine."""
+    return platform.node()
+
+
+def fold(name: str) -> str:
+    """Return `name` NFC-normalized and casefolded: one key for its case and encoding variants."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def slug(name: str) -> str:
+    """Return `name` folded, each run outside a-z0-9 a dash, ends trimmed."""
+    return re.sub(r"[^a-z0-9]+", "-", fold(name)).strip("-") or "voice"
+
+
+def entry_file_name(name: str, audio_sha256: str, model: str) -> str:
+    """Return SLUG.ID.voice.json: one name, one recording, one model is one file name."""
+    joined = "\0".join(["named", fold(name), audio_sha256, model])
+    digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()
+    return f"{slug(name)}.{digest[:_ENTRY_ID_LENGTH]}.voice.json"
+
+
+def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
+    """Write `entry` in `folder` unless its file name exists; return the name and whether it wrote.
+
+    The text goes to a dot-prefixed temporary file that is then linked onto the final
+    name, which refuses a name that exists: no entry file is ever rewritten.
+
+    Raises:
+        InputValidationError: The entry holds text UTF-8 cannot encode.
+    """
+    name = entry_file_name(entry.name, entry.source.audio_sha256, entry.model)
+    try:
+        text = entry.model_dump_json(indent=2) + "\n"
+    # PydanticSerializationError, a ValueError, on a file name UTF-8 cannot encode.
+    except ValueError as exc:
+        raise InputValidationError(f"cannot write {name}: {exc}") from exc
+    # Named like an entry, so a forget run after a killed write deletes it as well.
+    temporary = folder / f".{os.getpid()}.{name}"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.link(temporary, folder / name)
+    except FileExistsError:
+        return name, False
+    finally:
+        temporary.unlink(missing_ok=True)
+    return name, True
+
+
+def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
+    """Return the library's entries with their file names, one per (name, recording, model).
+
+    Only SLUG.ID.voice.json files are read, in name order; one that does not parse is
+    one `warn` line and is skipped.
+    """
+    kept: dict[tuple[str, str, str], tuple[str, VoiceEntry]] = {}
+    for path in sorted(folder.iterdir()):
+        if _ENTRY_NAME.fullmatch(path.name) is None:
+            continue
+        try:
+            entry = VoiceEntry.model_validate_json(read_regular_bytes(path, "the entry"))
+        # ValueError covers pydantic's ValidationError.
+        except (AppError, ValueError) as exc:
+            warn(f"voices: skipped {path.name}: {exc}")
+            continue
+        key = (fold(entry.name), entry.source.audio_sha256, entry.model)
+        kept.setdefault(key, (path.name, entry))
+    return list(kept.values())
+
+
+def prototypes(entries: Sequence[VoiceEntry]) -> dict[str, tuple[float, ...]]:
+    """Return each folded name's unit mean of `entries`, leaving out one with no direction."""
+    grouped: dict[str, list[list[float]]] = {}
+    for entry in entries:
+        grouped.setdefault(fold(entry.name), []).append(entry.vector)
+    found = {name: unit_mean(vectors) for name, vectors in grouped.items()}
+    return {name: mean for name, mean in found.items() if mean is not None}
+
+
+def current_entries(entries: Sequence[tuple[str, VoiceEntry]]) -> list[VoiceEntry]:
+    """Return the entries of this model key whose vectors have DIMENSION values."""
+    return [
+        entry
+        for _, entry in entries
+        if entry.model == model_key() and len(entry.vector) == entry.dimension == DIMENSION
+    ]
+
+
+def display_names(entries: Sequence[VoiceEntry]) -> dict[str, str]:
+    """Return each folded name's spelling in its earliest entry."""
+    earliest: dict[str, VoiceEntry] = {}
+    for entry in entries:
+        held = earliest.get(fold(entry.name))
+        if held is None or entry.enrolled_at < held.enrolled_at:
+            earliest[fold(entry.name)] = entry
+    return {folded: entry.name for folded, entry in earliest.items()}
+
+
+def person_name(text: str) -> str:
+    """Return PERSON trimmed and NFC-normalized.
+
+    Raises:
+        InputValidationError: It is empty, holds a line break, `,`, `|`, `<` or `>`,
+            reads like a speaker label, or is not UTF-8 text.
+    """
+    name = unicodedata.normalize("NFC", text.strip())
+    if not name:
+        raise InputValidationError("PERSON is empty")
+    if name.splitlines() != [name] or any(mark in name for mark in _NAME_REFUSED):
+        raise InputValidationError(
+            f"PERSON {name!r} may not hold a line break, ',', '|', '<' or '>'"
+        )
+    if looks_like_label(name):
+        raise InputValidationError(f"PERSON {name!r} reads like a speaker label")
+    try:
+        name.encode("utf-8")
+    # An argument of bytes that are not UTF-8 arrives holding lone surrogates.
+    except UnicodeEncodeError:
+        raise InputValidationError(f"PERSON {name!r} is not UTF-8 text") from None
+    return name
+
+
+def companion(path: Path, suffix: str) -> Path:
+    """Return the file beside a .md, .turns.json or .voices.json `path` that ends in `suffix`.
+
+    Raises:
+        InputValidationError: `path` ends in none of the three.
+    """
+    for ending in (".md", _TURNS_SUFFIX, _VOICES_SUFFIX):
+        if path.name.endswith(ending) and len(path.name) > len(ending):
+            return path.with_name(path.name.removesuffix(ending) + suffix)
+    raise InputValidationError(f"{path} is not a .md, .turns.json or .voices.json file")

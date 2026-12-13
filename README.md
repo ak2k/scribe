@@ -202,6 +202,38 @@ summary line counts scanned, current and failed; the exit is 0. `--dry-run`
 lists what it would scan, then the count and hours of audio, and writes
 nothing.
 
+```bash
+scribe voices name Calls/call.turns.json "Speaker 2" "Ann Lee"
+scribe voices list
+scribe voices show Calls/call.turns.json
+scribe voices forget "Ann Lee" --in Calls/
+scribe voices forget --unnamed --in Calls/
+```
+
+`scribe voices name TRANSCRIPT LABEL PERSON` enrolls the stored centroid of one
+speaker record; TRANSCRIPT is the `.md`, `.turns.json` or `.voices.json` path.
+It writes `SLUG.ID.voice.json` into the library folder, never rewriting a file,
+then rewrites the voices file with that record's `centroid` null,
+`reason: "named"` and `named`. A rerun after a failure between the two writes
+finishes the voices file. PERSON may not be empty, hold a line break, `,`, `|`,
+`<` or `>`, read like a speaker label, differ from a library name only in case,
+or already have an entry from another label of the recording, and LABEL must
+hold a stored centroid: else exit 2, one line. Only files named like
+`SLUG.ID.voice.json` are entries; sync conflict copies are ignored.
+`scribe voices list` prints one line per name: its entries and seconds of
+speech. `scribe voices show TRANSCRIPT` prints one line per speaker record: its
+speech, its state, the three closest names among entries of other recordings,
+and the start of its longest turn.
+
+`scribe voices forget NAME --in FOLDER...` deletes every library file whose name
+holds `.voice` and ends in `.json` and whose `name` is NAME in any case
+(conflict copies included), and nulls, with `reason: "forgotten"`, each
+centroid in a voices file directly in a FOLDER that scores 0.60 or more against
+NAME's voice. `--unnamed` nulls every stored centroid instead, with
+`reason: "purged"`. A forget leaves copies in the synced folder's trash and
+version history, and the name where it was already rendered in a `.md` or
+`.turns.json` file.
+
 ## Inspect the schema
 
 ```bash
