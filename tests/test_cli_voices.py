@@ -620,6 +620,27 @@ def test_scan_of_a_speaker_number_too_long_to_read_is_one_line_and_the_scan_goes
     assert voices_path(second).exists()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS file names are always UTF-8")
+def test_scan_of_audio_whose_path_utf8_cannot_carry_is_one_line_and_the_scan_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    first, second = stage(tmp_path / "A", "a", 2), stage(tmp_path / "B", "b", 2)
+    # The byte decodes to a lone surrogate, which the voices file's audio path cannot carry.
+    moved = (tmp_path / "A").rename(os.fsdecode(os.fsencode(tmp_path) + b"/\xff"))
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(moved), str(second)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    # The stream writes the surrogate as an escape, so the line holds the name, not the path.
+    assert f"/{first.name}: cannot write " in lines[0]
+    assert lines[1:] == ["scribe: voices scan: 1 scanned, 0 current, 1 failed"]
+    assert not [path for path in moved.iterdir() if path.name.endswith((".voices.json", ".tmp"))]
+    assert voices_path(second).exists()
+
+
 def test_scan_of_a_failing_worker_is_one_line_per_transcript_and_the_scan_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

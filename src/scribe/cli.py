@@ -3115,7 +3115,12 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     # Turns relabeled while the worker ran may have a newer scan's file, which this would replace.
     if turns_fingerprint(Transcript.load(turns_path).turns) != stored.turns_fingerprint:
         raise InputValidationError("the transcript changed while the scan read it")
-    _publish(voices, stored.model_dump_json(indent=2) + "\n")
+    try:
+        text = stored.model_dump_json(indent=2) + "\n"
+    # PydanticSerializationError, a ValueError, on an audio path UTF-8 cannot encode.
+    except ValueError as exc:
+        raise InputValidationError(f"cannot write {voices}: {exc}") from exc
+    _publish(voices, text)
 
 
 @voices_app.command(name="scan")
