@@ -25,6 +25,7 @@ from tests.voices_fakes import (
     hearing,
     library,
     runner,
+    scanned,
     speakers_of,
     stage,
     swap,
@@ -41,6 +42,671 @@ _NOT_SET = (
     "SCRIBE_VOICES_DIR is not set; it names the voice library's folder, "
     "and `scribe voices` is off without it"
 )
+
+
+def blend(*parts: tuple[int, float]) -> list[float]:
+    """The unit voice made of weighted axes."""
+    raw = [0.0] * len(axis(0))
+    for index, weight in parts:
+        raw[index] = weight
+    norm = math.sqrt(sum(value * value for value in raw))
+    return [value / norm for value in raw]
+
+
+def entries(folder: Path) -> list[dict[str, object]]:
+    """The library's entry files, parsed, in file-name order."""
+    return [
+        cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+        for path in sorted(folder.glob("*.voice.json"))
+    ]
+
+
+def _holds(found: object, vector: list[float]) -> bool:
+    if isinstance(found, list):
+        items = cast("list[object]", found)
+        return close(items, vector) or any(_holds(item, vector) for item in items)
+    if isinstance(found, dict):
+        return any(_holds(item, vector) for item in cast("dict[str, object]", found).values())
+    return False
+
+
+def holds(path: Path, vector: list[float]) -> bool:
+    """Whether the JSON file at `path` holds `vector` anywhere in it."""
+    return _holds(cast("object", json.loads(path.read_text(encoding="utf-8"))), vector)
+
+
+def _name(turns: Path, label: str, person: str) -> Result:
+    return runner.invoke(app, ["voices", "name", str(turns), label, person])
+
+
+def test_forget_removes_every_entry_for_the_name_and_leaves_no_copy_of_its_vectors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    bob = [axis(0), blend((0, 1.0), (6, 0.2))]
+    first = scanned(calls, "call1", [bob[0], axis(1)], monkeypatch)
+    second = scanned(calls, "call2", [bob[1], axis(2)], monkeypatch)
+    # Bob's voice again, never named: a copy the forget must not leave behind.
+    third = scanned(calls, "call3", [axis(3), bob[0]], monkeypatch)
+    for turns, label, person in [
+        (first, "Speaker 1", "Bob"),
+        (first, "Speaker 2", "Carol"),
+        (second, "Speaker 1", "Bob"),
+    ]:
+        named = runner.invoke(app, ["voices", "name", str(turns), label, person])
+        assert named.exit_code == 0, named.output
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert [entry["name"] for entry in entries(voices)] == ["Carol"]
+    copies = [path for path in tmp_path.rglob("*.json") for vector in bob if holds(path, vector)]
+    assert copies == []
+    assert close(speakers_of(third)["Speaker 1"]["centroid"], axis(3))
+
+
+def test_name_refuses_a_label_look_alike_a_line_break_a_case_variant_and_a_second_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    other = scanned(tmp_path / "Calls", "other", [axis(2), axis(3)], monkeypatch)
+
+    refused = [
+        (turns, "Speaker 2", "Speaker 3"),
+        (turns, "Speaker 2", "Bo\nb"),
+        # Another recording, so only the case rule refuses it.
+        (other, "Speaker 1", "BOB"),
+        (turns, "Speaker 2", "Bob"),
+        # Named, so the record holds no centroid.
+        (turns, "Speaker 1", "Carol"),
+        (turns, "Speaker 9", "Carol"),
+        # How an argument of bytes that are not UTF-8 arrives.
+        (turns, "Speaker 2", "Bo\udcffb"),
+    ]
+    for each, label, person in refused:
+        result = _name(each, label, person)
+        assert result.exit_code == 2, (person, result.output)
+        assert result.stderr.count("\n") == 1, result.stderr
+
+    assert [entry["name"] for entry in entries(voices)] == ["Bob"]
+
+
+def test_name_reruns_after_a_failure_between_its_two_writes_without_a_second_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    kept = voices_path(turns).read_bytes()
+    # Two moments, so an entry the rerun wrote again would not hold the same bytes.
+    stamps = iter(["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"])
+    monkeypatch.setattr("scribe.cli.now", lambda: next(stamps))
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    written = {path.name: path.read_bytes() for path in voices.glob("*.voice.json")}
+    (entry,) = voices.glob("*.voice.json")
+    voices_path(turns).write_bytes(kept)
+
+    # Held open, so a file put in its place cannot take its inode number.
+    with entry.open("rb") as held:
+        rerun = _name(turns, "Speaker 1", "Bob")
+        assert entry.stat().st_ino == os.fstat(held.fileno()).st_ino
+
+    assert rerun.exit_code == 0, rerun.output
+    assert {path.name: path.read_bytes() for path in voices.glob("*.voice.json")} == written
+    record = speakers_of(turns)["Speaker 1"]
+    assert (record["centroid"], record["reason"]) == (None, "named")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    assert fake.requests == []
+
+
+def test_name_refuses_a_file_at_the_entry_name_that_is_not_its_entry_and_keeps_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    kept = voices_path(turns).read_bytes()
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    voices_path(turns).write_bytes(kept)
+    (taken,) = voices.glob("*.voice.json")
+    taken.write_text("{", encoding="utf-8")
+
+    result = _name(turns, "Speaker 1", "Bob")
+
+    assert result.exit_code == 2, result.output
+    assert taken.read_text(encoding="utf-8") == "{"
+    record = speakers_of(turns)["Speaker 1"]
+    assert close(record["centroid"], axis(0))
+    assert (record["reason"], record["named"]) == (None, None)
+
+
+def test_list_prints_one_line_per_name_in_casefold_order_and_leaves_out_a_conflict_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1), axis(2)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(4)], monkeypatch)
+    for turns, label, person in [
+        (first, "Speaker 1", "bob"),
+        (first, "Speaker 2", "Álvaro"),
+        (first, "Speaker 3", "carol"),
+        (second, "Speaker 1", "bob"),
+    ]:
+        assert _name(turns, label, person).exit_code == 0
+    entry = next(voices.glob("bob.*.voice.json"))
+    copy = entry.with_name(entry.name.replace(".voice.json", " (1).voice.json"))
+    copy.write_bytes(entry.read_bytes().replace(b'"bob"', b'"zed"'))
+
+    result = runner.invoke(app, ["voices", "list"])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert [line.split(":")[0] for line in lines] == ["bob", "carol", "Álvaro"]
+    assert lines[0].startswith("bob: 2 entries, ")
+    assert lines[1].startswith("carol: 1 entry, ")
+    assert lines[1].endswith(" s of speech")
+
+
+def test_forget_clears_a_conflict_copy_and_unnamed_clears_every_stored_centroid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    entry = next(voices.glob("bob.*.voice.json"))
+    copy = entry.with_name(entry.name.replace(".voice.json", " (1).voice.json"))
+    copy.write_bytes(entry.read_bytes())
+    both = runner.invoke(app, ["voices", "forget", "--in", str(calls)])
+    neither = runner.invoke(app, ["voices", "forget", "Bob", "--unnamed", "--in", str(calls)])
+    assert (both.exit_code, neither.exit_code) == (2, 2)
+
+    result = runner.invoke(app, ["voices", "forget", "BOB", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert list(voices.glob("*.json")) == []
+    assert "trash and version history" in result.stderr
+    purged = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(calls)])
+    assert purged.exit_code == 0, purged.output
+    record = speakers_of(turns)["Speaker 2"]
+    assert (record["centroid"], record["reason"]) == (None, "purged")
+
+
+def test_forget_clears_at_the_cut_in_conflict_copies_and_only_in_files_of_the_entrys_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    near = blend((0, 0.65), (5, math.sqrt(1 - 0.65**2)))
+    far = blend((0, 0.55), (6, math.sqrt(1 - 0.55**2)))
+    second = scanned(calls, "b", [near, far], monkeypatch)
+    other = scanned(calls, "c", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    copy = voices_path(second).with_name("b (1).voices.json")
+    copy.write_bytes(voices_path(second).read_bytes())
+    stored = cast("dict[str, object]", json.loads(voices_path(other).read_text(encoding="utf-8")))
+    model = json.dumps({**stored, "model": "pyannote/other@v9"})
+    voices_path(other).write_text(model, encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    for path in (voices_path(second), copy):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        cleared, kept = cast("list[dict[str, object]]", data["speakers"])
+        assert (cleared["centroid"], cleared["reason"]) == (None, "forgotten"), path.name
+        assert close(kept["centroid"], far), path.name
+        assert kept["reason"] is None
+    record = speakers_of(other)["Speaker 1"]
+    assert close(record["centroid"], axis(0))
+    assert record["reason"] is None
+
+
+def test_show_prints_each_record_with_its_state_and_leaves_out_its_own_recordings_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+
+    own = runner.invoke(app, ["voices", "show", str(first)])
+    other = runner.invoke(app, ["voices", "show", str(second)])
+
+    assert own.exit_code == 0, own.output
+    own_lines = own.stdout.splitlines()
+    assert own_lines[0].startswith("Speaker 1: 46.4 s, 16 segments, named Bob; top none; ")
+    assert len(own_lines[0].split('"')[1].split()) == 3
+    assert own_lines[1].startswith("Speaker 2: 46.4 s, 16 segments, unnamed; top none; ")
+    lines = other.stdout.splitlines()
+    assert lines[0].startswith("Speaker 1: 46.4 s, 16 segments, unnamed; top Bob 1.00; ")
+    assert lines[1].startswith("Speaker 2: 46.4 s, 16 segments, unnamed; top Bob 0.00; ")
+
+
+def test_show_scores_no_record_of_a_voices_file_made_by_another_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    path = voices_path(second)
+    stored = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+    path.write_text(json.dumps({**stored, "model": "pyannote/other@v9"}), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "show", str(second)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert lines[0].startswith("Speaker 1: 46.4 s, 16 segments, unnamed; top none; ")
+    assert lines[1].startswith("Speaker 2: 46.4 s, 16 segments, unnamed; top none; ")
+
+
+def test_list_and_show_leave_out_an_entry_of_another_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = entries(voices)
+    zed = json.dumps({**entry, "name": "Zed", "model": "pyannote/other@v9"})
+    (voices / "zed.0123456789abcdef.voice.json").write_text(zed, encoding="utf-8")
+
+    listed = runner.invoke(app, ["voices", "list"])
+    shown = runner.invoke(app, ["voices", "show", str(second)])
+
+    assert listed.exit_code == 0, listed.output
+    assert listed.stdout.splitlines() == ["Bob: 1 entry, 46.4 s of speech"]
+    assert shown.exit_code == 0, shown.output
+    assert "; top Bob 1.00; " in shown.stdout.splitlines()[0]
+
+
+def test_show_prints_the_three_closest_names_of_four_in_score_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1), axis(2), axis(3)], monkeypatch)
+    for number, person in enumerate(["Ann", "Ben", "Cy", "Di"], start=1):
+        assert _name(first, f"Speaker {number}", person).exit_code == 0
+    mixed = blend((0, 0.5), (1, 0.4), (2, 0.3), (3, 0.2), (7, 0.6))
+    second = scanned(calls, "b", [mixed, axis(5)], monkeypatch)
+
+    result = runner.invoke(app, ["voices", "show", str(second)])
+
+    assert result.exit_code == 0, result.output
+    assert "; top Ann 0.53, Ben 0.42, Cy 0.32; " in result.stdout.splitlines()[0]
+
+
+def test_each_new_command_without_the_setting_exits_2_with_the_scan_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("SCRIBE_VOICES_DIR", raising=False)
+    commands = [
+        ["voices", "name", str(tmp_path / "a.md"), "Speaker 1", "Bob"],
+        ["voices", "list"],
+        ["voices", "forget", "Bob", "--in", str(tmp_path)],
+        ["voices", "show", str(tmp_path / "a.md")],
+    ]
+    for argv in commands:
+        result = runner.invoke(app, argv)
+        assert result.exit_code == 2, argv
+        assert _NOT_SET in result.stderr
+
+
+def test_forget_leaves_a_voices_file_holding_a_number_json_cannot_hold_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    path = voices_path(scanned(calls, "a", [axis(0), axis(1)], monkeypatch))
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(path.read_bytes()))
+    stored["speakers"][0]["seconds"] = 7.25
+    path.write_text(json.dumps(stored, indent=2).replace("7.25", "1e309"), encoding="utf-8")
+    written = path.read_bytes()
+
+    result = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert path.read_bytes() == written
+
+
+def test_name_and_show_refuse_a_voices_file_whose_transcript_was_relabeled_since_its_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    data = cast("dict[str, list[dict[str, str]]]", json.loads(turns.read_bytes()))
+    swapped = {"Speaker 1": "Speaker 2", "Speaker 2": "Speaker 1"}
+    for turn in data["turns"]:
+        turn["speaker"] = swapped[turn["speaker"]]
+    turns.write_text(json.dumps(data), encoding="utf-8")
+    kept = voices_path(turns).read_bytes()
+
+    named = _name(turns, "Speaker 1", "Bob")
+    shown = runner.invoke(app, ["voices", "show", str(turns)])
+
+    assert (named.exit_code, shown.exit_code) == (2, 2), (named.output, shown.output)
+    assert list(voices.iterdir()) == []
+    assert voices_path(turns).read_bytes() == kept
+
+
+def test_name_refuses_a_short_centroid_and_a_rerun_whose_entry_holds_another_vector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    kept = voices_path(turns).read_bytes()
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    damaged = cast("dict[str, object]", json.loads(entry.read_bytes()))
+    entry.write_text(json.dumps({**damaged, "vector": []}), encoding="utf-8")
+    voices_path(turns).write_bytes(kept)
+    rerun = _name(turns, "Speaker 1", "Bob")
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(kept))
+    stored["speakers"][1]["centroid"] = [1.0]
+    voices_path(turns).write_text(json.dumps(stored), encoding="utf-8")
+
+    short = _name(turns, "Speaker 2", "Carol")
+
+    assert (rerun.exit_code, short.exit_code) == (2, 2), (rerun.output, short.output)
+    assert [path.name for path in voices.iterdir()] == [entry.name]
+    assert close(speakers_of(turns)["Speaker 1"]["centroid"], axis(0))
+
+
+def test_name_refuses_a_voice_an_interrupted_run_enrolled_under_another_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    kept = voices_path(turns).read_bytes()
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    voices_path(turns).write_bytes(kept)
+
+    result = _name(turns, "Speaker 1", "Robert")
+
+    assert result.exit_code == 2, result.output
+    assert [entry["name"] for entry in entries(voices)] == ["Bob"]
+    assert close(speakers_of(turns)["Speaker 1"]["centroid"], axis(0))
+
+
+def test_forget_clears_an_exact_copy_of_one_entry_that_the_mean_scores_below_the_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for name, voice in [("a", axis(0)), ("b", axis(1)), ("c", axis(1))]:
+        turns = scanned(calls, name, [voice, axis(5)], monkeypatch)
+        assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    fourth = scanned(calls, "d", [axis(4), axis(0)], monkeypatch)
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    record = speakers_of(fourth)["Speaker 2"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+    assert close(speakers_of(fourth)["Speaker 1"]["centroid"], axis(4))
+
+
+def test_forget_counts_each_conflict_copied_entry_once_and_one_left_only_as_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for name, voice in [("a", axis(0)), ("b", axis(1))]:
+        turns = scanned(calls, name, [voice, axis(2)], monkeypatch)
+        assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    # 0.64 against the mean of a and b; 0.40 were a's entry counted twice.
+    near = blend((1, 0.9), (3, math.sqrt(1 - 0.9**2)))
+    third = scanned(calls, "c", [axis(4), near], monkeypatch)
+    for entry in voices.glob("*.voice.json"):
+        copy = entry.with_name(entry.name.replace(".voice.json", " (1).voice.json"))
+        held = cast("dict[str, dict[str, str]]", json.loads(entry.read_bytes()))
+        if held["source"]["transcript"] == "b.voices.json":
+            entry.rename(copy)
+        else:
+            copy.write_bytes(entry.read_bytes())
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert list(voices.iterdir()) == []
+    record = speakers_of(third)["Speaker 2"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+    assert close(speakers_of(third)["Speaker 1"]["centroid"], axis(4))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode bits")
+def test_forget_deletes_nothing_while_an_entry_or_a_voices_file_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(2), axis(0)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    forget = ["voices", "forget", "Bob", "--in", str(calls)]
+    failed: list[int] = []
+    for locked in (entry, voices_path(second)):
+        locked.chmod(0)
+        try:
+            failed.append(runner.invoke(app, forget).exit_code)
+        finally:
+            locked.chmod(0o644)
+    # No file to read, so no reason to stop.
+    (voices / "kept.voice.json").mkdir()
+
+    result = runner.invoke(app, forget)
+
+    assert failed == [2, 2]
+    assert result.exit_code == 0, result.output
+    copies = [path for path in tmp_path.rglob("*.json") if path.is_file() and holds(path, axis(0))]
+    assert copies == []
+
+
+def test_forget_run_while_name_runs_is_refused_so_name_writes_back_no_forgotten_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    forget = ["voices", "forget", "Bob", "--in", str(calls)]
+    during: list[int] = []
+
+    def racing() -> str:
+        # Name has read the voices file and has not written it back.
+        during.append(runner.invoke(app, forget).exit_code)
+        return "2026-12-13T00:00:00Z"
+
+    monkeypatch.setattr("scribe.cli.now", racing)
+    named = _name(second, "Speaker 2", "Carol")
+    result = runner.invoke(app, forget)
+
+    assert (named.exit_code, during, result.exit_code) == (0, [2], 0), named.output
+    assert [path for path in tmp_path.rglob("*.json") if holds(path, axis(0))] == []
+
+
+def test_forget_deletes_the_temporaries_killed_writes_left_holding_a_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    published = calls / ".b.voices.json.3.tmp"
+    published.write_bytes(voices_path(second).read_bytes())
+    # Cut inside the vector, so it parses as nothing.
+    partial = voices / f".99.{entry.name}"
+    partial.write_bytes(entry.read_bytes()[:400])
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert (published.exists(), partial.exists()) == (False, False)
+
+
+def test_forget_reads_the_voice_of_an_entry_holding_a_field_it_does_not_know_and_no_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(2), axis(0)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    held = cast("dict[str, object]", json.loads(entry.read_bytes()))
+    entry.write_text(json.dumps({**held, "sync_revision": 1}), encoding="utf-8")
+    forget = ["voices", "forget", "Bob", "--in", str(calls)]
+
+    result = runner.invoke(app, forget)
+    voiceless = voices / "bob.0123456789abcdef.voice.json"
+    voiceless.write_text('{"name": "Bob"}', encoding="utf-8")
+    stopped = runner.invoke(app, forget)
+
+    assert (result.exit_code, stopped.exit_code) == (0, 2), result.output
+    record = speakers_of(second)["Speaker 2"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+    assert voiceless.exists()
+
+
+def test_forget_averages_an_intact_conflict_copy_of_an_entry_whose_vector_is_cut_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [blend((0, 0.8), (5, 0.6)), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    entry.with_name(entry.name.replace(".voice.json", " (1).voice.json")).write_bytes(
+        entry.read_bytes()
+    )
+    held = cast("dict[str, object]", json.loads(entry.read_bytes()))
+    entry.write_text(json.dumps({**held, "vector": []}), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    record = speakers_of(second)["Speaker 1"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+
+
+def test_name_refuses_a_voices_file_of_other_audio_with_the_same_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(2), axis(3)], monkeypatch)
+    voices_path(second).write_bytes(voices_path(first).read_bytes())
+
+    result = _name(second, "Speaker 1", "Bea")
+
+    assert result.exit_code == 2, result.output
+    assert list(voices.iterdir()) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads through any mode bits")
+def test_name_checks_conflict_copies_and_refuses_while_a_library_file_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(2), axis(3)], monkeypatch)
+    kept = voices_path(first).read_bytes()
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    voices_path(first).write_bytes(kept)
+    (entry,) = voices.glob("*.voice.json")
+    copy = entry.rename(entry.with_name(entry.name.replace(".voice.json", " (1).voice.json")))
+
+    robert = _name(first, "Speaker 1", "Robert")
+    copy.chmod(0)
+    try:
+        upper = _name(second, "Speaker 1", "BOB")
+    finally:
+        copy.chmod(0o644)
+
+    assert (robert.exit_code, upper.exit_code) == (2, 2), (robert.output, upper.output)
+    assert list(voices.iterdir()) == [copy]
+
+
+def test_name_rerun_finishes_with_its_entry_after_a_rename_of_it_or_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    kept = voices_path(turns).read_bytes()
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    renamed = entry.rename(voices / "bob.0000000000000000.voice.json")
+    moved = turns.rename(turns.with_name("moved.turns.json"))
+    voices_path(moved).write_bytes(kept)
+
+    result = _name(moved, "Speaker 1", "Bob")
+
+    assert result.exit_code == 0, result.output
+    assert list(voices.iterdir()) == [renamed]
+    named = {"name": "Bob", "by": "enrolled", "entry": renamed.name}
+    assert speakers_of(moved)["Speaker 1"]["named"] == named
+
+
+def test_forget_in_the_library_folder_takes_no_voices_file_there_for_an_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(voices, "a", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(voices)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.count("\n") == 1, result.stderr
+
+
+def test_forget_deletes_no_entry_while_a_voices_file_does_not_parse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    path = voices_path(scanned(calls, "b", [axis(2), axis(0)], monkeypatch))
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    path.write_bytes(path.read_bytes()[:-3])
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert len(entries(voices)) == 1
+
+
+def test_forget_marks_the_record_named_as_the_person_forgotten_and_names_nobody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "a", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+
+    result = runner.invoke(app, ["voices", "forget", "bob", "--in", str(turns.parent)])
+
+    assert result.exit_code == 0, result.output
+    assert "deleted 1 entries and cleared 0 centroids" in result.stderr
+    record = speakers_of(turns)["Speaker 1"]
+    assert (record["centroid"], record["reason"], record["named"]) == (None, "forgotten", None)
 
 
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
@@ -850,3 +1516,18 @@ def test_readme_describes_the_scan_its_file_and_its_fields() -> None:
 
     for text in ("voices scan PATH...", "NAME.voices.json", "turns_fingerprint", "--dry-run"):
         assert text in section
+
+
+def test_readme_describes_the_four_library_commands_and_what_a_forget_leaves() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Name speakers from their voices", 1)[1].split("\n## ", 1)[0]
+
+    for text in (
+        "voices name TRANSCRIPT LABEL PERSON",
+        "voices list",
+        "voices show TRANSCRIPT",
+        "voices forget NAME --in FOLDER...",
+        "SLUG.ID.voice.json",
+        "trash and version history",
+    ):
+        assert text in " ".join(section.split())
