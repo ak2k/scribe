@@ -246,6 +246,7 @@ def test_scan_of_audio_whose_sha_mismatches_is_one_line_and_no_decode(
         pytest.param("b.turns.json", id="next-transcript"),
         pytest.param("a.turns.json", id="own-transcript"),
         pytest.param("a.mp3", id="own-audio"),
+        pytest.param("b.voices.json", id="another-voices-file"),
     ],
 )
 def test_scan_refuses_a_voices_file_that_links_to_another_file_before_any_decode(
@@ -265,12 +266,42 @@ def test_scan_refuses_a_voices_file_that_links_to_another_file_before_any_decode
     assert result.exit_code == 0, result.output
     assert {name: (calls / name).read_bytes() for name in kept} == kept
     assert result.stderr.splitlines() == [
-        f"scribe: voices scan: {first}: the voices file {link} links to {calls / target}, "
-        "which is not a *.voices.json file",
+        f"scribe: voices scan: {first}: the voices file {link} is not a regular file",
         "scribe: voices scan: 1 scanned, 0 current, 1 failed",
     ]
     assert len(fake.requests) == 1
-    assert voices_path(second).exists()
+    assert speakers_of(second)["Speaker 1"]["segments"] == 16
+    assert link.is_symlink()
+
+
+def test_scan_replaces_a_voices_link_made_during_the_embed_and_never_writes_through_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first, second = stage(calls, "a", 2), stage(calls, "b", 2)
+    link = voices_path(first)
+    kept = {path.name: path.read_bytes() for path in calls.iterdir()}
+    fake = hearing([axis(0), axis(1)])
+    run = fake.run
+
+    def linking(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # After the scan checked the voices path, before it writes the file.
+        if argv[0] != FFMPEG:
+            link.symlink_to(second)
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", linking)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(first)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert {name: (calls / name).read_bytes() for name in kept} == kept
+    assert not link.is_symlink()
+    assert sorted(speakers_of(first)) == ["Speaker 1", "Speaker 2"]
 
 
 def test_scan_of_audio_replaced_while_it_is_read_is_one_line_and_writes_nothing(

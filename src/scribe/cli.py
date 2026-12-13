@@ -117,7 +117,6 @@ from scribe.voices import (
     is_conflict_copy,
     is_current,
     is_turns_name,
-    is_voices_name,
     library_dir,
     model_key,
     speaker_number,
@@ -3027,28 +3026,36 @@ def _scan_audio(source: Source, turns_path: Path) -> tuple[Path, str]:
 
 
 def _voices_target(turns_path: Path) -> Path:
-    """Return the voices file beside `turns_path`, refused unless a write through it is safe.
+    """Return the voices file beside `turns_path`, refused unless it is absent or a regular file.
 
     Raises:
-        InputValidationError: A write through it would land on a file not named
-            *.voices.json, such as a transcript or a recording a link leads to, or
-            on a file that is not a regular file, such as a FIFO.
-        OSError: A directory on the way is missing, the links loop, or a stat fails.
+        InputValidationError: It is a link, a FIFO or another file that is not a
+            regular file, which the scan's rename would replace.
+        OSError: The stat fails other than for a missing file.
     """
     path = voices_path(turns_path)
-    target = _destination(path)
-    if not is_voices_name(target.name):
-        raise InputValidationError(
-            f"the voices file {path} links to {target}, which is not a *.voices.json file"
-        )
     try:
-        found = target.stat()
+        found = path.lstat()
     except FileNotFoundError:
         return path
-    # _write_artifact writes into a FIFO or a device, which waits for a reader.
     if not stat.S_ISREG(found.st_mode):
         raise InputValidationError(f"the voices file {path} is not a regular file")
     return path
+
+
+def _publish(path: Path, text: str) -> None:
+    """Write `text` to a new file and rename it to `path`, replacing whatever entry is there.
+
+    Never written through: a link made at `path` after `_voices_target` checked it
+    is replaced, and the file it leads to keeps its bytes.
+    """
+    descriptor, temporary = _new_sibling(path, 0o666)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _scan_one(turns_path: Path, transcript: Transcript) -> None:
@@ -3099,7 +3106,7 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
         turns_fingerprint=turns_fingerprint(transcript.turns),
         speakers=speakers,
     )
-    _write_artifact(voices, stored.model_dump_json(indent=2) + "\n")
+    _publish(voices, stored.model_dump_json(indent=2) + "\n")
 
 
 @voices_app.command(name="scan")

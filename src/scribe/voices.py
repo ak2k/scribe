@@ -120,11 +120,6 @@ def voices_path(turns_path: Path) -> Path:
     return turns_path.with_name(turns_path.name.removesuffix(_TURNS_SUFFIX) + _VOICES_SUFFIX)
 
 
-def is_voices_name(name: str) -> bool:
-    """Whether `name` is a *.voices.json file name."""
-    return name.endswith(_VOICES_SUFFIX)
-
-
 def is_turns_name(name: str) -> bool:
     """Whether `name` is a *.turns.json file name."""
     return name.endswith(_TURNS_SUFFIX) and len(name) > len(_TURNS_SUFFIX)
