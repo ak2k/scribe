@@ -279,6 +279,47 @@ def test_scan_of_a_failing_worker_is_one_line_per_transcript_and_the_scan_goes_o
     assert len(fake.requests) == 2
 
 
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        pytest.param(
+            {"source": {"kind": "other", "ref": "call.mp3"}},
+            "the transcript names no source audio",
+            id="no-source-audio",
+        ),
+        pytest.param(
+            {"source": {"kind": "audio", "ref": "call.mp3"}},
+            "the source audio has no recorded sha256",
+            id="no-sha256",
+        ),
+        pytest.param(
+            {"source": {"kind": "audio", "ref": "/gone/lost.mp3", "sha256": "0" * 64}},
+            "the source audio lost.mp3 is not found",
+            id="missing-audio",
+        ),
+    ],
+)
+def test_scan_of_a_transcript_it_cannot_embed_is_one_line_before_any_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, object], said: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    stored = cast("dict[str, object]", json.loads(turns.read_text("utf-8")))
+    turns.write_text(json.dumps({**stored, **change}), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: {said}",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert fake.calls == []
+    assert not voices_path(turns).exists()
+
+
 def test_scan_with_the_setting_unset_exits_2_with_the_gate_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
