@@ -17,7 +17,7 @@ from typer.core import TyperGroup, TyperOption
 from typer.main import get_command
 from typer.testing import CliRunner
 
-from scribe.cli import app, terms_app
+from scribe.cli import app, terms_app, voices_app
 from scribe.schema import Engine, Source, Transcript, Word
 from scribe.turns import turns_from_speakers
 from scribe.writers import to_markdown
@@ -794,3 +794,4 @@ def test_terms_help_is_plain_like_the_top_level_help() -> None:
     # the group built on its own prints the same plain help.
     assert app.rich_markup_mode is None
     assert terms_app.rich_markup_mode is None
+    assert voices_app.rich_markup_mode is None

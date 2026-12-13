@@ -173,6 +173,16 @@ Install it in `~/.claude/settings.json`; `async` keeps it from delaying a prompt
 }
 ```
 
+## Name speakers from their voices
+
+`scribe voices` is the voice library's command group. It is off unless
+`SCRIBE_VOICES_DIR` names the library's folder: an absolute path to a folder
+that exists. When the setting is unset or empty, is not an absolute path, or
+names no folder, every `scribe voices` command, `--help` of a subcommand
+included, prints one line to stderr naming the setting and exits 2. With the
+library set, bare `scribe voices` prints the group help and exits 0. No other
+command reads the setting.
+
 ## Inspect the schema
 
 ```bash

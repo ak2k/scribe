@@ -45,6 +45,12 @@ def canary_secret(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_voice_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a developer's own SCRIBE_VOICES_DIR from reaching a test."""
+    monkeypatch.delenv("SCRIBE_VOICES_DIR", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def reset_structlog() -> Iterator[None]:
     """Undo a CLI run's logging setup, which binds the stderr that run captured."""
     yield
