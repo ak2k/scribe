@@ -130,10 +130,13 @@ def test_scan_of_a_merged_call_embeds_the_app_tracks_words_in_its_recording(
     turns = stage(tmp_path / "Calls", "call", 2)
     stored = cast("dict[str, object]", json.loads(turns.read_text("utf-8")))
     source = cast("dict[str, object]", stored["source"])
+    # Only the app track's source is the recording its words were heard in.
+    stored["source"] = {"kind": "other", "ref": "merged"}
     words = cast("list[dict[str, object]]", stored["words"])
     for word in words:
         word["track"] = 1
-    mic = {"role": "mic", "label": "Me", "source": source, "transcript_sha256": "0" * 64}
+    mic_source = {"kind": "audio", "ref": "mic.mp3"}
+    mic = {"role": "mic", "label": "Me", "source": mic_source, "transcript_sha256": "0" * 64}
     app_side = {"role": "app", "source": source, "transcript_sha256": "1" * 64}
     stored["tracks"] = [mic, app_side]
     turns.write_text(json.dumps(stored), encoding="utf-8")
@@ -144,6 +147,8 @@ def test_scan_of_a_merged_call_embeds_the_app_tracks_words_in_its_recording(
 
     assert result.exit_code == 0, result.output
     assert len(fake.requests) == 1
+    decode = fake.calls[0]
+    assert decode[decode.index("-i") + 1] == source["ref"]
     assert sorted(speakers_of(turns)) == ["Speaker 1", "Speaker 2"]
     stored["tracks"] = [mic, app_side, app_side]
     turns.write_text(json.dumps(stored), encoding="utf-8")
