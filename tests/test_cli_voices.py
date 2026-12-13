@@ -373,6 +373,26 @@ def test_forget_leaves_a_voices_file_holding_a_number_json_cannot_hold_as_it_was
     assert path.read_bytes() == written
 
 
+def test_name_and_show_refuse_a_voices_file_whose_transcript_was_relabeled_since_its_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "call", [axis(0), axis(1)], monkeypatch)
+    data = cast("dict[str, list[dict[str, str]]]", json.loads(turns.read_bytes()))
+    swapped = {"Speaker 1": "Speaker 2", "Speaker 2": "Speaker 1"}
+    for turn in data["turns"]:
+        turn["speaker"] = swapped[turn["speaker"]]
+    turns.write_text(json.dumps(data), encoding="utf-8")
+    kept = voices_path(turns).read_bytes()
+
+    named = _name(turns, "Speaker 1", "Bob")
+    shown = runner.invoke(app, ["voices", "show", str(turns)])
+
+    assert (named.exit_code, shown.exit_code) == (2, 2), (named.output, shown.output)
+    assert list(voices.iterdir()) == []
+    assert voices_path(turns).read_bytes() == kept
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

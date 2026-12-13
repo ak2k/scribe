@@ -123,6 +123,7 @@ from scribe.voices import (
     companion,
     current_entries,
     display_names,
+    fits,
     fold,
     is_conflict_copy,
     is_current,
@@ -3230,6 +3231,10 @@ def voices_name(
         who = person_name(person)
         target = companion(transcript, ".voices.json")
         stored = _read_voices(target)
+        # A relabel since the scan moves a label onto another voice.
+        turns = companion(transcript, ".turns.json")
+        if not fits(stored, Transcript.load(turns).turns):
+            raise InputValidationError(f"{target} is stale; run scribe voices scan {turns}")
         record = next((each for each in stored.speakers if each.label == label), None)
         if record is None or record.centroid is None:
             raise InputValidationError(f"{label} has no stored voice in {target}")
@@ -3420,7 +3425,10 @@ def voices_show(
     try:
         library = read_entries(library_dir(os.environ), _warn)
         stored = _read_voices(companion(transcript, ".voices.json"))
-        turns = Transcript.load(companion(transcript, ".turns.json")).turns
+        loaded = companion(transcript, ".turns.json")
+        turns = Transcript.load(loaded).turns
+        if stored.turns_fingerprint != turns_fingerprint(turns):
+            raise InputValidationError(f"{loaded} changed since its scan; run scribe voices scan")
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
     # An entry of this recording would score its own speaker, and a centroid of

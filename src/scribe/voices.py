@@ -238,16 +238,21 @@ def speaker_record(
 
 
 def is_current(path: Path, turns: Sequence[Turn]) -> bool:
-    """Whether the voices file at `path` parses, has this model key and these turns' fingerprint.
-
-    Its centroids must have DIMENSION values each, as every vector the worker gives does.
-    """
+    """Whether the voices file at `path` parses and `fits` these turns."""
     try:
         # Not read_bytes: opening a FIFO with no writer would wait forever.
         stored = VoicesFile.model_validate_json(read_regular_bytes(path, "the voices file"))
     # ValueError covers pydantic's ValidationError: a file of another shape is stale.
     except (AppError, ValueError):
         return False
+    return fits(stored, turns)
+
+
+def fits(stored: VoicesFile, turns: Sequence[Turn]) -> bool:
+    """Whether `stored` has this model key and these turns' fingerprint.
+
+    Its centroids must have DIMENSION values each, as every vector the worker gives does.
+    """
     sized = stored.dimension == DIMENSION and all(
         len(speaker.centroid) == DIMENSION
         for speaker in stored.speakers
