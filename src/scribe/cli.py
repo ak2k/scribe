@@ -11,6 +11,7 @@ import json
 import math
 import os
 import secrets
+import shutil
 import stat
 import sys
 import tempfile
@@ -3084,10 +3085,15 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     embeddings: Sequence[Sequence[float] | None] = ()
     device = "none"
     if intervals:
-        diarization = PyannoteDiarizer().diarize(audio, intervals, timeline=False)
-        # A file replaced between the hash and the decode would be stored under the old hash.
-        if _sha256(audio) != sha256:
-            raise InputValidationError(f"{audio} changed while the scan read it")
+        # The decode reads a private copy of the bytes hashed: the recording can be
+        # replaced and put back while it is read.
+        private = tempfile.TemporaryDirectory(prefix="scribe-voices-", ignore_cleanup_errors=True)
+        with private as folder:
+            copy = Path(folder) / audio.name
+            shutil.copyfile(audio, copy)
+            if _sha256(copy) != sha256:
+                raise InputValidationError(f"{audio} changed while the scan read it")
+            diarization = PyannoteDiarizer().diarize(copy, intervals, timeline=False)
         embeddings, device = diarization.embeddings, diarization.device
     speakers: list[VoicesSpeaker] = []
     at = 0

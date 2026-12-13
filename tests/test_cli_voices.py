@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -191,8 +192,8 @@ def test_scan_of_a_merged_call_embeds_the_app_tracks_words_in_its_recording(
 
     assert result.exit_code == 0, result.output
     assert len(fake.requests) == 1
-    decode = fake.calls[0]
-    assert decode[decode.index("-i") + 1] == source["ref"]
+    read = cast("dict[str, str]", json.loads(voices_path(turns).read_text("utf-8"))["audio"])
+    assert read["ref"] == source["ref"]
     assert sorted(speakers_of(turns)) == ["Speaker 1", "Speaker 2"]
     stored["tracks"] = [mic, app_side, app_side]
     turns.write_text(json.dumps(stored), encoding="utf-8")
@@ -304,7 +305,7 @@ def test_scan_replaces_a_voices_link_made_during_the_embed_and_never_writes_thro
     assert sorted(speakers_of(first)) == ["Speaker 1", "Speaker 2"]
 
 
-def test_scan_of_audio_replaced_while_it_is_read_is_one_line_and_writes_nothing(
+def test_scan_of_audio_replaced_after_its_hash_is_one_line_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     library(tmp_path, monkeypatch)
@@ -312,17 +313,14 @@ def test_scan_of_audio_replaced_while_it_is_read_is_one_line_and_writes_nothing(
     turns = stage(calls, "call", 2)
     audio = calls / "call.mp3"
     fake = hearing([axis(0), axis(1)])
-    run = fake.run
 
-    def replacing(
-        argv: list[str], *, env: dict[str, str], timeout: float
-    ) -> subprocess.CompletedProcess[str]:
-        # A sync client replaces the recording after its hash, before the decode reads it.
-        if argv[0] == FFMPEG:
-            audio.write_bytes(b"another recording")
-        return run(argv, env=env, timeout=timeout)
+    def replacing(path: Path) -> str:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        # A sync client replaces the recording just after the scan hashed it.
+        audio.write_bytes(b"another recording")
+        return digest
 
-    monkeypatch.setattr(fake, "run", replacing)
+    monkeypatch.setattr("scribe.cli._sha256", replacing)
     swap(monkeypatch, fake)
 
     result = runner.invoke(app, ["voices", "scan", str(turns)])
@@ -333,6 +331,41 @@ def test_scan_of_audio_replaced_while_it_is_read_is_one_line_and_writes_nothing(
         "scribe: voices scan: 0 scanned, 0 current, 1 failed",
     ]
     assert not voices_path(turns).exists()
+    assert fake.calls == []
+
+
+def test_scan_decodes_the_bytes_it_hashed_though_the_audio_is_replaced_and_put_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage(calls, "call", 2)
+    audio = calls / "call.mp3"
+    hashed = audio.read_bytes()
+    fake = hearing([axis(0), axis(1)])
+    run = fake.run
+    decoded: list[str] = []
+
+    def replacing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # Another recording while the decode reads, the hashed one back before the worker.
+        if argv[0] == FFMPEG:
+            audio.write_bytes(b"another recording")
+            read = Path(argv[argv.index("-i") + 1]).read_bytes()
+            decoded.append(hashlib.sha256(read).hexdigest())
+        else:
+            audio.write_bytes(hashed)
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", replacing)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    stored = cast("dict[str, str]", json.loads(voices_path(turns).read_text("utf-8"))["audio"])
+    assert (stored["ref"], decoded) == (str(audio), [stored["sha256"]])
 
 
 def test_scan_of_a_voices_path_that_is_a_pipe_is_one_line_and_never_blocks(
