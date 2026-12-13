@@ -217,20 +217,24 @@ then rewrites the voices file with that record's `centroid` null,
 `reason: "named"` and `named`. A rerun after a failure between the two writes
 finishes the voices file. PERSON may not be empty, hold a line break, `,`, `|`,
 `<` or `>`, read like a speaker label, differ from a library name only in case,
-or already have an entry from another label of the recording, and LABEL must
-hold a stored centroid: else exit 2, one line. Only files named like
+or already have an entry from another label of the recording; LABEL must
+hold a stored centroid no other name's entry holds; and the voices file must be
+current with its transcript (rescan it after a relabel): else exit 2, one line.
+Only files named like
 `SLUG.ID.voice.json` are entries; sync conflict copies are ignored.
 `scribe voices list` prints one line per name: its entries and seconds of
 speech. `scribe voices show TRANSCRIPT` prints one line per speaker record: its
 speech, its state, the three closest names among entries of other recordings,
-and the start of its longest turn.
+and the start of its longest turn; it exits 2 after a relabel, as `name` does.
 
 `scribe voices forget NAME --in FOLDER...` deletes every library file whose name
 holds `.voice` and ends in `.json` and whose `name` is NAME in any case
 (conflict copies included), and nulls, with `reason: "forgotten"`, each
 centroid in a voices file directly in a FOLDER that scores 0.60 or more against
-NAME's voice. `--unnamed` nulls every stored centroid instead, with
-`reason: "purged"`. A forget leaves copies in the synced folder's trash and
+NAME's voice or equals one of its entries. A file it cannot read stops it
+before it deletes anything: exit 2. `--unnamed` nulls every stored centroid
+instead, with `reason: "purged"`. `name` and `forget` exit 2 while another of
+them holds the library. A forget leaves copies in the synced folder's trash and
 version history, and the name where it was already rendered in a `.md` or
 `.turns.json` file.
 
