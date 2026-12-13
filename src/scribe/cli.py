@@ -2983,11 +2983,13 @@ def _scan_transcripts(paths: Sequence[Path]) -> list[Path]:
         InputValidationError: A PATH is neither a *.turns.json file nor a folder, or
             cannot be read.
     """
-    found: list[Path] = []
+    # Keyed by the resolved folder and the name: one transcript named two ways is
+    # scanned once, and a link of another name keeps its own voices file.
+    found: dict[tuple[Path, str], Path] = {}
     for path in paths:
         try:
             if path.is_dir():
-                found += sorted(
+                listed = sorted(
                     child
                     for child in path.iterdir()
                     if is_turns_name(child.name)
@@ -2995,12 +2997,14 @@ def _scan_transcripts(paths: Sequence[Path]) -> list[Path]:
                     and child.is_file()
                 )
             elif is_turns_name(path.name) and path.is_file():
-                found.append(path)
+                listed = [path]
             else:
                 raise InputValidationError(f"{path} is neither a *.turns.json file nor a folder")
+            for each in listed:
+                found.setdefault((each.parent.resolve(), each.name), each)
         except OSError as exc:
             raise InputValidationError(f"cannot read {path}: {exc}") from exc
-    return list(dict.fromkeys(found))
+    return list(found.values())
 
 
 def _scan_audio(source: Source, turns_path: Path) -> tuple[Path, str]:

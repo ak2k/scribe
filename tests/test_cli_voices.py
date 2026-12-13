@@ -384,6 +384,25 @@ def test_scan_dry_run_lists_what_it_would_scan_and_writes_and_runs_nothing(
     assert not voices_path(turns).exists()
 
 
+def test_scan_takes_a_transcript_named_two_ways_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    monkeypatch.chdir(tmp_path)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+    named = ["Calls/call.turns.json", str(turns), "Calls"]
+
+    listed = runner.invoke(app, ["voices", "scan", "--dry-run", *named])
+    result = runner.invoke(app, ["voices", "scan", *named])
+
+    assert listed.stdout.splitlines() == ["Calls/call.turns.json"]
+    assert listed.stderr.splitlines() == ["scribe: voices scan: 1 to scan, 0.03 hours of audio"]
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert len(fake.requests) == 1
+
+
 def test_scan_dry_run_counts_the_duration_else_the_last_words_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
