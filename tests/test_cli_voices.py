@@ -5,9 +5,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import signal
+import stat
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NoReturn, cast
 
 import pytest
 
@@ -300,6 +302,40 @@ def test_scan_of_audio_replaced_while_it_is_read_is_one_line_and_writes_nothing(
         "scribe: voices scan: 0 scanned, 0 current, 1 failed",
     ]
     assert not voices_path(turns).exists()
+
+
+def test_scan_of_a_voices_path_that_is_a_pipe_is_one_line_and_never_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    pipe = voices_path(turns)
+    os.mkfifo(pipe)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    def blocked(*_: object) -> NoReturn:
+        raise AssertionError("the scan blocked on the pipe")
+
+    # Repeating, so each run that opens the pipe and waits ends rather than hangs.
+    previous = signal.signal(signal.SIGALRM, blocked)
+    signal.setitimer(signal.ITIMER_REAL, 10, 10)
+    try:
+        listed = runner.invoke(app, ["voices", "scan", "--dry-run", str(turns)])
+        result = runner.invoke(app, ["voices", "scan", str(turns)])
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert listed.exit_code == 0, listed.output
+    assert listed.stdout.splitlines() == [str(turns)]
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: the voices file {pipe} is not a regular file",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert fake.calls == []
+    assert stat.S_ISFIFO(pipe.stat().st_mode)
 
 
 def test_scan_of_an_unparsable_transcript_is_one_line_and_the_next_is_still_scanned(

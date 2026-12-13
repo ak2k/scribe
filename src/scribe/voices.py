@@ -12,8 +12,9 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from scribe.attribution import unit
+from scribe.cleanup import read_regular_bytes
 from scribe.diarizer import MODEL, REVISION
-from scribe.errors import InputValidationError
+from scribe.errors import AppError, InputValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -215,8 +216,9 @@ def speaker_record(
 def is_current(path: Path, turns: Sequence[Turn]) -> bool:
     """Whether the voices file at `path` parses, has this model key and these turns' fingerprint."""
     try:
-        stored = VoicesFile.model_validate_json(path.read_bytes())
+        # Not read_bytes: opening a FIFO with no writer would wait forever.
+        stored = VoicesFile.model_validate_json(read_regular_bytes(path, "the voices file"))
     # ValueError covers pydantic's ValidationError: a file of another shape is stale.
-    except (OSError, ValueError):
+    except (AppError, ValueError):
         return False
     return stored.model == model_key() and stored.turns_fingerprint == turns_fingerprint(turns)

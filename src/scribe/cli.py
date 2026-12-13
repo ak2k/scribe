@@ -3027,8 +3027,9 @@ def _voices_target(turns_path: Path) -> Path:
 
     Raises:
         InputValidationError: A write through it would land on a file not named
-            *.voices.json, such as a transcript or a recording a link leads to.
-        OSError: A directory on the way is missing, or the links loop.
+            *.voices.json, such as a transcript or a recording a link leads to, or
+            on a file that is not a regular file, such as a FIFO.
+        OSError: A directory on the way is missing, the links loop, or a stat fails.
     """
     path = voices_path(turns_path)
     target = _destination(path)
@@ -3036,6 +3037,13 @@ def _voices_target(turns_path: Path) -> Path:
         raise InputValidationError(
             f"the voices file {path} links to {target}, which is not a *.voices.json file"
         )
+    try:
+        found = target.stat()
+    except FileNotFoundError:
+        return path
+    # _write_artifact writes into a FIFO or a device, which waits for a reader.
+    if not stat.S_ISREG(found.st_mode):
+        raise InputValidationError(f"the voices file {path} is not a regular file")
     return path
 
 
