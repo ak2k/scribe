@@ -11,7 +11,7 @@ import re
 import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
@@ -116,6 +116,20 @@ class VoicesSpeaker(BaseModel):
     named: VoicesNamed | None = None
 
 
+class VoicesMic(BaseModel):
+    """The mic side of a merged call: its own label, and where its voice went."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    label: str
+    segments: int
+    seconds: FiniteFloat
+    # The library file of the self entry; None when the mic side is thin. Never the centroid:
+    # the operator's vector lives only in the library.
+    entry: str | None
+    reason: Literal["thin"] | None
+
+
 class VoicesFile(BaseModel):
     """What `scribe voices scan` writes beside a transcript."""
 
@@ -130,6 +144,7 @@ class VoicesFile(BaseModel):
     audio: VoicesAudio
     turns_fingerprint: str
     speakers: list[VoicesSpeaker]
+    mic: VoicesMic | None = None
 
 
 def voices_path(turns_path: Path) -> Path:
@@ -277,6 +292,8 @@ _TEMPORARY = re.compile(
 # at or above it leaves none that would be named the forgotten person.
 FORGET_CUT = 0.60
 _NAME_REFUSED = (",", "|", "<", ">")
+# A named entry is a speaker the operator named; a self entry is the operator, from a mic side.
+EntryKind = Literal["named", "self"]
 
 
 class VoiceSource(BaseModel):
@@ -297,7 +314,7 @@ class VoiceEntry(BaseModel):
 
     schema_version: Literal[1]
     name: str
-    kind: Literal["named"]
+    kind: EntryKind
     model: str
     package: str
     dimension: int
@@ -359,9 +376,19 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", fold(name)).strip("-") or "voice"
 
 
-def entry_file_name(name: str, audio_sha256: str, model: str) -> str:
-    """Return SLUG.ID.voice.json: one name, one recording, one model is one file name."""
-    joined = "\0".join(["named", fold(name), audio_sha256, model])
+def entry_file_name(name: str, audio_sha256: str, model: str, kind: EntryKind = "named") -> str:
+    """Return SLUG.ID.voice.json: one name, one recording, one model is one file name.
+
+    A self entry's id leaves the name out: the mic recording and the model are the voice.
+    """
+    match kind:
+        case "self":
+            parts = [kind, audio_sha256, model]
+        case "named":
+            parts = [kind, fold(name), audio_sha256, model]
+        case _:
+            assert_never(kind)
+    joined = "\0".join(parts)
     digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()
     return f"{slug(name)}.{digest[:_ENTRY_ID_LENGTH]}.voice.json"
 
@@ -375,7 +402,7 @@ def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
     Raises:
         InputValidationError: The entry holds text UTF-8 cannot encode.
     """
-    name = entry_file_name(entry.name, entry.source.audio_sha256, entry.model)
+    name = entry_file_name(entry.name, entry.source.audio_sha256, entry.model, entry.kind)
     try:
         text = entry.model_dump_json(indent=2) + "\n"
     # PydanticSerializationError, a ValueError, on a file name UTF-8 cannot encode.
