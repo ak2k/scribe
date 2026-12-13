@@ -2,27 +2,722 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
+import math
 import os
+import signal
+import stat
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NoReturn, cast
 
 import pytest
-from typer.testing import CliRunner
 
 from scribe.cli import app
+from scribe.diarizer import MODEL, REVISION
 from scribe.errors import InputValidationError
+from tests.diarizer_fakes import FFMPEG, FakeWorker
+from tests.voices_fakes import (
+    axis,
+    close,
+    hearing,
+    library,
+    runner,
+    speakers_of,
+    stage,
+    swap,
+    voices_path,
+)
 
 if TYPE_CHECKING:
+    import subprocess
     from types import ModuleType
 
-runner = CliRunner()
+    from typer.testing import Result
 
 _NOT_SET = (
     "SCRIBE_VOICES_DIR is not set; it names the voice library's folder, "
     "and `scribe voices` is off without it"
 )
+
+
+def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    request = cast("dict[str, object]", json.loads(fake.requests[0]))
+    assert (len(fake.requests), request["timeline"]) == (1, False)
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
+    assert stored["model"] == f"{MODEL}@{REVISION}"
+    speakers = speakers_of(turns)
+    assert sorted(speakers) == ["Speaker 1", "Speaker 2"]
+    for label, voice in [("Speaker 1", axis(0)), ("Speaker 2", axis(1))]:
+        record = speakers[label]
+        assert (record["segments"], record["reason"]) == (16, None)
+        assert close(record["seconds"], 16 * 2.9)
+        assert close(record["centroid"], voice)
+
+
+def test_scan_of_a_folder_with_one_current_and_one_stale_transcript_runs_one_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = stage(calls, "a", 2)
+    second = stage(calls, "b", 2)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(first)]).exit_code == 0
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.requests) == 1
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 1 current, 0 failed"]
+    assert voices_path(second).exists()
+
+
+def test_scan_of_a_moved_folder_reads_the_audio_beside_each_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    # The transcript's recorded audio path is absolute, and no longer exists.
+    moved = (tmp_path / "Calls").rename(tmp_path / "Moved")
+    monkeypatch.chdir(tmp_path)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", "Moved"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert voices_path(moved / turns.name).exists()
+
+
+def test_scan_reruns_a_voices_file_of_another_model_or_relabeled_turns_and_stores_split_half(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2, turns_each=31)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    first = speakers_of(turns)["Speaker 1"]
+    assert (first["segments"], close(first["split_half"], 1.0)) == (30, True)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text("utf-8")))
+    stored["model"] = "another/model@0"
+    voices_path(turns).write_text(json.dumps(stored), encoding="utf-8")
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    assert len(fake.requests) == 1
+
+    # The same boundaries under another label: the label is in the fingerprint.
+    relabeled = turns.read_text("utf-8").replace('"Speaker 1"', '"Ann"')
+    turns.write_text(relabeled, encoding="utf-8")
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    assert len(fake.requests) == 2
+    assert sorted(speakers_of(turns)) == ["Speaker 2"]
+
+
+def test_scan_reruns_a_voices_file_that_names_no_schema_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text("utf-8")))
+    del stored["schema_version"]
+    voices_path(turns).write_text(json.dumps(stored), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert len(fake.requests) == 1
+    assert json.loads(voices_path(turns).read_text("utf-8"))["schema_version"] == 1
+
+
+@pytest.mark.parametrize("label", ["Alice", "Speaker ?", "Speaker 01"])
+def test_scan_reruns_a_voices_file_holding_a_label_the_scan_never_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, label: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(voices_path(turns).read_text()))
+    stored["speakers"][0]["label"] = label
+    voices_path(turns).write_text(json.dumps(stored), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert len(fake.requests) == 1
+    assert sorted(speakers_of(turns)) == ["Speaker 1", "Speaker 2"]
+
+
+@pytest.mark.parametrize(
+    ("dimension", "length", "first"),
+    [
+        pytest.param(256, 1, 1.0, id="short-centroid"),
+        pytest.param(256, 256, math.nan, id="non-finite-value"),
+        pytest.param(128, 256, 1.0, id="another-dimension"),
+    ],
+)
+def test_scan_reruns_a_voices_file_holding_a_centroid_the_worker_never_gives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dimension: int, length: int, first: float
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text("utf-8")))
+    record = cast("list[dict[str, list[float]]]", stored["speakers"])[0]
+    stored["dimension"] = dimension
+    record["centroid"] = [first, *record["centroid"][1:]][:length]
+    voices_path(turns).write_text(json.dumps(stored), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert len(fake.requests) == 1
+    assert close(speakers_of(turns)["Speaker 1"]["centroid"], axis(0))
+
+
+def test_scan_of_a_merged_call_embeds_the_app_tracks_words_in_its_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    stored = cast("dict[str, object]", json.loads(turns.read_text("utf-8")))
+    source = cast("dict[str, object]", stored["source"])
+    # Only the app track's source is the recording its words were heard in.
+    stored["source"] = {"kind": "other", "ref": "merged"}
+    words = cast("list[dict[str, object]]", stored["words"])
+    for word in words:
+        word["track"] = 1
+    mic_source = {"kind": "audio", "ref": "mic.mp3"}
+    mic = {"role": "mic", "label": "Me", "source": mic_source, "transcript_sha256": "0" * 64}
+    app_side = {"role": "app", "source": source, "transcript_sha256": "1" * 64}
+    stored["tracks"] = [mic, app_side]
+    turns.write_text(json.dumps(stored), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.requests) == 1
+    read = cast("dict[str, str]", json.loads(voices_path(turns).read_text("utf-8"))["audio"])
+    assert read["ref"] == source["ref"]
+    assert sorted(speakers_of(turns)) == ["Speaker 1", "Speaker 2"]
+    stored["tracks"] = [mic, app_side, app_side]
+    turns.write_text(json.dumps(stored), encoding="utf-8")
+    voices_path(turns).unlink()
+    again = runner.invoke(app, ["voices", "scan", str(turns)])
+    assert again.stderr.splitlines()[0] == (
+        f"scribe: voices scan: {turns}: a merged transcript needs exactly one app track"
+    )
+
+
+def test_scan_stores_a_thin_label_with_its_reason_and_no_centroid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2, turns_each=5)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    record = speakers_of(turns)["Speaker 1"]
+    assert (record["segments"], record["centroid"], record["reason"]) == (5, None, "thin")
+    assert record["split_half"] is None
+
+
+def test_scan_of_audio_whose_sha_mismatches_is_one_line_and_no_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage(calls, "call", 2)
+    (calls / "call.mp3").write_bytes(b"a partly downloaded file")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: {calls / 'call.mp3'} is not the audio the transcript "
+        "was made from",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert fake.calls == []
+    assert not voices_path(turns).exists()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param("b.turns.json", id="next-transcript"),
+        pytest.param("a.turns.json", id="own-transcript"),
+        pytest.param("a.mp3", id="own-audio"),
+        pytest.param("b.voices.json", id="another-voices-file"),
+    ],
+)
+def test_scan_refuses_a_voices_file_that_links_to_another_file_before_any_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first, second = stage(calls, "a", 2), stage(calls, "b", 2)
+    link = voices_path(first)
+    link.symlink_to(calls / target)
+    kept = {path.name: path.read_bytes() for path in calls.iterdir() if path != link}
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert {name: (calls / name).read_bytes() for name in kept} == kept
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {first}: the voices file {link} is not a regular file",
+        "scribe: voices scan: 1 scanned, 0 current, 1 failed",
+    ]
+    assert len(fake.requests) == 1
+    assert speakers_of(second)["Speaker 1"]["segments"] == 16
+    assert link.is_symlink()
+
+
+def test_scan_replaces_a_voices_link_made_during_the_embed_and_never_writes_through_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first, second = stage(calls, "a", 2), stage(calls, "b", 2)
+    link = voices_path(first)
+    kept = {path.name: path.read_bytes() for path in calls.iterdir()}
+    fake = hearing([axis(0), axis(1)])
+    run = fake.run
+
+    def linking(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # After the scan checked the voices path, before it writes the file.
+        if argv[0] != FFMPEG:
+            link.symlink_to(second)
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", linking)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(first)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert {name: (calls / name).read_bytes() for name in kept} == kept
+    assert not link.is_symlink()
+    assert sorted(speakers_of(first)) == ["Speaker 1", "Speaker 2"]
+
+
+def test_scan_of_audio_replaced_after_its_hash_is_one_line_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage(calls, "call", 2)
+    audio = calls / "call.mp3"
+    fake = hearing([axis(0), axis(1)])
+
+    def replacing(path: Path) -> str:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        # A sync client replaces the recording just after the scan hashed it.
+        audio.write_bytes(b"another recording")
+        return digest
+
+    monkeypatch.setattr("scribe.cli._sha256", replacing)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: {audio} changed while the scan read it",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert not voices_path(turns).exists()
+    assert fake.calls == []
+
+
+def test_scan_decodes_the_bytes_it_hashed_though_the_audio_is_replaced_and_put_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage(calls, "call", 2)
+    audio = calls / "call.mp3"
+    hashed = audio.read_bytes()
+    fake = hearing([axis(0), axis(1)])
+    run = fake.run
+    decoded: list[str] = []
+
+    def replacing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # Another recording while the decode reads, the hashed one back before the worker.
+        if argv[0] == FFMPEG:
+            audio.write_bytes(b"another recording")
+            read = Path(argv[argv.index("-i") + 1]).read_bytes()
+            decoded.append(hashlib.sha256(read).hexdigest())
+        else:
+            audio.write_bytes(hashed)
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", replacing)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    stored = cast("dict[str, str]", json.loads(voices_path(turns).read_text("utf-8"))["audio"])
+    assert (stored["ref"], decoded) == (str(audio), [stored["sha256"]])
+
+
+def test_scan_keeps_the_voices_file_of_turns_relabeled_while_it_embedded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    fake = hearing([axis(0), axis(1)])
+    run = fake.run
+    later: list[Result] = []
+
+    def relabeling(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # The operator names Speaker 1 and a second scan finishes while this one embeds.
+        if argv[0] != FFMPEG:
+            relabeled = turns.read_text("utf-8").replace('"Speaker 1"', '"Lee"')
+            turns.write_text(relabeled, encoding="utf-8")
+            swap(monkeypatch, hearing([axis(0), axis(1)]))
+            later.append(runner.invoke(app, ["voices", "scan", str(turns)]))
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", relabeling)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert later[0].stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: the transcript changed while the scan read it",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert sorted(speakers_of(turns)) == ["Speaker 2"]
+
+
+def test_scan_of_a_voices_path_that_is_a_pipe_is_one_line_and_never_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    pipe = voices_path(turns)
+    os.mkfifo(pipe)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    def blocked(*_: object) -> NoReturn:
+        raise AssertionError("the scan blocked on the pipe")
+
+    # Repeating, so each run that opens the pipe and waits ends rather than hangs.
+    previous = signal.signal(signal.SIGALRM, blocked)
+    signal.setitimer(signal.ITIMER_REAL, 10, 10)
+    try:
+        listed = runner.invoke(app, ["voices", "scan", "--dry-run", str(turns)])
+        result = runner.invoke(app, ["voices", "scan", str(turns)])
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+    assert listed.exit_code == 0, listed.output
+    assert listed.stdout.splitlines() == [str(turns)]
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: the voices file {pipe} is not a regular file",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert fake.calls == []
+    assert stat.S_ISFIFO(pipe.stat().st_mode)
+
+
+def test_scan_of_an_unparsable_transcript_is_one_line_and_the_next_is_still_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    good = stage(calls, "b", 2)
+    broken = calls / "a.turns.json"
+    broken.write_text("{not json", encoding="utf-8")
+    ignored = calls / "b (2).turns.json"
+    ignored.write_text("{not json", encoding="utf-8")
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    assert len(lines) == 2
+    assert lines[0].startswith(f"scribe: voices scan: {broken}: ")
+    assert lines[1] == "scribe: voices scan: 1 scanned, 0 current, 1 failed"
+    assert voices_path(good).exists()
+    other = tmp_path / "notes.txt"
+    other.write_text("x", encoding="utf-8")
+    refused = runner.invoke(app, ["voices", "scan", str(calls), str(other)])
+    assert refused.exit_code == 2
+    assert refused.stderr.splitlines() == [
+        f"scribe: {other} is neither a *.turns.json file nor a folder"
+    ]
+
+
+def test_scan_dry_run_lists_what_it_would_scan_and_writes_and_runs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", "--dry-run", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [str(turns)]
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 to scan, 0.03 hours of audio"]
+    assert fake.calls == []
+    assert not voices_path(turns).exists()
+
+
+def test_scan_takes_a_transcript_named_two_ways_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    monkeypatch.chdir(tmp_path)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+    named = ["Calls/call.turns.json", str(turns), "Calls"]
+
+    listed = runner.invoke(app, ["voices", "scan", "--dry-run", *named])
+    result = runner.invoke(app, ["voices", "scan", *named])
+
+    assert listed.stdout.splitlines() == ["Calls/call.turns.json"]
+    assert listed.stderr.splitlines() == ["scribe: voices scan: 1 to scan, 0.03 hours of audio"]
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert len(fake.requests) == 1
+
+
+def test_scan_dry_run_counts_the_duration_else_the_last_words_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for name, duration in [("a", 7200.0), ("b", None)]:
+        turns = stage(calls, name, 2)
+        stored = cast("dict[str, object]", json.loads(turns.read_text("utf-8")))
+        turns.write_text(json.dumps({**stored, "duration": duration}), encoding="utf-8")
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", "--dry-run", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    # 7200 s, then 95.9 s, where b's last word ends.
+    assert result.stderr.splitlines() == ["scribe: voices scan: 2 to scan, 2.03 hours of audio"]
+
+
+def test_scan_aligns_a_turn_of_one_empty_word_as_turns_writes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    staged = turns.with_name("call.json")
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(staged.read_text("utf-8")))
+    stored["words"].append({"text": "", "start": 96.0, "end": 96.9, "speaker": 2})
+    staged.write_text(json.dumps(stored), encoding="utf-8")
+    rendered = ["turns", str(staged), "--no-llm-speakers", "--no-audio-speakers"]
+    assert runner.invoke(app, rendered).exit_code == 0
+    last = cast("list[dict[str, object]]", json.loads(turns.read_text("utf-8"))["turns"])[-1]
+    assert (last["speaker"], last["text"]) == ("Speaker 3", "")
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert sorted(speakers_of(turns)) == ["Speaker 1", "Speaker 2", "Speaker 3"]
+
+
+def test_scan_of_a_misaligned_transcript_is_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(turns.read_text("utf-8")))
+    stored["turns"][0]["text"] = "not the words"
+    turns.write_text(json.dumps(stored), encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: turn 1 is not made of the words that follow",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert fake.calls == []
+
+
+def test_scan_of_a_speaker_number_too_long_to_read_is_one_line_and_the_scan_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first, second = stage(calls, "a", 2), stage(calls, "b", 2)
+    stored = cast("dict[str, list[dict[str, object]]]", json.loads(first.read_text("utf-8")))
+    # More digits than Python reads as an int by default (4300).
+    stored["turns"][0]["speaker"] = "Speaker " + "1" * 4301
+    first.write_text(json.dumps(stored), encoding="utf-8")
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    # PYTHONINTMAXSTRDIGITS or -X int_max_str_digits can set another limit.
+    limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        result = runner.invoke(app, ["voices", "scan", str(calls)])
+    finally:
+        sys.set_int_max_str_digits(limit)
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {first}: a speaker number of 4301 digits is too large",
+        "scribe: voices scan: 1 scanned, 0 current, 1 failed",
+    ]
+    assert voices_path(second).exists()
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS file names are always UTF-8")
+def test_scan_of_audio_whose_path_utf8_cannot_carry_is_one_line_and_the_scan_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    first, second = stage(tmp_path / "A", "a", 2), stage(tmp_path / "B", "b", 2)
+    # The byte decodes to a lone surrogate, which the voices file's audio path cannot carry.
+    moved = (tmp_path / "A").rename(os.fsdecode(os.fsencode(tmp_path) + b"/\xff"))
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(moved), str(second)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    # The stream writes the surrogate as an escape, so the line holds the name, not the path.
+    assert f"/{first.name}: cannot write " in lines[0]
+    assert lines[1:] == ["scribe: voices scan: 1 scanned, 0 current, 1 failed"]
+    assert not [path for path in moved.iterdir() if path.name.endswith((".voices.json", ".tmp"))]
+    assert voices_path(second).exists()
+
+
+def test_scan_of_a_failing_worker_is_one_line_per_transcript_and_the_scan_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first, second = stage(calls, "a", 2), stage(calls, "b", 2)
+    fake = FakeWorker(returncode=1, stderr="Traceback\nboom\nRuntimeError: out of memory\n")
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    said = "the diarizer exited 1: Traceback boom RuntimeError: out of memory"
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {first}: {said}",
+        f"scribe: voices scan: {second}: {said}",
+        "scribe: voices scan: 0 scanned, 0 current, 2 failed",
+    ]
+    assert len(fake.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        pytest.param(
+            {"source": {"kind": "other", "ref": "call.mp3"}},
+            "the transcript names no source audio",
+            id="no-source-audio",
+        ),
+        pytest.param(
+            {"source": {"kind": "audio", "ref": "call.mp3"}},
+            "the source audio has no recorded sha256",
+            id="no-sha256",
+        ),
+        pytest.param(
+            {"source": {"kind": "audio", "ref": "TMP/gone/lost.mp3", "sha256": "0" * 64}},
+            "the source audio lost.mp3 is not found",
+            id="missing-audio",
+        ),
+        pytest.param({"words": []}, "the transcript has no words", id="turns-but-no-words"),
+        pytest.param(
+            {"words": [], "turns": []}, "the transcript has no words", id="no-turns-no-words"
+        ),
+    ],
+)
+def test_scan_of_a_transcript_it_cannot_embed_is_one_line_before_any_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, object], said: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "call", 2)
+    stored = cast("dict[str, object]", json.loads(turns.read_text("utf-8")))
+    # Under tmp_path: an absolute path elsewhere could name a file this host holds.
+    changed = json.dumps({**stored, **change}).replace('"TMP/', f'"{tmp_path}/')
+    turns.write_text(changed, encoding="utf-8")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: {said}",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert fake.calls == []
+    assert not voices_path(turns).exists()
+
+
+def test_scan_with_the_setting_unset_exits_2_with_the_gate_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SCRIBE_VOICES_DIR", raising=False)
+
+    result = runner.invoke(app, ["voices", "scan", str(tmp_path / "x.turns.json")])
+
+    assert result.stderr.splitlines() == [f"scribe: {_NOT_SET}"]
+    assert result.exit_code == 2
 
 
 def test_voices_without_an_absolute_library_folder_exits_2_naming_the_setting(
@@ -147,3 +842,11 @@ def test_readme_names_the_voices_setting_and_its_exit_code() -> None:
 
     assert "`SCRIBE_VOICES_DIR`" in section
     assert "exits 2" in section
+
+
+def test_readme_describes_the_scan_its_file_and_its_fields() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Name speakers from their voices", 1)[1].split("\n## ", 1)[0]
+
+    for text in ("voices scan PATH...", "NAME.voices.json", "turns_fingerprint", "--dry-run"):
+        assert text in section

@@ -183,6 +183,25 @@ included, prints one line to stderr naming the setting and exits 2. With the
 library set, bare `scribe voices` prints the group help and exits 0. No other
 command reads the setting.
 
+```bash
+scribe voices scan Calls/ [--dry-run]
+```
+
+`scribe voices scan PATH...` embeds, on this machine, each unnamed speaker
+("Speaker N") of a `*.turns.json` file, or of each one directly inside a folder
+(sync conflict copies like `call (2).turns.json` are skipped), and writes
+`NAME.voices.json` beside it; a PATH that is neither exits 2. The audio is the
+transcript's recorded path when that is absolute and exists, else the file of
+that name beside the transcript, and must match its recorded sha256. The file holds the model key, the audio's path
+and sha256, the `turns_fingerprint` and, per label, `segments`, `seconds`,
+`intervals`, a `centroid` (null with `reason: "thin"` below 15 segments) and
+`split_half`, a flag that the label may hold two voices when low. A file with
+the same model key and fingerprint is current and skipped without reading
+audio. A transcript that fails is one stderr line and the scan goes on; a
+summary line counts scanned, current and failed; the exit is 0. `--dry-run`
+lists what it would scan, then the count and hours of audio, and writes
+nothing.
+
 ## Inspect the schema
 
 ```bash
