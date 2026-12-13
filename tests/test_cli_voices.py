@@ -605,6 +605,21 @@ def test_forget_averages_an_intact_conflict_copy_of_an_entry_whose_vector_is_cut
     assert (record["centroid"], record["reason"]) == (None, "forgotten")
 
 
+def test_name_refuses_a_voices_file_of_other_audio_with_the_same_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(2), axis(3)], monkeypatch)
+    voices_path(second).write_bytes(voices_path(first).read_bytes())
+
+    result = _name(second, "Speaker 1", "Bea")
+
+    assert result.exit_code == 2, result.output
+    assert list(voices.iterdir()) == []
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

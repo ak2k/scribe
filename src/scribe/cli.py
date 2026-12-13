@@ -3254,8 +3254,13 @@ def voices_name(
             stored = _read_voices(target)
             # A relabel since the scan moves a label onto another voice.
             turns = companion(transcript, ".turns.json")
-            if not fits(stored, Transcript.load(turns).turns):
+            loaded = Transcript.load(turns)
+            if not fits(stored, loaded.turns):
                 raise InputValidationError(f"{target} is stale; run scribe voices scan {turns}")
+            # Another recording's voices file can hold the same turns.
+            scope = _pass_scope(loaded)
+            if scope is None or scope.source.sha256 != stored.audio.sha256:
+                raise InputValidationError(f"{target} is of other audio than {turns}")
             record = next((each for each in stored.speakers if each.label == label), None)
             if record is None or record.centroid is None:
                 raise InputValidationError(f"{label} has no stored voice in {target}")
