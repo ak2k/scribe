@@ -297,6 +297,10 @@ def test_scan_of_a_failing_worker_is_one_line_per_transcript_and_the_scan_goes_o
             "the source audio lost.mp3 is not found",
             id="missing-audio",
         ),
+        pytest.param({"words": []}, "the transcript has no words", id="turns-but-no-words"),
+        pytest.param(
+            {"words": [], "turns": []}, "the transcript has no words", id="no-turns-no-words"
+        ),
     ],
 )
 def test_scan_of_a_transcript_it_cannot_embed_is_one_line_before_any_decode(
