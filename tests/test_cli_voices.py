@@ -37,9 +37,12 @@ from tests.voices_fakes import (
 
 if TYPE_CHECKING:
     import subprocess
+    from collections.abc import Callable
     from types import ModuleType
 
     from typer.testing import Result
+
+    from scribe.voices import VoiceEntry
 
 _NOT_SET = (
     "SCRIBE_VOICES_DIR is not set; it names the voice library's folder, "
@@ -274,6 +277,30 @@ def test_list_prints_a_self_name_with_its_kind(
 
     assert result.exit_code == 0, result.output
     assert result.stdout.splitlines() == ["Me (self): 1 entry, 46.4 s of speech"]
+
+
+def test_list_never_leaves_out_an_entry_of_a_kind_it_does_not_print(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The base has no scribe.voices: imported at the top, it stops this file collecting there.
+    from scribe.voices import read_entries  # noqa: PLC0415  # see above
+
+    library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+
+    def with_a_guest(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
+        held = read_entries(folder, warn)
+        # No file parses into a kind outside EntryKind, so the copy skips validation.
+        guest = held[0][1].model_copy(update={"kind": "guest", "name": "Pat"})
+        return [*held, ("pat.0123456789abcdef.voice.json", guest)]
+
+    monkeypatch.setattr("scribe.cli.read_entries", with_a_guest)
+
+    result = runner.invoke(app, ["voices", "list"])
+
+    assert "Pat" in result.stdout or "'guest'" in str(result.exception), result.output
 
 
 def test_forget_removes_every_entry_for_the_name_and_leaves_no_copy_of_its_vectors(

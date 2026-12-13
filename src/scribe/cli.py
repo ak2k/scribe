@@ -3604,8 +3604,17 @@ def voices_list() -> None:
         entries = current_entries(read_entries(library_dir(os.environ), _warn))
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
-    for kind, suffix in (("named", ""), ("self", " (self)")):
-        of_kind = [entry for entry in entries if entry.kind == kind]
+    named: list[VoiceEntry] = []
+    selves: list[VoiceEntry] = []
+    for entry in entries:
+        match entry.kind:
+            case "named":
+                named.append(entry)
+            case "self":
+                selves.append(entry)
+            case _:
+                assert_never(entry.kind)
+    for of_kind, suffix in ((named, ""), (selves, " (self)")):
         shown = display_names(of_kind)
         for folded in sorted(shown):
             mine = [entry for entry in of_kind if fold(entry.name) == folded]
