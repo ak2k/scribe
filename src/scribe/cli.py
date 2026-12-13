@@ -3239,10 +3239,17 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     # PydanticSerializationError, a ValueError, on an audio path UTF-8 cannot encode.
     except ValueError as exc:
         raise InputValidationError(f"cannot write {voices}: {exc}") from exc
-    # After the checks, so a transcript that fails leaves no entry. A rescan's entry has
-    # the same file name, which write_entry leaves as it is.
+    # After the checks, so a transcript that fails leaves no entry.
     if mic is not None and mic[1] is not None:
-        write_entry(library_dir(os.environ), mic[1])
+        folder = library_dir(os.environ)
+        file_name, wrote = write_entry(folder, mic[1])
+        # A readable entry of this voice there was found and kept, so this file is no entry
+        # of it, and the voices file would name an entry that list never shows.
+        if not wrote:
+            raise InputValidationError(
+                f"{folder / file_name} exists and is no self entry of {mic[1].name} "
+                "from this recording; nothing was changed"
+            )
     _publish(voices, text)
 
 

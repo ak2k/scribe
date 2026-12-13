@@ -441,6 +441,27 @@ def test_show_counts_a_recording_once_for_a_name_with_a_named_and_a_self_entry_o
     assert "top Me 1.00;" in line or "top Me 0.71;" in line, line
 
 
+def test_a_damaged_file_at_the_self_entry_name_fails_the_transcript_and_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    damaged = voices / mic_entry_name(tmp_path / "Calls", "self")
+    damaged.write_text('{"schema_version": 1, "na', encoding="utf-8")
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: {damaged} exists and is no self entry of Me from "
+        "this recording; nothing was changed",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert not voices_path(turns).exists()
+    assert damaged.read_text(encoding="utf-8") == '{"schema_version": 1, "na'
+
+
 def test_forget_removes_every_entry_for_the_name_and_leaves_no_copy_of_its_vectors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
