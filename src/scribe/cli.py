@@ -114,6 +114,7 @@ from scribe.turns import (
 from scribe.vocab import TermsFile
 from scribe.voices import (
     FORGET_CUT,
+    HeldVoice,
     NamedFile,
     VoiceEntry,
     VoicesAudio,
@@ -3384,17 +3385,18 @@ def _clear_centroids(
     return cleared
 
 
-def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[VoiceEntry]]:
+def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[HeldVoice]]:
     """Return each file in `folder` named *.voice*.json whose `name` folds to `folded`.
 
     With it, the entries among those files, an entry file before its conflict copies:
     a copy may hold the only vector a scanned centroid repeats.
 
     Raises:
-        InputValidationError: A file cannot be read, so its vector is unknown.
+        InputValidationError: A file cannot be read, or one of the name holds no
+            vector that reads, so its voice is unknown.
     """
     paths: list[Path] = []
-    found: list[VoiceEntry] = []
+    found: list[HeldVoice] = []
     for path in sorted(folder.iterdir(), key=lambda each: (not is_entry_name(each.name), each)):
         if ".voice" not in path.name or not path.name.endswith(".json") or not path.is_file():
             continue
@@ -3411,8 +3413,10 @@ def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[VoiceEnt
             continue
         if fold(held.name) == folded:
             paths.append(path)
-            with suppress(ValueError):
-                found.append(VoiceEntry.model_validate_json(data))
+            try:
+                found.append(HeldVoice.model_validate_json(data))
+            except ValueError as exc:
+                raise InputValidationError(f"cannot read the voice in {path}: {exc}") from exc
     return paths, found
 
 

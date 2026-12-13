@@ -319,6 +319,26 @@ class NamedFile(BaseModel):
     name: str
 
 
+class HeldSource(BaseModel):
+    """The recording a file that names the forgotten person says its voice is from."""
+
+    # DIVERGE: extra="ignore", as in HeldVoice.
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    audio_sha256: str
+
+
+class HeldVoice(BaseModel):
+    """The voice `forget` matches with, of a file that names the forgotten person."""
+
+    # DIVERGE: extra="ignore": a field this version does not know hides no voice.
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    model: str
+    vector: list[FiniteFloat]
+    source: HeldSource
+
+
 def now() -> str:
     """Return the present moment as ISO 8601 UTC."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

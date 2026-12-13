@@ -559,6 +559,25 @@ def test_forget_deletes_the_temporaries_killed_writes_left_holding_a_voice(
     assert (published.exists(), partial.exists()) == (False, False)
 
 
+def test_forget_reads_the_voice_of_an_entry_holding_a_field_it_does_not_know(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(2), axis(0)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    (entry,) = voices.glob("*.voice.json")
+    held = cast("dict[str, object]", json.loads(entry.read_bytes()))
+    entry.write_text(json.dumps({**held, "sync_revision": 1}), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    record = speakers_of(second)["Speaker 2"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+
+
 def test_scan_writes_each_unnamed_speakers_centroid_with_its_model_and_speech(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
