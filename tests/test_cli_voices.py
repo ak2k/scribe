@@ -14,6 +14,7 @@ import pytest
 from scribe.cli import app
 from scribe.diarizer import MODEL, REVISION
 from scribe.errors import InputValidationError
+from tests.diarizer_fakes import FakeWorker
 from tests.voices_fakes import (
     axis,
     close,
@@ -255,6 +256,27 @@ def test_scan_of_a_misaligned_transcript_is_one_line(
         "scribe: voices scan: 0 scanned, 0 current, 1 failed",
     ]
     assert fake.calls == []
+
+
+def test_scan_of_a_failing_worker_is_one_line_per_transcript_and_the_scan_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first, second = stage(calls, "a", 2), stage(calls, "b", 2)
+    fake = FakeWorker(returncode=1, stderr="Traceback\nboom\nRuntimeError: out of memory\n")
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    said = "the diarizer exited 1: Traceback boom RuntimeError: out of memory"
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {first}: {said}",
+        f"scribe: voices scan: {second}: {said}",
+        "scribe: voices scan: 0 scanned, 0 current, 2 failed",
+    ]
+    assert len(fake.requests) == 2
 
 
 def test_scan_with_the_setting_unset_exits_2_with_the_gate_message(
