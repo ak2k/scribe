@@ -23,7 +23,7 @@ from scribe.diarizer import DIMENSION, MODEL, REVISION
 from scribe.errors import AppError, InputValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from scribe.schema import Turn, Word
 
@@ -669,14 +669,17 @@ def proxy_cut(files: Sequence[VoicesFile]) -> float | None:
     return statistics.median(halves) if halves else None
 
 
-def genuine_scores(entries: Sequence[VoiceEntry]) -> tuple[list[float], list[float]]:
-    """Return the pair scores and the margins of the named entries of one name.
+def genuine_scores(
+    entries: Sequence[VoiceEntry], counted: Sequence[VoiceEntry] = ()
+) -> tuple[list[float], list[float]]:
+    """Return the pair scores and the margins of the named entries of one name, and `counted`.
 
     A pair is two entries of one name from two recordings. An entry's margin is its score
     against its name's prototype minus its best score against another name's, each
-    prototype built without the entry's recording.
+    prototype built without the entry's recording. `counted` are the seed host's counted
+    self entries; they count as entries of their name.
     """
-    named = [entry for entry in entries if is_named(entry)]
+    named = [entry for entry in entries if is_named(entry)] + list(counted)
     pairs = [
         math.sumprod(one.vector, other.vector)
         for at, one in enumerate(named)
@@ -747,3 +750,89 @@ def calibration_in_use(folder: Path, warn: Callable[[str], None]) -> tuple[str, 
     return max(
         found, key=lambda pair: (pair[1].certain_pairs, pair[1].made_at, pair[0]), default=None
     )
+
+
+# The home entries that must agree before any self entry counts.
+SELF_SEEDS = 3
+
+
+def forget_cut(calibration: Calibration | None) -> float:
+    """Return the score at or above which `forget` clears a stored centroid.
+
+    FORGET_CUT, or the calibration's T when that is lower, so a forget still clears every
+    centroid at or above T.
+    """
+    return FORGET_CUT if calibration is None else min(FORGET_CUT, calibration.T)
+
+
+def count_self(
+    entries: Sequence[VoiceEntry], cut: float | None, measured: Collection[str]
+) -> tuple[list[VoiceEntry], list[tuple[VoiceEntry, str]]]:
+    """Return the self entries of `entries` that count and, per held one, its reason.
+
+    `cut` is T, None with no calibration; `measured` are the hosts whose entries a
+    calibration measured against the seed host's. The seed host is the host of the earliest
+    self entry, by enrolled_at then recording; its entries are the home entries.
+    """
+    selves = sorted(
+        (entry for entry in entries if not is_named(entry)),
+        key=lambda entry: (entry.enrolled_at, entry.source.audio_sha256),
+    )
+    if cut is None:
+        return [], [(entry, "uncalibrated") for entry in selves]
+    if not selves:
+        return [], []
+    seed = selves[0].host
+    home = [entry for entry in selves if entry.host == seed]
+    if len(home) < SELF_SEEDS:
+        return [], [(entry, f"seeding: {len(home)} of {SELF_SEEDS}") for entry in selves]
+    first = home[:SELF_SEEDS]
+    lowest = min(
+        math.sumprod(one.vector, other.vector)
+        for at, one in enumerate(first)
+        for other in first[at + 1 :]
+    )
+    if lowest < cut:
+        why = f"the first {SELF_SEEDS} disagree (lowest pair {lowest:.2f})"
+        return [], [(entry, why) for entry in selves]
+    counted = list(first)
+    held: list[tuple[VoiceEntry, str]] = []
+    for entry in selves:
+        if any(entry is one for one in first):
+            continue
+        if entry.host != seed and entry.host not in measured:
+            held.append((entry, f"made on {entry.host}, no cross-host measurement yet"))
+            continue
+        # Only a cut below -0.5 lets agreeing entries cancel out to a mean with no direction.
+        prototype = unit_mean([seen.vector for seen in counted])
+        score = 0.0 if prototype is None else math.sumprod(prototype, entry.vector)
+        if score >= cut:
+            counted.append(entry)
+        else:
+            held.append((entry, f"below T against the self prototype ({score:.2f})"))
+    return counted, held
+
+
+def counted_self(
+    entries: Sequence[VoiceEntry], calibration: Calibration | None
+) -> tuple[list[VoiceEntry], list[tuple[VoiceEntry, str]]]:
+    """Return the self entries that count under `calibration` and, per held one, its reason."""
+    if calibration is None:
+        return count_self(entries, None, ())
+    return count_self(entries, calibration.T, calibration.cross_host_self)
+
+
+def cross_host_scores(
+    entries: Sequence[VoiceEntry], counted: Sequence[VoiceEntry]
+) -> dict[str, Stats]:
+    """Return, per other host, the stats of its self entries' scores against `counted`'s mean."""
+    prototype = unit_mean([entry.vector for entry in counted]) if counted else None
+    if prototype is None:
+        return {}
+    seed = counted[0].host
+    scores: dict[str, list[float]] = {}
+    for entry in entries:
+        if is_named(entry) or entry.host == seed:
+            continue
+        scores.setdefault(entry.host, []).append(math.sumprod(prototype, entry.vector))
+    return {host: stats(found) for host, found in scores.items()}

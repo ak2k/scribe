@@ -241,9 +241,11 @@ every library file must be readable; and the voices file must be of the
 transcript's audio and current with its turns (rescan it after a relabel): else
 exit 2, one line. `list` and `show` read only `SLUG.ID.voice.json` files.
 `scribe voices list` prints one line per name: its entries and seconds of
-speech. `scribe voices show TRANSCRIPT` prints one line per speaker record: its
-speech, its state, the three closest names among entries of other recordings,
-and the start of its longest turn; it exits 2 after a relabel, as `name` does.
+speech, and on a self line `; K held: REASON` per reason a self entry does not
+count (see the self entries below). `scribe voices show TRANSCRIPT` prints one
+line per speaker record: its speech, its state, the three closest names among
+entries of other recordings, and the start of its longest turn; it exits 2
+after a relabel, as `name` does.
 
 `scribe voices calibrate FOLDER...` measures the library and the voices files
 directly in each FOLDER and writes `calibration.STAMP.SHA8.json` into the
@@ -255,16 +257,33 @@ median `split_half` dropped. M, the margin, is 0.05 until 20 certain genuine
 pairs (named entries of one name from two recordings) give the 5th percentile
 margin, never below 0. M stays 0.05 while fewer than 2 entries have a margin:
 an entry has one when its name and another name both have entries of other
-recordings. Self entries count as uncalibrated here. Of several
-current-model calibration files the one with the most certain pairs is used, then
-the later `made_at`, then the file name. A FOLDER that is not a folder exits 2.
+recordings. Of several current-model calibration files the one with the most
+certain pairs is used, then the later `made_at`, then the file name. A FOLDER
+that is not a folder exits 2.
+
+Self entries (your own voice, from the mic side of a merged call) are in
+shadow mode until `calibrate` has run: with no calibration, every one is held
+as `uncalibrated`. The seed host is the host of the earliest self entry, and
+its entries are the home entries. With fewer than 3, all are held as
+`seeding: N of 3`. The first 3 must agree pairwise at or above T, else all are
+held as `the first 3 disagree (lowest pair X)`. Each later home entry counts
+when it scores at or above T against the unit mean of those counted so far,
+else it is held as `below T against the self prototype (X)`. An entry made on
+another host is held as `made on HOST, no cross-host measurement yet` until the
+calibration in use records `cross_host_self` for that host, which `calibrate`
+writes from that host's entries' scores against the seed host's prototype;
+then it takes the same test. `calibrate` counts the self entries with the new
+T. Counted seed-host entries make genuine pairs. The `echo` statistics are the
+counted self prototype's scores against every stored centroid of the voices
+files that have a mic record; they never enter T.
 
 `scribe voices forget NAME --in FOLDER...` deletes every library file whose name
 holds `.voice` and ends in `.json` and whose `name` is NAME in any case
 (conflict copies included), and nulls, with `reason: "forgotten"`, each
-centroid in a voices file directly in a FOLDER that scores 0.60 or more against
-NAME's voice or equals one of its entries, and marks a record named NAME
-forgotten. It deletes the temporary files a killed write left. A file it cannot
+centroid in a voices file directly in a FOLDER that scores 0.60 (or T when the
+calibration in use has a T below 0.60) or more against NAME's voice or equals
+one of its entries, and marks a record named NAME forgotten. It deletes the
+temporary files a killed write left. A file it cannot
 read or parse, or a file of NAME with no vector it can read, stops it before it
 deletes an entry: exit 2. `--unnamed` nulls every stored centroid
 instead, with `reason: "purged"`. `name` and `forget` exit 2 while another of
