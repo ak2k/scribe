@@ -132,6 +132,7 @@ from scribe.voices import (
     is_conflict_copy,
     is_current,
     is_entry_name,
+    is_sized,
     is_temporary,
     is_turns_name,
     library_dir,
@@ -3177,7 +3178,7 @@ def _self_entry_file(entry: VoiceEntry) -> str | None:
         if held.kind == "self"
         and held.source.audio_sha256 == entry.source.audio_sha256
         and held.model == entry.model
-        and len(held.vector) == held.dimension == DIMENSION
+        and is_sized(held)
     ]
     for file_name, held in found:
         if fold(held.name) == fold(entry.name):

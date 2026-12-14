@@ -442,7 +442,8 @@ def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, V
     """Return the library's entries with their file names, one per (kind, name, recording, model).
 
     Only SLUG.ID.voice.json files are read, in name order; one that does not parse is
-    one `warn` line and is skipped.
+    one `warn` line and is skipped. A key's entry is its first one whose vector is sized,
+    else its first.
     """
     kept: dict[tuple[str, str, str, str], tuple[str, VoiceEntry]] = {}
     for path in sorted(folder.iterdir()):
@@ -455,7 +456,10 @@ def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, V
             warn(f"voices: skipped {path.name}: {exc}")
             continue
         key = (entry.kind, fold(entry.name), entry.source.audio_sha256, entry.model)
-        kept.setdefault(key, (path.name, entry))
+        held = kept.get(key)
+        # A damaged copy that sorts first would hide the whole entry from list and the scan.
+        if held is None or (is_sized(entry) and not is_sized(held[1])):
+            kept[key] = (path.name, entry)
     return list(kept.values())
 
 
@@ -473,13 +477,14 @@ def prototypes(entries: Sequence[VoiceEntry]) -> dict[str, tuple[float, ...]]:
     return {name: mean for name, mean in found.items() if mean is not None}
 
 
+def is_sized(entry: VoiceEntry) -> bool:
+    """Whether `entry`'s vector has DIMENSION values, as its dimension says."""
+    return len(entry.vector) == entry.dimension == DIMENSION
+
+
 def current_entries(entries: Sequence[tuple[str, VoiceEntry]]) -> list[VoiceEntry]:
-    """Return the entries of this model key whose vectors have DIMENSION values."""
-    return [
-        entry
-        for _, entry in entries
-        if entry.model == model_key() and len(entry.vector) == entry.dimension == DIMENSION
-    ]
+    """Return the sized entries of this model key."""
+    return [entry for _, entry in entries if entry.model == model_key() and is_sized(entry)]
 
 
 def display_names(entries: Sequence[VoiceEntry]) -> dict[str, str]:

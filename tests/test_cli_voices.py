@@ -379,6 +379,30 @@ def test_a_rescan_after_the_self_entry_file_is_renamed_writes_no_second_entry(
     assert cast("dict[str, object]", stored["mic"])["entry"] == renamed.name
 
 
+def test_a_damaged_copy_sorting_first_hides_no_self_entry_from_a_rescan_or_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    (made,) = voices.glob("*.voice.json")
+    kept = made.rename(voices / f"operator{made.name.removeprefix('me')}")
+    damaged = {**cast("dict[str, object]", json.loads(kept.read_text("utf-8"))), "vector": [1.0]}
+    copy = voices / f"aaa{made.name.removeprefix('me')}"
+    copy.write_text(json.dumps(damaged), encoding="utf-8")
+    voices_path(turns).unlink()
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+    listed = runner.invoke(app, ["voices", "list"])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert sorted(path.name for path in voices.glob("*.voice.json")) == [copy.name, kept.name]
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
+    assert cast("dict[str, object]", stored["mic"])["entry"] == kept.name
+    assert listed.stdout.splitlines() == ["Me (self): 1 entry, 46.4 s of speech"]
+
+
 @pytest.mark.parametrize("me", ["Alex", "Me."])
 def test_a_rescan_under_another_mic_label_of_an_enrolled_recording_fails_and_changes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, me: str
