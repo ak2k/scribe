@@ -267,6 +267,45 @@ def test_an_error_flag_on_a_zero_exit_is_still_a_failure() -> None:
         ClaudeCliBackend(run=recorder.run).complete(SYSTEM, USER)
 
 
+def test_an_error_reply_names_the_clis_own_error_text() -> None:
+    # The CLI's not-logged-in reply: exit 1, empty stderr, the cause only in `result`.
+    recorder = Recorder(_NOT_LOGGED_IN, returncode=1, stderr="")
+
+    with pytest.raises(ExternalServiceError, match="exited 1") as caught:
+        ClaudeCliBackend(run=recorder.run).complete(SYSTEM, USER)
+
+    message = str(caught.value)
+    assert "Not logged in" in message
+    # An error line is a log line: the recording never belongs in one.
+    assert USER not in message
+
+
+def test_an_error_text_is_collapsed_and_cut_like_the_stderr_excerpt() -> None:
+    result = "Not  logged\nin " + "R" * 400
+    reply = json.dumps({"subtype": "success", "is_error": True, "result": result})
+    recorder = Recorder(reply, returncode=1, stderr="")
+
+    with pytest.raises(ExternalServiceError) as caught:
+        ClaudeCliBackend(run=recorder.run).complete(SYSTEM, USER)
+
+    message = str(caught.value)
+    assert "Not logged in " in message
+    assert "R" * 300 not in message
+    assert "R" * 200 in message
+
+
+def test_a_reply_that_is_not_an_error_never_has_its_result_in_the_message() -> None:
+    # `result` is model output there, and it can echo the transcript.
+    recorder = Recorder(_fixture("claude_p_success.json"), returncode=1, stderr="killed")
+
+    with pytest.raises(ExternalServiceError) as caught:
+        ClaudeCliBackend(run=recorder.run).complete(SYSTEM, USER)
+
+    message = str(caught.value)
+    assert "killed" in message
+    assert "PONG" not in message
+
+
 def test_a_result_that_is_not_a_string_is_a_failure() -> None:
     recorder = Recorder('{"is_error": false, "subtype": "success", "result": null}')
 
