@@ -489,6 +489,17 @@ def is_sized(entry: VoiceEntry) -> bool:
     return len(entry.vector) == entry.dimension == DIMENSION
 
 
+def is_named(entry: VoiceEntry) -> bool:
+    """Whether `entry` holds a name the operator gave, not the operator's own self entry."""
+    match entry.kind:
+        case "named":
+            return True
+        case "self":
+            return False
+        case _:
+            assert_never(entry.kind)
+
+
 def current_entries(entries: Sequence[tuple[str, VoiceEntry]]) -> list[VoiceEntry]:
     """Return the sized entries of this model key."""
     return [entry for _, entry in entries if entry.model == model_key() and is_sized(entry)]
@@ -622,7 +633,7 @@ def stats(scores: Sequence[float]) -> Stats:
 
 def certain_impostor_pairs(entries: Sequence[VoiceEntry]) -> list[float]:
     """Return the score of each pair of named entries of two names and two recordings."""
-    named = [entry for entry in entries if entry.kind == "named"]
+    named = [entry for entry in entries if is_named(entry)]
     return [
         math.sumprod(one.vector, other.vector)
         for at, one in enumerate(named)
@@ -661,7 +672,7 @@ def genuine_scores(entries: Sequence[VoiceEntry]) -> tuple[list[float], list[flo
     against its name's prototype minus its best score against another name's, each
     prototype built without the entry's recording.
     """
-    named = [entry for entry in entries if entry.kind == "named"]
+    named = [entry for entry in entries if is_named(entry)]
     pairs = [
         math.sumprod(one.vector, other.vector)
         for at, one in enumerate(named)

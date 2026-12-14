@@ -2361,3 +2361,36 @@ def test_the_margin_is_the_fifth_percentile_from_20_certain_genuine_pairs() -> N
     spread, percentile = margin([0.9] * 20, margins)
     assert close(spread, 0.305)
     assert percentile
+
+
+def test_calibrate_refuses_an_entry_of_a_kind_it_does_not_know(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Names the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        certain_impostor_pairs,
+        genuine_scores,
+        read_entries,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _name_each(scanned(calls, "call", [axis(0), axis(2)], monkeypatch), ["Bob"])
+    warned: list[str] = []
+    # Validation refuses a kind EntryKind lacks, so one gets here only as an unvalidated copy.
+    odd = [
+        (name, entry.model_copy(update={"kind": "guest"}))
+        for name, entry in read_entries(voices, warned.append)
+    ]
+
+    def odd_entries(_folder: Path, _warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
+        return odd
+
+    monkeypatch.setattr("scribe.cli.read_entries", odd_entries)
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert isinstance(result.exception, AssertionError), result.output
+    for scored in (certain_impostor_pairs, genuine_scores):
+        with pytest.raises(AssertionError, match="unreachable"):
+            scored([entry for _, entry in odd])
