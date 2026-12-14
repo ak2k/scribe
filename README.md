@@ -245,6 +245,20 @@ speech. `scribe voices show TRANSCRIPT` prints one line per speaker record: its
 speech, its state, the three closest names among entries of other recordings,
 and the start of its longest turn; it exits 2 after a relabel, as `name` does.
 
+`scribe voices calibrate FOLDER...` measures the library and the voices files
+directly in each FOLDER and writes `calibration.STAMP.SHA8.json` into the
+library, once and never rewritten. T, the threshold, is 0.60 or 0.02 above the
+highest impostor score, whichever is higher, until 200 certain impostor pairs
+(named entries of two names and two recordings) stand on their own. While none
+exists, pairs of one voices file's centroids stand in for them, those above the
+median `split_half` dropped. M, the margin, is 0.05 until 20 certain genuine
+pairs (named entries of one name from two recordings) give the 5th percentile
+margin, never below 0. M stays 0.05 while fewer than 2 entries have a margin:
+an entry has one when its name and another name both have entries of other
+recordings. Self entries count as uncalibrated here. Of several
+current-model calibration files the one with the most certain pairs is used, then
+the later `made_at`, then the file name. A FOLDER that is not a folder exits 2.
+
 `scribe voices forget NAME --in FOLDER...` deletes every library file whose name
 holds `.voice` and ends in `.json` and whose `name` is NAME in any case
 (conflict copies included), and nulls, with `reason: "forgotten"`, each

@@ -114,6 +114,9 @@ from scribe.turns import (
 from scribe.vocab import TermsFile
 from scribe.voices import (
     FORGET_CUT,
+    Calibration,
+    CalibrationInputs,
+    CalibrationKinds,
     HeldVoice,
     NamedFile,
     VoiceEntry,
@@ -123,31 +126,43 @@ from scribe.voices import (
     VoicesNamed,
     VoiceSource,
     align,
+    calibration_name,
+    certain_impostor_pairs,
     companion,
     current_entries,
     display_names,
     entry_file_name,
     fits,
     fold,
+    genuine_scores,
     is_conflict_copy,
     is_current,
     is_entry_name,
+    is_folder,
+    is_named,
     is_sized,
+    is_sized_file,
     is_temporary,
     is_turns_name,
     library_dir,
+    margin,
     model_key,
     now,
     person_name,
     prototypes,
+    proxy_cut,
+    proxy_impostor_pairs,
     read_entries,
     speaker_number,
     speaker_record,
+    stats,
     this_host,
+    threshold,
     turns_fingerprint,
     unit_mean,
     voices_path,
     write_entry,
+    write_once,
 )
 from scribe.vote import first_decrease, vote_transcripts
 from scribe.writers import to_markdown, to_srt, to_vtt
@@ -3715,6 +3730,99 @@ def voices_show(
         words = " ".join(longest.text.split()[:_SHOWN_WORDS]) if longest else ""
         spoken = f"{record.seconds:.1f} s, {record.segments} segments"
         typer.echo(f'{record.label}: {spoken}, {state}; top {top}; "{words}"')
+
+
+@voices_app.command(name="calibrate")
+def voices_calibrate(
+    folders: list[Path] = typer.Argument(
+        ..., metavar="FOLDER...", help="A folder whose voices files are read."
+    ),
+) -> None:
+    """Write the threshold T and margin M from the library's named entries and the voices files.
+
+    T is 0.02 above the highest impostor score used, never below 0.60 under 200 certain
+    impostor pairs, and 0.60 with none used. Certain pairs are used; with none, pairs of one
+    voices file's centroids at or below the median split_half. M is 0.05 under 20 certain
+    genuine pairs, then the 5th percentile genuine margin, never below 0. M stays 0.05 while
+    fewer than 2 entries have a margin: an entry has one when its name and another name both
+    have entries of other recordings. The file is written once into the library, and the one
+    with most certain pairs is used.
+    """
+    try:
+        for folder in folders:
+            if not is_folder(folder):
+                raise InputValidationError(f"{folder} is not a folder")
+        library = library_dir(os.environ)
+        entries = [
+            entry for entry in current_entries(read_entries(library, _warn)) if is_named(entry)
+        ]
+        files: list[VoicesFile] = []
+        # A file named twice, by a repeated folder or a link, would weigh twice in the median.
+        seen: set[tuple[int, int]] = set()
+        for path in _voices_files(folders)[0]:
+            held = path.stat()
+            identity = (held.st_dev, held.st_ino)
+            if is_conflict_copy(path.name) or identity in seen:
+                continue
+            seen.add(identity)
+            stored = _read_voices(path)
+            if stored.model != model_key():
+                continue
+            # The scan reruns such a file; scored, two short centroids would set T.
+            if not is_sized_file(stored):
+                raise InputValidationError(
+                    f"cannot calibrate from a stored vector: {path} is not of dimension "
+                    f"{DIMENSION}; scan it again"
+                )
+            files.append(stored)
+        certain = certain_impostor_pairs(entries)
+        proxies = proxy_impostor_pairs(files)
+        pairs, margins = genuine_scores(entries)
+        # An overflowed score counts as a pair, though no statistic of the file need show it.
+        if not all(map(math.isfinite, [*certain, *proxies, *pairs, *margins])):
+            raise InputValidationError(
+                "cannot calibrate from a stored vector: a score is not a finite number"
+            )
+        cut = proxy_cut(files)
+        # Over-split speakers read as impostors that are not; with a certain pair, none is used.
+        used = certain or [score for score in proxies if cut is None or score <= cut]
+        dropped = 0 if certain else len(proxies) - len(used)
+        top, ruled = threshold(certain, used)
+        spread, percentile = margin(pairs, margins)
+        made_at = now()
+        calibration = Calibration(
+            schema_version=1,
+            model=model_key(),
+            rule_version=1,
+            made_at=made_at,
+            host=this_host(),
+            T=top,
+            M=spread,
+            certain_pairs=len(certain) + len(pairs),
+            kinds=CalibrationKinds(
+                certain_impostor=stats(certain),
+                proxy_impostor=stats(proxies),
+                certain_genuine=stats(pairs),
+                margin=stats(margins),
+                echo=stats([]),
+            ),
+            proxy_dropped=dropped,
+            cross_host_self={},
+            inputs=CalibrationInputs(voices_files=len(files), entries=len(entries)),
+        )
+        text = calibration.model_dump_json(indent=2) + "\n"
+        written = calibration_name(made_at, text)
+        write_once(library, written, text)
+    except (AppError, OSError) as exc:
+        _fail(AppError(str(exc)))
+    # Finite but huge margins overflow the 5th percentile past what Calibration holds.
+    except ValueError as exc:
+        _fail(InputValidationError(f"cannot calibrate from a stored vector: {exc}"))
+    _warn(
+        f"calibrated {model_key()}: T {top:.3f} ({'rule' if ruled else 'floor'}), "
+        f"M {spread:.3f} ({'5th percentile' if percentile else 'fixed'}), "
+        f"{calibration.certain_pairs} certain pairs; wrote {written}"
+    )
 
 
 @app.command(name="call-watch")

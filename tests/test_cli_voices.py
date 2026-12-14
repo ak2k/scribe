@@ -10,8 +10,9 @@ import os
 import signal
 import stat
 import sys
+from collections.abc import MutableMapping
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING, NoReturn, cast, override
 
 import pytest
 
@@ -37,7 +38,7 @@ from tests.voices_fakes import (
 
 if TYPE_CHECKING:
     import subprocess
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from types import ModuleType
 
     from typer.testing import Result
@@ -48,6 +49,16 @@ _NOT_SET = (
     "SCRIBE_VOICES_DIR is not set; it names the voice library's folder, "
     "and `scribe voices` is off without it"
 )
+
+
+@pytest.fixture(autouse=True)
+def no_token_for_the_fake_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hand the fake worker a made-up environment, never the caller's Hugging Face token."""
+
+    def made_up(*_granted: str) -> dict[str, str]:
+        return {"PATH": "/opt/nowhere/bin"}
+
+    monkeypatch.setattr("scribe.diarizer.child_env", made_up)
 
 
 def blend(*parts: tuple[int, float]) -> list[float]:
@@ -866,6 +877,384 @@ def test_show_prints_the_three_closest_names_of_four_in_score_order(
 
     assert result.exit_code == 0, result.output
     assert "; top Ann 0.53, Ben 0.42, Cy 0.32; " in result.stdout.splitlines()[0]
+
+
+def _calibrated(voices: Path) -> dict[str, object]:
+    made = sorted(voices.glob("calibration.*.json"))
+    assert len(made) == 1
+    return cast("dict[str, object]", json.loads(made[0].read_text(encoding="utf-8")))
+
+
+def test_calibrate_sets_the_threshold_above_every_certain_impostor_score(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    # Carol scores 0.70 against Bob: the one certain impostor pair.
+    second = scanned(calls, "call2", [blend((0, 0.7), (1, math.sqrt(0.51))), axis(3)], monkeypatch)
+    # Two unnamed voices of one call at 0.85: a proxy pair, left out once a certain pair exists.
+    scanned(calls, "call3", [axis(4), blend((4, 0.85), (5, math.sqrt(1 - 0.85**2)))], monkeypatch)
+    for turns, person in [(first, "Bob"), (second, "Carol")]:
+        named = runner.invoke(app, ["voices", "name", str(turns), "Speaker 1", person])
+        assert named.exit_code == 0, named.output
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    made = sorted(voices.glob("calibration.*.json"))
+    assert len(made) == 1
+    calibration = cast("dict[str, object]", json.loads(made[0].read_text(encoding="utf-8")))
+    assert close(calibration["T"], 0.72)
+    assert calibration["M"] == 0.05
+
+
+def _name_each(turns: Path, people: list[str]) -> None:
+    for number, person in enumerate(people, start=1):
+        named = runner.invoke(app, ["voices", "name", str(turns), f"Speaker {number}", person])
+        assert named.exit_code == 0, named.output
+
+
+def _set_split_half(turns: Path, value: float) -> None:
+    path = voices_path(turns)
+    stored = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+    for record in cast("list[dict[str, object]]", stored["speakers"]):
+        record["split_half"] = value
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+
+def test_calibrate_with_no_certain_pair_drops_a_proxy_above_the_split_half_median(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    over = scanned(
+        calls, "over", [axis(4), blend((4, 0.95), (5, math.sqrt(1 - 0.95**2)))], monkeypatch
+    )
+    under = scanned(
+        calls, "under", [axis(6), blend((6, 0.8), (7, math.sqrt(1 - 0.8**2)))], monkeypatch
+    )
+    other = scanned(
+        calls, "other", [axis(8), blend((8, 0.85), (9, math.sqrt(1 - 0.85**2)))], monkeypatch
+    )
+    for turns in (over, under, other):
+        _set_split_half(turns, 0.9)
+    # A centroid of another model and a sync copy are not read: T would be 0.87, 2 dropped.
+    stored = cast("dict[str, object]", json.loads(voices_path(other).read_text(encoding="utf-8")))
+    voices_path(other).write_text(json.dumps({**stored, "model": "another@1"}), encoding="utf-8")
+    voices_path(over).with_name("over (1).voices.json").write_bytes(voices_path(over).read_bytes())
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    calibration = _calibrated(voices)
+    assert close(calibration["T"], 0.82)
+    assert calibration["proxy_dropped"] == 1
+    assert "T 0.820 (rule)" in result.output
+
+
+def test_calibrate_reads_a_folder_named_twice_or_through_a_link_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    near, far = tmp_path / "Near", tmp_path / "Far"
+    close_pair = [axis(4), blend((4, 0.9), (5, math.sqrt(0.19)))]
+    far_pair = [axis(6), blend((6, 0.2), (7, math.sqrt(0.96)))]
+    _set_split_half(scanned(near, "near", close_pair, monkeypatch), 0.98)
+    _set_split_half(scanned(far, "far", far_pair, monkeypatch), 0.5)
+    (tmp_path / "link").symlink_to(near)
+    # Read three times, Near's halves would lift the median to 0.98 and keep its 0.90: T 0.92.
+    argv = ["voices", "calibrate", str(near), str(near), str(tmp_path / "link"), str(far)]
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 0, result.output
+    calibration = _calibrated(voices)
+    assert close(calibration["T"], 0.60)
+    assert calibration["proxy_dropped"] == 1
+    assert calibration["inputs"] == {"voices_files": 2, "entries": 0}
+
+
+def test_calibrate_reads_a_voices_file_named_again_by_a_hard_or_symbolic_link_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    near = scanned(calls, "near", [axis(4), blend((4, 0.9), (5, math.sqrt(0.19)))], monkeypatch)
+    far = scanned(calls, "far", [axis(6), blend((6, 0.2), (7, math.sqrt(0.96)))], monkeypatch)
+    _set_split_half(near, 0.98)
+    _set_split_half(far, 0.5)
+    (calls / "hard.voices.json").hardlink_to(voices_path(near))
+    (calls / "soft.voices.json").symlink_to(voices_path(near))
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    calibration = _calibrated(voices)
+    assert close(calibration["T"], 0.60)
+    assert calibration["inputs"] == {"voices_files": 2, "entries": 0}
+
+
+def test_calibrate_keeps_the_threshold_at_the_floor_when_the_rule_is_lower(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    second = scanned(calls, "call2", [blend((0, 0.3), (1, math.sqrt(0.91))), axis(3)], monkeypatch)
+    _name_each(first, ["Bob"])
+    _name_each(second, ["Carol"])
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert close(_calibrated(voices)["T"], 0.60)
+    assert "T 0.600 (floor), M 0.050 (fixed), 1 certain pairs; wrote calibration." in result.output
+
+
+def test_calibrate_takes_the_fifth_percentile_margin_from_twenty_certain_genuine_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    # Seven recordings of Bob and of Ann: 21 genuine pairs each.
+    for number in range(7):
+        both = [
+            blend((0, 1.0), (10 + number, 0.3)),
+            blend((1, 1.0), (20 + number, 0.3)),
+        ]
+        _name_each(scanned(calls, f"call{number}", both, monkeypatch), ["Bob", "Ann"])
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    calibration = _calibrated(voices)
+    # Each entry scores 6 / sqrt(1.09 * 36.54) against the other six of its name, 0 against Ann.
+    assert close(calibration["M"], 6 / math.sqrt(1.09 * 36.54))
+    assert calibration["certain_pairs"] == 84
+    assert "(5th percentile)" in result.output
+
+
+def test_calibrate_of_margins_too_large_for_the_5th_percentile_exits_2_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for number in range(7):
+        both = [blend((0, 1.0), (10 + number, 0.3)), blend((1, 1.0), (20 + number, 0.3))]
+        _name_each(scanned(calls, f"call{number}", both, monkeypatch), ["Bob", "Ann"])
+    # Every score stays finite; the only two margins, near 1.7e308, overflow the percentile.
+    for path in voices.glob("*.voice.json"):
+        held = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+        if cast("dict[str, str]", held["source"])["transcript"].startswith("call0."):
+            vector = [0.0] * 256
+            vector[1 if held["name"] == "Ann" else 0] = 1.7e308
+            path.write_text(json.dumps({**held, "vector": vector}), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: cannot calibrate from a stored vector: " in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
+def test_calibration_in_use_is_the_file_with_the_most_certain_pairs_though_older(
+    tmp_path: Path,
+) -> None:
+    # Names the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        Calibration,
+        calibration_in_use,
+        calibration_name,
+        model_key,
+        stats,
+    )
+
+    def make(made_at: str, pairs: int, model: str | None = None) -> str:
+        held = Calibration.model_validate(
+            {
+                "schema_version": 1,
+                "model": model or model_key(),
+                "rule_version": 1,
+                "made_at": made_at,
+                "host": "h",
+                "T": 0.6,
+                "M": 0.05,
+                "certain_pairs": pairs,
+                "kinds": dict.fromkeys(
+                    ("certain_impostor", "proxy_impostor", "certain_genuine", "margin", "echo"),
+                    stats([]).model_dump(),
+                ),
+                "proxy_dropped": 0,
+                "cross_host_self": {},
+                "inputs": {"voices_files": 0, "entries": 0},
+            }
+        )
+        text = held.model_dump_json(indent=2) + "\n"
+        name = calibration_name(made_at, text)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        return name
+
+    older = make("2026-01-01T00:00:00Z", 50)
+    make("2026-02-01T00:00:00Z", 10)
+    copied = make("2026-03-01T00:00:00Z", 99)
+    (tmp_path / copied).rename(tmp_path / copied.replace(".json", " (1).json"))
+    make("2026-04-01T00:00:00Z", 99, "another@1")
+    (tmp_path / "calibration.20260501T000000Z.0badf00d.json").write_text("{}", encoding="utf-8")
+    warned: list[str] = []
+
+    chosen = calibration_in_use(tmp_path, warned.append)
+
+    assert chosen is not None
+    assert chosen[0] == older
+    assert len(warned) == 1
+
+
+def test_calibration_in_use_warns_one_line_for_a_file_that_does_not_parse(tmp_path: Path) -> None:
+    # A name the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import calibration_in_use  # noqa: PLC0415 - see above
+
+    (tmp_path / "calibration.20260501T000000Z.0badf00d.json").write_text("{}", encoding="utf-8")
+    warned: list[str] = []
+
+    assert calibration_in_use(tmp_path, warned.append) is None
+    (line,) = warned
+    assert line.startswith("voices: skipped calibration.20260501T000000Z.0badf00d.json: ")
+    assert len(line.splitlines()) == 1
+
+
+def test_calibrate_of_a_path_that_is_not_a_folder_exits_2_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    plain = tmp_path / "plain.txt"
+    plain.write_text("x", encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(plain)])
+
+    assert result.exit_code == 2
+    assert f"{plain} is not a folder" in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
+def test_calibrate_of_a_path_the_system_cannot_stat_exits_2_saying_it_is_not_a_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    # A name past every file system's 255 bytes: is_dir raises on it, as on EACCES.
+    long = tmp_path / ("x" * 300)
+
+    result = runner.invoke(app, ["voices", "calibrate", str(long)])
+
+    assert result.exit_code == 2
+    assert f"{long} is not a folder" in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
+@pytest.mark.parametrize(
+    "centroids",
+    [[[1.0, 0.0], axis(5)], [[1e200] * len(axis(0))] * 2, [[1.0, 0.0], [0.8, 0.6]]],
+    ids=["of-two-lengths", "too-large-to-score", "short-of-one-length"],
+)
+def test_calibrate_of_stored_centroids_it_cannot_score_exits_2_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, centroids: list[list[float]]
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    path = voices_path(scanned(calls, "call", [axis(4), axis(5)], monkeypatch))
+    stored = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+    records = cast("list[dict[str, object]]", stored["speakers"])
+    for record, centroid in zip(records, centroids, strict=True):
+        record["centroid"] = centroid
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: cannot calibrate from a stored vector: " in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
+def test_calibrate_refuses_an_entry_pair_whose_score_overflows_where_no_statistic_shows_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for number, person in enumerate(["Bob", "Carol", "Dan"]):
+        turns = scanned(calls, f"call{number}", [axis(number), axis(10 + number)], monkeypatch)
+        _name_each(turns, [person])
+    # Bob and Carol score -inf, the lowest of three scores, which no rank of three reports.
+    for path, first in zip(sorted(voices.glob("[bc]*.voice.json")), [1e200, -1e200], strict=True):
+        held = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+        path.write_text(json.dumps({**held, "vector": [first] + [0.0] * 255}), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: cannot calibrate from a stored vector: " in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
+def test_calibrate_help_gives_the_floor_of_t_and_the_fixed_m_under_20_genuine_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+
+    text = " ".join(runner.invoke(app, ["voices", "calibrate", "--help"]).stdout.split())
+
+    assert "T is 0.02 above the highest impostor score used, never below 0.60 under 200" in text
+    assert "with none, pairs of one voices file's centroids at or below the median" in text
+    assert "M is 0.05 under 20 certain genuine pairs, then the 5th percentile" in text
+
+
+def test_calibrate_help_and_readme_say_m_stays_fixed_under_2_margins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Name speakers from their voices", 1)[1].split("\n## ", 1)[0]
+    shown = runner.invoke(app, ["voices", "calibrate", "--help"]).stdout
+
+    for text in (shown, section):
+        assert "M stays 0.05 while fewer than 2 entries have a margin" in " ".join(text.split())
+
+
+def test_calibrate_leaves_a_self_entry_out_of_every_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Names the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        certain_impostor_pairs,
+        genuine_scores,
+        read_entries,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    # Me, the mic side, scores 0.9 against Bob: counted, it would lift T to 0.92.
+    turns = stage_call(calls, "call", 2)
+    swap(monkeypatch, hearing([blend((0, 0.9), (6, math.sqrt(0.19))), axis(7), axis(8)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    second = scanned(calls, "call2", [blend((0, 0.7), (1, math.sqrt(0.51))), axis(3)], monkeypatch)
+    _name_each(first, ["Bob"])
+    _name_each(second, ["Carol"])
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    calibration = _calibrated(voices)
+    assert close(calibration["T"], 0.72)
+    assert calibration["certain_pairs"] == 1
+    assert calibration["inputs"] == {"voices_files": 3, "entries": 2}
+    warned: list[str] = []
+    found = [entry for _, entry in read_entries(voices, warned.append)]
+    (me,) = [entry for entry in found if entry.kind == "self"]
+    elsewhere = me.source.model_copy(update={"audio_sha256": "0" * 64})
+    # A named Me of another recording would make a genuine pair with the self entry.
+    named_me = me.model_copy(update={"kind": "named", "source": elsewhere})
+    assert [round(score, 6) for score in certain_impostor_pairs(found)] == [0.7]
+    assert genuine_scores([*found, named_me]) == ([], [])
 
 
 def test_each_new_command_without_the_setting_exits_2_with_the_scan_message(
@@ -2020,6 +2409,61 @@ def test_the_suite_runs_without_a_voice_library_setting() -> None:
     assert setting is None
 
 
+def test_no_scan_here_hands_the_fake_worker_the_callers_hugging_face_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No token is set here: monkeypatch reads the caller's own to put it back.
+    library(tmp_path, monkeypatch)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(stage(tmp_path / "Calls", "call", 2))])
+
+    assert result.exit_code == 0, result.output
+    assert fake.envs
+    assert all(env == {"PATH": "/opt/nowhere/bin"} for env in fake.envs)
+
+
+class _Watched(MutableMapping[str, str]):
+    """An environment that records each read of a name holding TOKEN."""
+
+    def __init__(self, held: dict[str, str]) -> None:
+        self.held = held
+        self.read: list[str] = []
+
+    @override
+    def __getitem__(self, key: str) -> str:
+        if "TOKEN" in key:
+            self.read.append(key)
+        return self.held[key]
+
+    @override
+    def __setitem__(self, key: str, value: str) -> None:
+        self.held[key] = value
+
+    @override
+    def __delitem__(self, key: str) -> None:
+        del self.held[key]
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.held)
+
+    @override
+    def __len__(self) -> int:
+        return len(self.held)
+
+
+def test_the_fake_worker_token_test_reads_no_token_of_the_caller(tmp_path: Path) -> None:
+    caller = _Watched({"HF_TOKEN": "hf_of_the_caller", "HOME": str(tmp_path)})
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(os, "environ", caller)
+        test_no_scan_here_hands_the_fake_worker_the_callers_hugging_face_token(tmp_path, patched)
+
+    assert caller.read == []
+
+
 def test_readme_names_the_voices_setting_and_its_exit_code() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
@@ -2052,3 +2496,91 @@ def test_readme_describes_the_four_library_commands_and_what_a_forget_leaves() -
         "trash and version history",
     ):
         assert text in " ".join(section.split())
+
+
+def test_readme_describes_what_calibrate_measures_and_its_floor() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Name speakers from their voices", 1)[1].split("\n## ", 1)[0]
+
+    for text in (
+        "voices calibrate FOLDER...",
+        "calibration.STAMP.SHA8.json",
+        "0.60",
+        "most certain pairs",
+    ):
+        assert text in " ".join(section.split())
+
+
+def test_calibrate_never_rewrites_a_calibration_file_that_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    calls.mkdir()
+    monkeypatch.setattr("scribe.cli.now", lambda: "2026-03-01T00:00:00Z")
+    assert runner.invoke(app, ["voices", "calibrate", str(calls)]).exit_code == 0
+    (written,) = voices.glob("calibration.*.json")
+    written.write_text("{}", encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert written.read_text(encoding="utf-8") == "{}"
+
+
+def test_the_threshold_is_the_rule_alone_from_200_certain_impostor_pairs() -> None:
+    # A name the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import threshold  # noqa: PLC0415 - see above
+
+    low = [0.1] * 200
+
+    assert threshold(low[:199], [0.1]) == (0.60, False)
+    top, ruled = threshold(low, [0.1])
+    assert close(top, 0.12)
+    assert ruled
+
+
+def test_the_margin_is_the_fifth_percentile_from_20_certain_genuine_pairs() -> None:
+    # A name the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import margin  # noqa: PLC0415 - see above
+
+    margins = [0.3, 0.4]
+
+    assert margin([0.9] * 19, margins) == (0.05, False)
+    assert margin([0.9] * 20, margins[:1]) == (0.05, False)
+    spread, percentile = margin([0.9] * 20, margins)
+    assert close(spread, 0.305)
+    assert percentile
+
+
+def test_calibrate_refuses_an_entry_of_a_kind_it_does_not_know(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Names the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        certain_impostor_pairs,
+        genuine_scores,
+        read_entries,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _name_each(scanned(calls, "call", [axis(0), axis(2)], monkeypatch), ["Bob"])
+    warned: list[str] = []
+    # Validation refuses a kind EntryKind lacks, so one gets here only as an unvalidated copy.
+    odd = [
+        (name, entry.model_copy(update={"kind": "guest"}))
+        for name, entry in read_entries(voices, warned.append)
+    ]
+
+    def odd_entries(_folder: Path, _warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
+        return odd
+
+    monkeypatch.setattr("scribe.cli.read_entries", odd_entries)
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert isinstance(result.exception, AssertionError), result.output
+    for scored in (certain_impostor_pairs, genuine_scores):
+        with pytest.raises(AssertionError, match="unreachable"):
+            scored([entry for _, entry in odd])
