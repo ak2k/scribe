@@ -952,6 +952,28 @@ def test_calibrate_with_no_certain_pair_drops_a_proxy_above_the_split_half_media
     assert "T 0.820 (rule)" in result.output
 
 
+def test_calibrate_reads_a_folder_named_twice_or_through_a_link_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    near, far = tmp_path / "Near", tmp_path / "Far"
+    close_pair = [axis(4), blend((4, 0.9), (5, math.sqrt(0.19)))]
+    far_pair = [axis(6), blend((6, 0.2), (7, math.sqrt(0.96)))]
+    _set_split_half(scanned(near, "near", close_pair, monkeypatch), 0.98)
+    _set_split_half(scanned(far, "far", far_pair, monkeypatch), 0.5)
+    (tmp_path / "link").symlink_to(near)
+    # Read three times, Near's halves would lift the median to 0.98 and keep its 0.90: T 0.92.
+    argv = ["voices", "calibrate", str(near), str(near), str(tmp_path / "link"), str(far)]
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 0, result.output
+    calibration = _calibrated(voices)
+    assert close(calibration["T"], 0.60)
+    assert calibration["proxy_dropped"] == 1
+    assert calibration["inputs"] == {"voices_files": 2, "entries": 0}
+
+
 def test_calibrate_keeps_the_threshold_at_the_floor_when_the_rule_is_lower(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

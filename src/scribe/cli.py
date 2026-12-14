@@ -3749,12 +3749,14 @@ def voices_calibrate(
         for folder in folders:
             if not folder.is_dir():
                 raise InputValidationError(f"{folder} is not a folder")
+        # A folder named twice, or through a link, would weigh its records twice in the median.
+        unique = list({folder.resolve(): folder for folder in folders}.values())
         library = library_dir(os.environ)
         entries = [
             entry for entry in current_entries(read_entries(library, _warn)) if is_named(entry)
         ]
         files: list[VoicesFile] = []
-        for path in _voices_files(folders)[0]:
+        for path in _voices_files(unique)[0]:
             if is_conflict_copy(path.name):
                 continue
             stored = _read_voices(path)
