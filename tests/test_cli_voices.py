@@ -1072,6 +1072,18 @@ def test_calibrate_of_stored_centroids_it_cannot_score_exits_2_and_writes_nothin
     assert not list(voices.glob("calibration.*"))
 
 
+def test_calibrate_help_gives_the_floor_of_t_and_the_fixed_m_under_20_genuine_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+
+    text = " ".join(runner.invoke(app, ["voices", "calibrate", "--help"]).stdout.split())
+
+    assert "T is 0.02 above the highest impostor score used, never below 0.60 under 200" in text
+    assert "with none, pairs of one voices file's centroids at or below the median" in text
+    assert "M is 0.05 under 20 certain genuine pairs, then the 5th percentile" in text
+
+
 def test_each_new_command_without_the_setting_exits_2_with_the_scan_message(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

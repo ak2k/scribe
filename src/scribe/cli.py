@@ -3737,8 +3737,11 @@ def voices_calibrate(
 ) -> None:
     """Write the threshold T and margin M from the library's named entries and the voices files.
 
-    T rises above the highest impostor score; M is the 5th percentile genuine margin. The
-    file is written once into the library, and the one with most certain pairs is used.
+    T is 0.02 above the highest impostor score used, never below 0.60 under 200 certain
+    impostor pairs, and 0.60 with none used. Certain pairs are used; with none, pairs of one
+    voices file's centroids at or below the median split_half. M is 0.05 under 20 certain
+    genuine pairs, then the 5th percentile genuine margin, never below 0. The file is
+    written once into the library, and the one with most certain pairs is used.
     """
     try:
         for folder in folders:
