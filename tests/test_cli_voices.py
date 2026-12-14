@@ -975,6 +975,26 @@ def test_calibrate_reads_a_folder_named_twice_or_through_a_link_once(
     assert calibration["inputs"] == {"voices_files": 2, "entries": 0}
 
 
+def test_calibrate_reads_a_voices_file_named_again_by_a_hard_or_symbolic_link_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    near = scanned(calls, "near", [axis(4), blend((4, 0.9), (5, math.sqrt(0.19)))], monkeypatch)
+    far = scanned(calls, "far", [axis(6), blend((6, 0.2), (7, math.sqrt(0.96)))], monkeypatch)
+    _set_split_half(near, 0.98)
+    _set_split_half(far, 0.5)
+    (calls / "hard.voices.json").hardlink_to(voices_path(near))
+    (calls / "soft.voices.json").symlink_to(voices_path(near))
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    calibration = _calibrated(voices)
+    assert close(calibration["T"], 0.60)
+    assert calibration["inputs"] == {"voices_files": 2, "entries": 0}
+
+
 def test_calibrate_keeps_the_threshold_at_the_floor_when_the_rule_is_lower(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
