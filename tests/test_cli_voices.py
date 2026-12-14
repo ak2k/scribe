@@ -1084,6 +1084,44 @@ def test_calibrate_help_gives_the_floor_of_t_and_the_fixed_m_under_20_genuine_pa
     assert "M is 0.05 under 20 certain genuine pairs, then the 5th percentile" in text
 
 
+def test_calibrate_leaves_a_self_entry_out_of_every_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Names the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        certain_impostor_pairs,
+        genuine_scores,
+        read_entries,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    # Me, the mic side, scores 0.9 against Bob: counted, it would lift T to 0.92.
+    turns = stage_call(calls, "call", 2)
+    swap(monkeypatch, hearing([blend((0, 0.9), (6, math.sqrt(0.19))), axis(7), axis(8)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    second = scanned(calls, "call2", [blend((0, 0.7), (1, math.sqrt(0.51))), axis(3)], monkeypatch)
+    _name_each(first, ["Bob"])
+    _name_each(second, ["Carol"])
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    calibration = _calibrated(voices)
+    assert close(calibration["T"], 0.72)
+    assert calibration["certain_pairs"] == 1
+    assert calibration["inputs"] == {"voices_files": 3, "entries": 2}
+    warned: list[str] = []
+    found = [entry for _, entry in read_entries(voices, warned.append)]
+    (me,) = [entry for entry in found if entry.kind == "self"]
+    elsewhere = me.source.model_copy(update={"audio_sha256": "0" * 64})
+    # A named Me of another recording would make a genuine pair with the self entry.
+    named_me = me.model_copy(update={"kind": "named", "source": elsewhere})
+    assert [round(score, 6) for score in certain_impostor_pairs(found)] == [0.7]
+    assert genuine_scores([*found, named_me]) == ([], [])
+
+
 def test_each_new_command_without_the_setting_exits_2_with_the_scan_message(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
