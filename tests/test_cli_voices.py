@@ -1048,6 +1048,30 @@ def test_calibrate_of_a_path_that_is_not_a_folder_exits_2_and_writes_nothing(
     assert not list(voices.glob("calibration.*"))
 
 
+@pytest.mark.parametrize(
+    "centroids",
+    [[[1.0, 0.0], axis(5)], [[1e200] * len(axis(0))] * 2],
+    ids=["of-two-lengths", "too-large-to-score"],
+)
+def test_calibrate_of_stored_centroids_it_cannot_score_exits_2_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, centroids: list[list[float]]
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    path = voices_path(scanned(calls, "call", [axis(4), axis(5)], monkeypatch))
+    stored = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+    records = cast("list[dict[str, object]]", stored["speakers"])
+    for record, centroid in zip(records, centroids, strict=True):
+        record["centroid"] = centroid
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: cannot calibrate from a stored vector: " in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
 def test_each_new_command_without_the_setting_exits_2_with_the_scan_message(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

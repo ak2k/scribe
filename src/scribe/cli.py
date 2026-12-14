@@ -3791,6 +3791,9 @@ def voices_calibrate(
         write_once(library, written, text)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
+    # Vectors of two lengths do not score, and huge values score past what Stats holds.
+    except ValueError as exc:
+        _fail(InputValidationError(f"cannot calibrate from a stored vector: {exc}"))
     _warn(
         f"calibrated {model_key()}: T {top:.3f} ({'rule' if ruled else 'floor'}), "
         f"M {spread:.3f} ({'5th percentile' if percentile else 'fixed'}), "
