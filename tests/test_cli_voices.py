@@ -1118,6 +1118,26 @@ def test_calibrate_of_stored_centroids_it_cannot_score_exits_2_and_writes_nothin
     assert not list(voices.glob("calibration.*"))
 
 
+def test_calibrate_refuses_an_entry_pair_whose_score_overflows_where_no_statistic_shows_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for number, person in enumerate(["Bob", "Carol", "Dan"]):
+        turns = scanned(calls, f"call{number}", [axis(number), axis(10 + number)], monkeypatch)
+        _name_each(turns, [person])
+    # Bob and Carol score -inf, the lowest of three scores, which no rank of three reports.
+    for path, first in zip(sorted(voices.glob("[bc]*.voice.json")), [1e200, -1e200], strict=True):
+        held = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+        path.write_text(json.dumps({**held, "vector": [first] + [0.0] * 255}), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: cannot calibrate from a stored vector: " in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
 def test_calibrate_help_gives_the_floor_of_t_and_the_fixed_m_under_20_genuine_pairs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

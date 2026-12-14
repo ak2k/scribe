@@ -3773,12 +3773,17 @@ def voices_calibrate(
             files.append(stored)
         certain = certain_impostor_pairs(entries)
         proxies = proxy_impostor_pairs(files)
+        pairs, margins = genuine_scores(entries)
+        # An overflowed score counts as a pair, though no statistic of the file need show it.
+        if not all(map(math.isfinite, [*certain, *proxies, *pairs, *margins])):
+            raise InputValidationError(
+                "cannot calibrate from a stored vector: a score is not a finite number"
+            )
         cut = proxy_cut(files)
         # Over-split speakers read as impostors that are not; with a certain pair, none is used.
         used = certain or [score for score in proxies if cut is None or score <= cut]
         dropped = 0 if certain else len(proxies) - len(used)
         top, ruled = threshold(certain, used)
-        pairs, margins = genuine_scores(entries)
         spread, percentile = margin(pairs, margins)
         made_at = now()
         calibration = Calibration(
@@ -3806,9 +3811,6 @@ def voices_calibrate(
         write_once(library, written, text)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
-    # Huge values score past what Stats holds.
-    except ValueError as exc:
-        _fail(InputValidationError(f"cannot calibrate from a stored vector: {exc}"))
     _warn(
         f"calibrated {model_key()}: T {top:.3f} ({'rule' if ruled else 'floor'}), "
         f"M {spread:.3f} ({'5th percentile' if percentile else 'fixed'}), "
