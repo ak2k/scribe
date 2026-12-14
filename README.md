@@ -210,8 +210,9 @@ writes a `kind: "self"` entry named after the mic track's label, trimmed (`Me`
 by default), to the library; an empty label enrolls nothing. Only a merged call is used because there the
 mic is the operator. The id is the first 16 hex digits of the sha256 of
 `self`, the mic audio's sha256 and the model key, so a rescan writes no second
-entry, though the first one's file was renamed; another file at the entry's
-name fails the transcript. That call's voices file gains `mic`: `label`,
+entry, though the first one's file was renamed; a self entry of that recording
+under another label (forget it to enroll the new one), or another file at the
+entry's name, fails the transcript. That call's voices file gains `mic`: `label`,
 `segments`, `seconds`, `entry` (the entry's file name, or null with `reason:
 "thin"`); the mic centroid is never written to it. A failed mic run fails the
 whole transcript, writes no voices file and is retried by the next scan. `name` refuses a PERSON that matches the name of

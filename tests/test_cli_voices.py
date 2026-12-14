@@ -379,24 +379,29 @@ def test_a_rescan_after_the_self_entry_file_is_renamed_writes_no_second_entry(
     assert cast("dict[str, object]", stored["mic"])["entry"] == renamed.name
 
 
-def test_a_rescan_under_a_mic_label_of_the_same_file_name_keeps_the_entry_there(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("me", ["Alex", "Me."])
+def test_a_rescan_under_another_mic_label_of_an_enrolled_recording_fails_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, me: str
 ) -> None:
     voices = library(tmp_path, monkeypatch)
     calls = tmp_path / "Calls"
     turns = stage_call(calls, "call", 2)
     swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
     assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
-    # Merged again from the same sides: "Me." makes the file name "Me" made.
-    assert stage_call(calls, "call", 2, me="Me.") == turns
+    scanned_text = voices_path(turns).read_text(encoding="utf-8")
+    # Merged again from the same sides; "Me." has the slug of "Me", "Alex" does not.
+    assert stage_call(calls, "call", 2, me=me) == turns
 
     result = runner.invoke(app, ["voices", "scan", str(turns)])
 
-    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
     kept = mic_entry_name(calls, "self")
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: the mic recording is enrolled as Me in {kept}, "
+        f"not as {me}; nothing was changed",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
     assert [path.name for path in voices.glob("*.voice.json")] == [kept]
-    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
-    assert cast("dict[str, object]", stored["mic"])["entry"] == kept
+    assert voices_path(turns).read_text(encoding="utf-8") == scanned_text
 
 
 def test_a_mic_source_replaced_while_the_mic_embeds_fails_the_transcript(

@@ -140,7 +140,6 @@ from scribe.voices import (
     person_name,
     prototypes,
     read_entries,
-    slug,
     speaker_number,
     speaker_record,
     this_host,
@@ -3163,25 +3162,33 @@ def _scan_mic(
 
 
 def _self_entry_file(entry: VoiceEntry) -> str | None:
-    """The library file of a self entry of `entry`'s recording and model, as renamed.
+    """The library file, as renamed, of the self entry of `entry`'s mic recording and model.
 
-    Its name is matched as its file name is made, by slug: a name with the same slug is
-    given the same file name.
+    The recording and the model are the voice, as the entry's id says, so one recording
+    has one self entry.
+
+    Raises:
+        InputValidationError: The recording is enrolled under another name.
     """
     # Quiet: the scan reads the library only to find this entry, and `list` names a damaged file.
-    found = read_entries(library_dir(os.environ), lambda _: None)
-    return next(
-        (
-            file_name
-            for file_name, held in found
-            if held.kind == "self"
-            and slug(held.name) == slug(entry.name)
-            and held.source.audio_sha256 == entry.source.audio_sha256
-            and held.model == entry.model
-            and len(held.vector) == held.dimension == DIMENSION
-        ),
-        None,
-    )
+    found = [
+        (file_name, held)
+        for file_name, held in read_entries(library_dir(os.environ), lambda _: None)
+        if held.kind == "self"
+        and held.source.audio_sha256 == entry.source.audio_sha256
+        and held.model == entry.model
+        and len(held.vector) == held.dimension == DIMENSION
+    ]
+    for file_name, held in found:
+        if fold(held.name) == fold(entry.name):
+            return file_name
+    if found:
+        file_name, held = found[0]
+        raise InputValidationError(
+            f"the mic recording is enrolled as {held.name} in {file_name}, "
+            f"not as {entry.name}; nothing was changed"
+        )
+    return None
 
 
 def _scan_one(turns_path: Path, transcript: Transcript) -> None:
