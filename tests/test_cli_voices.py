@@ -18,8 +18,11 @@ import pytest
 from scribe.cli import app
 from scribe.diarizer import MODEL, REVISION
 from scribe.errors import InputValidationError
+from scribe.schema import Engine, Source, Transcript, Word
 from tests.diarizer_fakes import FFMPEG, FakeWorker
 from tests.voices_fakes import (
+    TURN_WORDS,
+    TURNS_EACH,
     axis,
     close,
     hearing,
@@ -34,9 +37,12 @@ from tests.voices_fakes import (
 
 if TYPE_CHECKING:
     import subprocess
+    from collections.abc import Callable
     from types import ModuleType
 
     from typer.testing import Result
+
+    from scribe.voices import VoiceEntry
 
 _NOT_SET = (
     "SCRIBE_VOICES_DIR is not set; it names the voice library's folder, "
@@ -75,8 +81,523 @@ def holds(path: Path, vector: list[float]) -> bool:
     return _holds(cast("object", json.loads(path.read_text(encoding="utf-8"))), vector)
 
 
+def _call_audio(folder: Path, name: str) -> Source:
+    audio = folder / f"{name}.mp3"
+    audio.write_bytes(f"pretend this is the audio of {name}".encode())
+    digest = hashlib.sha256(audio.read_bytes()).hexdigest()
+    return Source(kind="audio", ref=str(audio), sha256=digest)
+
+
+def stage_call(
+    folder: Path, name: str, far: int, *, turns_each: int = TURNS_EACH, me: str | None = None
+) -> Path:
+    """Merge a mic side and an app side of `far` speakers into NAME.json, then run turns.
+
+    The mic and app speakers 0 to `far` - 1 take turns in that rotation, so the
+    list `hearing` is given starts with the mic's voice. `me` is merge's --me when
+    given. Returns NAME.turns.json.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    seats = far + 1
+    count = seats * turns_each * TURN_WORDS
+    sides: dict[str, list[Word]] = {"mic": [], "app": []}
+    for index in range(count):
+        seat = index // TURN_WORDS % seats
+        speaker = None if seat == 0 else seat - 1
+        word = Word(text=f"w{index}", start=index, end=index + 0.9, speaker=speaker)
+        sides["mic" if seat == 0 else "app"].append(word)
+    for role, words in sides.items():
+        side = folder / f"{name} {role}.json"
+        Transcript(
+            source=_call_audio(folder, f"{name} {role}"),
+            engine=Engine(name="xai-stt", params={"diarize": role == "app"}),
+            duration=float(count),
+            text=" ".join(word.text for word in words),
+            words=words,
+        ).dump(side)
+    merged = folder / f"{name}.json"
+    result = runner.invoke(
+        app,
+        [
+            "merge",
+            str(folder / f"{name} mic.json"),
+            str(folder / f"{name} app.json"),
+            "--out",
+            str(merged),
+            *([] if me is None else ["--me", me]),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    rendered = runner.invoke(
+        app, ["turns", str(merged), "--no-llm-speakers", "--no-audio-speakers"]
+    )
+    assert rendered.exit_code == 0, rendered.output
+    return merged.with_name(f"{merged.stem}.turns.json")
+
+
+def mic_entry_name(folder: Path, kind: str) -> str:
+    """The library file name of an entry of `kind` named Me, from `call mic.mp3` in `folder`."""
+    sha = hashlib.sha256((folder / "call mic.mp3").read_bytes()).hexdigest()
+    parts = ["self", sha] if kind == "self" else [kind, "me", sha]
+    joined = "\0".join([*parts, f"{MODEL}@{REVISION}"])
+    return f"me.{hashlib.sha256(joined.encode()).hexdigest()[:16]}.voice.json"
+
+
 def _name(turns: Path, label: str, person: str) -> Result:
     return runner.invoke(app, ["voices", "name", str(turns), label, person])
+
+
+def test_scan_of_a_merged_call_enrolls_the_mic_side_under_its_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    made = entries(voices)
+    assert [(entry["name"], entry["kind"], entry["segments"]) for entry in made] == [
+        ("Me", "self", 16)
+    ]
+    assert close(made[0]["vector"], axis(5))
+    assert len(fake.requests) == 2
+    assert not holds(voices_path(turns), axis(5))
+
+
+def test_a_merged_call_decodes_the_app_recording_then_the_mic_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    run = fake.run
+    decoded: list[str] = []
+
+    def hashing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # The fake hears a voice by interval alone, so only the decoded bytes tell the sides apart.
+        if argv[0] == FFMPEG:
+            read = Path(argv[argv.index("-i") + 1]).read_bytes()
+            decoded.append(hashlib.sha256(read).hexdigest())
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", hashing)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    sides = [calls / "call app.mp3", calls / "call mic.mp3"]
+    assert decoded == [hashlib.sha256(side.read_bytes()).hexdigest() for side in sides]
+
+
+def test_a_rescan_of_a_merged_call_writes_no_second_self_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    voices_path(turns).unlink()
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    names = [path.name for path in voices.glob("*.voice.json")]
+    assert names == [mic_entry_name(tmp_path / "Calls", "self")]
+
+
+def test_a_merged_call_with_a_thin_mic_side_writes_the_reason_and_no_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2, turns_each=3)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
+    mic = cast("dict[str, object]", stored["mic"])
+    assert (mic["label"], mic["segments"], mic["entry"], mic["reason"]) == ("Me", 3, None, "thin")
+    assert entries(voices) == []
+
+
+def test_name_refuses_a_person_that_is_the_name_of_a_self_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+
+    result = _name(turns, "Speaker 1", "ME")
+
+    assert result.exit_code == 2, result.output
+    assert "self entry" in result.output
+
+
+def test_a_mic_recording_that_changed_fails_the_transcript_and_writes_no_voices_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    (tmp_path / "Calls" / "call mic.mp3").write_bytes(b"another recording")
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert "is not the audio the transcript was made from" in result.output
+    assert not voices_path(turns).exists()
+    assert entries(voices) == []
+
+
+def test_a_merged_call_relabeled_while_the_mic_embeds_writes_no_self_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    run = fake.run
+
+    def relabeling(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # The operator names Speaker 1 while the worker embeds.
+        if argv[0] != FFMPEG:
+            relabeled = turns.read_text("utf-8").replace('"Speaker 1"', '"Lee"')
+            turns.write_text(relabeled, encoding="utf-8")
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", relabeling)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: the transcript changed while the scan read it",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert len(fake.requests) == 2
+    assert not voices_path(turns).exists()
+    assert entries(voices) == []
+
+
+def test_a_single_file_transcript_still_makes_one_worker_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "one", 2)
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.requests) == 1
+    assert entries(voices) == []
+
+
+def test_list_prints_a_self_name_with_its_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+
+    result = runner.invoke(app, ["voices", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == ["Me (self): 1 entry, 46.4 s of speech"]
+
+
+def test_list_never_leaves_out_an_entry_of_a_kind_it_does_not_print(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The base has no scribe.voices: imported at the top, it stops this file collecting there.
+    from scribe.voices import read_entries  # noqa: PLC0415  # see above
+
+    library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+
+    def with_a_guest(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
+        held = read_entries(folder, warn)
+        # No file parses into a kind outside EntryKind, so the copy skips validation.
+        guest = held[0][1].model_copy(update={"kind": "guest", "name": "Pat"})
+        return [*held, ("pat.0123456789abcdef.voice.json", guest)]
+
+    monkeypatch.setattr("scribe.cli.read_entries", with_a_guest)
+
+    result = runner.invoke(app, ["voices", "list"])
+
+    assert "Pat" in result.stdout or "'guest'" in str(result.exception), result.output
+
+
+@pytest.mark.parametrize("me", ["", "  "])
+def test_an_empty_mic_label_runs_no_mic_worker_and_enrolls_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, me: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2, me=me)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert len(fake.requests) == 1
+    assert entries(voices) == []
+
+
+def test_a_mic_label_with_a_comma_enrolls_a_self_entry_that_forget_of_that_label_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2, me="Smith, Ann")
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    made = [(entry["name"], entry["kind"]) for entry in entries(voices)]
+
+    result = runner.invoke(app, ["voices", "forget", "Smith, Ann", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert (made, entries(voices)) == ([("Smith, Ann", "self")], [])
+
+
+def test_a_padded_mic_label_enrolls_a_self_entry_that_forget_of_that_label_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2, me=" Ann ")
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+
+    result = runner.invoke(app, ["voices", "forget", " Ann ", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert entries(voices) == []
+
+
+def test_a_rescan_after_the_self_entry_file_is_renamed_writes_no_second_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    (made,) = voices.glob("*.voice.json")
+    renamed = made.rename(voices / f"operator{made.name.removeprefix('me')}")
+    voices_path(turns).unlink()
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert [path.name for path in voices.glob("*.voice.json")] == [renamed.name]
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
+    assert cast("dict[str, object]", stored["mic"])["entry"] == renamed.name
+
+
+def test_a_damaged_copy_sorting_first_hides_no_self_entry_from_a_rescan_or_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    (made,) = voices.glob("*.voice.json")
+    kept = made.rename(voices / f"operator{made.name.removeprefix('me')}")
+    damaged = {**cast("dict[str, object]", json.loads(kept.read_text("utf-8"))), "vector": [1.0]}
+    copy = voices / f"aaa{made.name.removeprefix('me')}"
+    copy.write_text(json.dumps(damaged), encoding="utf-8")
+    voices_path(turns).unlink()
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+    listed = runner.invoke(app, ["voices", "list"])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    assert sorted(path.name for path in voices.glob("*.voice.json")) == [copy.name, kept.name]
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
+    assert cast("dict[str, object]", stored["mic"])["entry"] == kept.name
+    assert listed.stdout.splitlines() == ["Me (self): 1 entry, 46.4 s of speech"]
+
+
+@pytest.mark.parametrize("me", ["Alex", "Me."])
+def test_a_rescan_under_another_mic_label_of_an_enrolled_recording_fails_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, me: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    scanned_text = voices_path(turns).read_text(encoding="utf-8")
+    # Merged again from the same sides; "Me." has the slug of "Me", "Alex" does not.
+    assert stage_call(calls, "call", 2, me=me) == turns
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    kept = mic_entry_name(calls, "self")
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: the mic recording is enrolled as Me in {kept}, "
+        f"not as {me}; nothing was changed",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert [path.name for path in voices.glob("*.voice.json")] == [kept]
+    assert voices_path(turns).read_text(encoding="utf-8") == scanned_text
+
+
+def test_a_mic_source_replaced_while_the_mic_embeds_fails_the_transcript(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    run = fake.run
+
+    def replacing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # The second worker run is the mic's: the turns stay, the mic's recording does not.
+        if argv[0] != FFMPEG and len(fake.requests) == 1:
+            data = cast("dict[str, object]", json.loads(turns.read_text(encoding="utf-8")))
+            for track in cast("list[dict[str, object]]", data["tracks"]):
+                if track["role"] == "mic":
+                    cast("dict[str, object]", track["source"])["sha256"] = "0" * 64
+            turns.write_text(json.dumps(data), encoding="utf-8")
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", replacing)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: the transcript changed while the scan read it",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert len(fake.requests) == 2
+    assert not voices_path(turns).exists()
+    assert entries(voices) == []
+
+
+def test_list_prints_a_self_entry_beside_a_named_entry_of_its_name_and_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    # A named entry of Me from the same recording, as `name` makes from a scan of the mic alone.
+    made = (voices / mic_entry_name(calls, "self")).read_text(encoding="utf-8")
+    named = json.dumps({**cast("dict[str, object]", json.loads(made)), "kind": "named"})
+    (voices / mic_entry_name(calls, "named")).write_text(named, encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [
+        "Me: 1 entry, 46.4 s of speech",
+        "Me (self): 1 entry, 46.4 s of speech",
+    ]
+
+
+def test_show_counts_a_recording_once_for_a_name_with_a_named_and_a_self_entry_of_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    made = (voices / mic_entry_name(calls, "self")).read_text(encoding="utf-8")
+    named = {**cast("dict[str, object]", json.loads(made)), "kind": "named"}
+    named["vector"] = blend((5, 1.0), (6, 1.0))
+    (voices / mic_entry_name(calls, "named")).write_text(json.dumps(named), encoding="utf-8")
+    other = scanned(calls, "other", [axis(5), axis(1)], monkeypatch)
+
+    result = runner.invoke(app, ["voices", "show", str(other)])
+
+    assert result.exit_code == 0, result.output
+    (line,) = [each for each in result.stdout.splitlines() if each.startswith("Speaker 1:")]
+    # One entry's vector scores 1.00 or 0.71; the mean of both, 0.92, counts it twice.
+    assert "top Me 1.00;" in line or "top Me 0.71;" in line, line
+
+
+def test_a_damaged_file_at_the_self_entry_name_fails_the_transcript_and_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    damaged = voices / mic_entry_name(tmp_path / "Calls", "self")
+    damaged.write_text('{"schema_version": 1, "na', encoding="utf-8")
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines() == [
+        f"scribe: voices scan: {turns}: {damaged} exists and is no self entry of Me from "
+        "this recording; nothing was changed",
+        "scribe: voices scan: 0 scanned, 0 current, 1 failed",
+    ]
+    assert not voices_path(turns).exists()
+    assert damaged.read_text(encoding="utf-8") == '{"schema_version": 1, "na'
+
+
+def test_the_self_entry_another_scan_writes_after_the_lookup_is_kept_and_the_scan_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The base has no scribe.voices: imported at the top, it stops this file collecting there.
+    from scribe.voices import write_entry  # noqa: PLC0415  # see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+
+    def raced(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
+        # Another scan of the same call writes the same entry first.
+        write_entry(folder, entry)
+        return write_entry(folder, entry)
+
+    monkeypatch.setattr("scribe.cli.write_entry", raced)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    kept = mic_entry_name(calls, "self")
+    assert [path.name for path in voices.glob("*.voice.json")] == [kept]
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
+    assert cast("dict[str, object]", stored["mic"])["entry"] == kept
+
+
+def test_a_voices_file_with_no_mic_side_has_no_mic_key_after_scan_or_forget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = scanned(calls, "one", [axis(0), axis(1)], monkeypatch)
+    path = voices_path(turns)
+    keys = [list(cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8"))))]
+
+    result = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    keys.append(list(cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))))
+    # A reader from before the mic side refuses an unknown key, so it would rescan the file.
+    assert [[key for key in each if key == "mic"] for each in keys] == [[], []]
 
 
 def test_forget_removes_every_entry_for_the_name_and_leaves_no_copy_of_its_vectors(

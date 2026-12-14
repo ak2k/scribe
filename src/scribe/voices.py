@@ -11,7 +11,7 @@ import re
 import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, assert_never
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
@@ -116,6 +116,24 @@ class VoicesSpeaker(BaseModel):
     named: VoicesNamed | None = None
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
+class VoicesMic(BaseModel):
+    """The mic side of a merged call: its own label, and where its voice went."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    label: str
+    segments: int
+    seconds: FiniteFloat
+    # The library file of the self entry; None when the mic side is thin. Never the centroid:
+    # the operator's vector lives only in the library.
+    entry: str | None
+    reason: Literal["thin"] | None
+
+
 class VoicesFile(BaseModel):
     """What `scribe voices scan` writes beside a transcript."""
 
@@ -130,6 +148,9 @@ class VoicesFile(BaseModel):
     audio: VoicesAudio
     turns_fingerprint: str
     speakers: list[VoicesSpeaker]
+    # Left out when None: a reader without the field refuses the key, and would rescan the
+    # file and put back a centroid a forget cleared.
+    mic: VoicesMic | None = Field(default=None, exclude_if=_is_none)
 
 
 def voices_path(turns_path: Path) -> Path:
@@ -277,6 +298,8 @@ _TEMPORARY = re.compile(
 # at or above it leaves none that would be named the forgotten person.
 FORGET_CUT = 0.60
 _NAME_REFUSED = (",", "|", "<", ">")
+# A named entry is a speaker the operator named; a self entry is the operator, from a mic side.
+EntryKind = Literal["named", "self"]
 
 
 class VoiceSource(BaseModel):
@@ -297,7 +320,7 @@ class VoiceEntry(BaseModel):
 
     schema_version: Literal[1]
     name: str
-    kind: Literal["named"]
+    kind: EntryKind
     model: str
     package: str
     dimension: int
@@ -359,9 +382,19 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", fold(name)).strip("-") or "voice"
 
 
-def entry_file_name(name: str, audio_sha256: str, model: str) -> str:
-    """Return SLUG.ID.voice.json: one name, one recording, one model is one file name."""
-    joined = "\0".join(["named", fold(name), audio_sha256, model])
+def entry_file_name(name: str, audio_sha256: str, model: str, kind: EntryKind = "named") -> str:
+    """Return SLUG.ID.voice.json: one name, one recording, one model is one file name.
+
+    A self entry's id leaves the name out: the mic recording and the model are the voice.
+    """
+    match kind:
+        case "self":
+            parts = [kind, audio_sha256, model]
+        case "named":
+            parts = [kind, fold(name), audio_sha256, model]
+        case _:
+            assert_never(kind)
+    joined = "\0".join(parts)
     digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()
     return f"{slug(name)}.{digest[:_ENTRY_ID_LENGTH]}.voice.json"
 
@@ -375,7 +408,7 @@ def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
     Raises:
         InputValidationError: The entry holds text UTF-8 cannot encode.
     """
-    name = entry_file_name(entry.name, entry.source.audio_sha256, entry.model)
+    name = entry_file_name(entry.name, entry.source.audio_sha256, entry.model, entry.kind)
     try:
         text = entry.model_dump_json(indent=2) + "\n"
     # PydanticSerializationError, a ValueError, on a file name UTF-8 cannot encode.
@@ -406,12 +439,13 @@ def is_temporary(name: str) -> bool:
 
 
 def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
-    """Return the library's entries with their file names, one per (name, recording, model).
+    """Return the library's entries with their file names, one per (kind, name, recording, model).
 
     Only SLUG.ID.voice.json files are read, in name order; one that does not parse is
-    one `warn` line and is skipped.
+    one `warn` line and is skipped. A key's entry is its first one whose vector is sized,
+    else its first.
     """
-    kept: dict[tuple[str, str, str], tuple[str, VoiceEntry]] = {}
+    kept: dict[tuple[str, str, str, str], tuple[str, VoiceEntry]] = {}
     for path in sorted(folder.iterdir()):
         if not is_entry_name(path.name):
             continue
@@ -421,27 +455,36 @@ def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, V
         except (AppError, ValueError) as exc:
             warn(f"voices: skipped {path.name}: {exc}")
             continue
-        key = (fold(entry.name), entry.source.audio_sha256, entry.model)
-        kept.setdefault(key, (path.name, entry))
+        key = (entry.kind, fold(entry.name), entry.source.audio_sha256, entry.model)
+        held = kept.get(key)
+        # A damaged copy that sorts first would hide the whole entry from list and the scan.
+        if held is None or (is_sized(entry) and not is_sized(held[1])):
+            kept[key] = (path.name, entry)
     return list(kept.values())
 
 
 def prototypes(entries: Sequence[VoiceEntry]) -> dict[str, tuple[float, ...]]:
-    """Return each folded name's unit mean of `entries`, leaving out one with no direction."""
-    grouped: dict[str, list[list[float]]] = {}
+    """Return each folded name's unit mean of `entries`, leaving out one with no direction.
+
+    A recording counts once per name and model, as the first of its entries: a named and a
+    self entry of one recording are one voice.
+    """
+    grouped: dict[str, dict[tuple[str, str], list[float]]] = {}
     for entry in entries:
-        grouped.setdefault(fold(entry.name), []).append(entry.vector)
-    found = {name: unit_mean(vectors) for name, vectors in grouped.items()}
+        recording = (entry.source.audio_sha256, entry.model)
+        grouped.setdefault(fold(entry.name), {}).setdefault(recording, entry.vector)
+    found = {name: unit_mean(list(vectors.values())) for name, vectors in grouped.items()}
     return {name: mean for name, mean in found.items() if mean is not None}
 
 
+def is_sized(entry: VoiceEntry) -> bool:
+    """Whether `entry`'s vector has DIMENSION values, as its dimension says."""
+    return len(entry.vector) == entry.dimension == DIMENSION
+
+
 def current_entries(entries: Sequence[tuple[str, VoiceEntry]]) -> list[VoiceEntry]:
-    """Return the entries of this model key whose vectors have DIMENSION values."""
-    return [
-        entry
-        for _, entry in entries
-        if entry.model == model_key() and len(entry.vector) == entry.dimension == DIMENSION
-    ]
+    """Return the sized entries of this model key."""
+    return [entry for _, entry in entries if entry.model == model_key() and is_sized(entry)]
 
 
 def display_names(entries: Sequence[VoiceEntry]) -> dict[str, str]:

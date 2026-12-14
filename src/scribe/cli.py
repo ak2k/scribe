@@ -119,17 +119,20 @@ from scribe.voices import (
     VoiceEntry,
     VoicesAudio,
     VoicesFile,
+    VoicesMic,
     VoicesNamed,
     VoiceSource,
     align,
     companion,
     current_entries,
     display_names,
+    entry_file_name,
     fits,
     fold,
     is_conflict_copy,
     is_current,
     is_entry_name,
+    is_sized,
     is_temporary,
     is_turns_name,
     library_dir,
@@ -3080,6 +3083,115 @@ def _publish(path: Path, text: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _embed_private(
+    audio: Path, sha256: str, intervals: Sequence[tuple[float, float]]
+) -> Diarization:
+    """Embed `intervals` of a private copy of `audio`, refused unless it hashes to `sha256`."""
+    # The decode reads a private copy of the bytes hashed: the recording can be
+    # replaced and put back while it is read.
+    private = tempfile.TemporaryDirectory(prefix="scribe-voices-", ignore_cleanup_errors=True)
+    with private as folder:
+        copy = Path(folder) / audio.name
+        shutil.copyfile(audio, copy)
+        if _sha256(copy) != sha256:
+            raise InputValidationError(f"{audio} changed while the scan read it")
+        return PyannoteDiarizer().diarize(copy, intervals, timeline=False)
+
+
+def _scan_mic(
+    turns_path: Path, transcript: Transcript, voices: Path
+) -> tuple[VoicesMic, VoiceEntry | None] | None:
+    """Embed the mic words of a merged call with one labeled mic track; its record, new entry.
+
+    Only a merged call's mic side is known to be the operator. The mic words are
+    speaker 0 and every other word None over the whole word list, so an app word
+    ends a mic segment.
+    """
+    tracks = transcript.tracks or []
+    mics = [index for index, track in enumerate(tracks) if track.role == "mic"]
+    if len(mics) != 1:
+        return None
+    (mic,) = mics
+    track = tracks[mic]
+    label = track.label
+    # Trimmed and NFC-normalized, as `forget` reads a name; an empty label names nobody.
+    name = unicodedata.normalize("NFC", (label or "").strip())
+    if label is None or not name:
+        return None
+    numbers = [0 if word.track == mic else None for word in transcript.words]
+    segments = attribution.centroid_segments(transcript.words, numbers)
+    order = attribution.shuffled(segments)
+    taken = [
+        (segments[index].start, segments[index].end)
+        for index in order.get(0, ())[: attribution.CENTROID_SEGMENTS]
+    ]
+    embeddings: Sequence[Sequence[float] | None] = ()
+    sha256 = ""
+    # A mic side with no segments is thin without its recording being found or read.
+    if taken:
+        audio, sha256 = _scan_audio(track.source, turns_path)
+        embeddings = _embed_private(audio, sha256, taken).embeddings
+    # Only for its numbers: a VoicesSpeaker's label is "Speaker N", never the mic's.
+    record = speaker_record("Speaker 0", taken, embeddings)
+    if record.centroid is None:
+        thin = VoicesMic(
+            label=label, segments=record.segments, seconds=record.seconds, entry=None, reason="thin"
+        )
+        return thin, None
+    entry = VoiceEntry(
+        schema_version=1,
+        name=name,
+        kind="self",
+        model=model_key(),
+        package=f"{PACKAGE} {VERSION}",
+        dimension=DIMENSION,
+        vector=record.centroid,
+        seconds=record.seconds,
+        segments=record.segments,
+        source=VoiceSource(
+            transcript=voices.name, audio_sha256=sha256, label=label, intervals=record.intervals
+        ),
+        enrolled_at=now(),
+        host=this_host(),
+    )
+    kept = _self_entry_file(entry)
+    file_name = entry_file_name(name, sha256, entry.model, entry.kind) if kept is None else kept
+    held = VoicesMic(
+        label=label, segments=record.segments, seconds=record.seconds, entry=file_name, reason=None
+    )
+    return held, entry if kept is None else None
+
+
+def _self_entry_file(entry: VoiceEntry) -> str | None:
+    """The library file, as renamed, of the self entry of `entry`'s mic recording and model.
+
+    The recording and the model are the voice, as the entry's id says, so one recording
+    has one self entry.
+
+    Raises:
+        InputValidationError: The recording is enrolled under another name.
+    """
+    # Quiet: the scan reads the library only to find this entry, and `list` names a damaged file.
+    found = [
+        (file_name, held)
+        for file_name, held in read_entries(library_dir(os.environ), lambda _: None)
+        if held.kind == "self"
+        and held.source.audio_sha256 == entry.source.audio_sha256
+        and held.model == entry.model
+        and is_sized(held)
+    ]
+    for file_name, held in found:
+        if fold(held.name) == fold(entry.name):
+            return file_name
+    if found:
+        file_name, held = found[0]
+        raise InputValidationError(
+            f"the mic recording is enrolled as {held.name} in {file_name}, "
+            f"not as {entry.name}; nothing was changed"
+        )
+    return None
+
+
 def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     """Embed `transcript`'s unnamed speakers and write NAME.voices.json beside it."""
     if not transcript.words:
@@ -3106,16 +3218,9 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     embeddings: Sequence[Sequence[float] | None] = ()
     device = "none"
     if intervals:
-        # The decode reads a private copy of the bytes hashed: the recording can be
-        # replaced and put back while it is read.
-        private = tempfile.TemporaryDirectory(prefix="scribe-voices-", ignore_cleanup_errors=True)
-        with private as folder:
-            copy = Path(folder) / audio.name
-            shutil.copyfile(audio, copy)
-            if _sha256(copy) != sha256:
-                raise InputValidationError(f"{audio} changed while the scan read it")
-            diarization = PyannoteDiarizer().diarize(copy, intervals, timeline=False)
+        diarization = _embed_private(audio, sha256, intervals)
         embeddings, device = diarization.embeddings, diarization.device
+    mic = _scan_mic(turns_path, transcript, voices)
     speakers: list[VoicesSpeaker] = []
     at = 0
     for number in present:
@@ -3132,15 +3237,28 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
         audio=VoicesAudio(ref=str(audio.absolute()), sha256=sha256),
         turns_fingerprint=turns_fingerprint(transcript.turns),
         speakers=speakers,
+        mic=None if mic is None else mic[0],
     )
-    # Turns relabeled while the worker ran may have a newer scan's file, which this would replace.
-    if turns_fingerprint(Transcript.load(turns_path).turns) != stored.turns_fingerprint:
+    # Turns relabeled while the worker ran may have a newer scan's file, which this would replace,
+    # and a track or source changed makes the vectors another recording's.
+    if Transcript.load(turns_path) != transcript:
         raise InputValidationError("the transcript changed while the scan read it")
     try:
         text = stored.model_dump_json(indent=2) + "\n"
     # PydanticSerializationError, a ValueError, on an audio path UTF-8 cannot encode.
     except ValueError as exc:
         raise InputValidationError(f"cannot write {voices}: {exc}") from exc
+    # After the checks, so a transcript that fails leaves no entry.
+    if mic is not None and mic[1] is not None:
+        folder = library_dir(os.environ)
+        file_name, wrote = write_entry(folder, mic[1])
+        # Another scan of this recording may have written the entry since the lookup; any
+        # other file there would leave the voices file naming an entry list never shows.
+        if not wrote and _self_entry_file(mic[1]) != file_name:
+            raise InputValidationError(
+                f"{folder / file_name} exists and is no self entry of {mic[1].name} "
+                "from this recording; nothing was changed"
+            )
     _publish(voices, text)
 
 
@@ -3288,6 +3406,8 @@ def voices_name(
             if record is None or record.centroid is None:
                 raise InputValidationError(f"{label} has no stored voice in {target}")
             found = _library_entries(folder)
+            if any(held.kind == "self" and fold(held.name) == fold(who) for _, held in found):
+                raise InputValidationError(f"{who} is the name of a self entry")
             for _, held in found:
                 if fold(held.name) != fold(who):
                     # A run stopped before its voices file write leaves the centroid stored.
@@ -3526,12 +3646,23 @@ def voices_list() -> None:
         entries = current_entries(read_entries(library_dir(os.environ), _warn))
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
-    shown = display_names(entries)
-    for folded in sorted(shown):
-        mine = [entry for entry in entries if fold(entry.name) == folded]
-        noun = "entry" if len(mine) == 1 else "entries"
-        seconds = sum(entry.seconds for entry in mine)
-        typer.echo(f"{shown[folded]}: {len(mine)} {noun}, {seconds:.1f} s of speech")
+    named: list[VoiceEntry] = []
+    selves: list[VoiceEntry] = []
+    for entry in entries:
+        match entry.kind:
+            case "named":
+                named.append(entry)
+            case "self":
+                selves.append(entry)
+            case _:
+                assert_never(entry.kind)
+    for of_kind, suffix in ((named, ""), (selves, " (self)")):
+        shown = display_names(of_kind)
+        for folded in sorted(shown):
+            mine = [entry for entry in of_kind if fold(entry.name) == folded]
+            noun = "entry" if len(mine) == 1 else "entries"
+            seconds = sum(entry.seconds for entry in mine)
+            typer.echo(f"{shown[folded]}{suffix}: {len(mine)} {noun}, {seconds:.1f} s of speech")
 
 
 _SHOWN_WORDS = 12
