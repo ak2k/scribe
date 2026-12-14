@@ -313,8 +313,8 @@ def test_list_never_leaves_out_an_entry_of_a_kind_it_does_not_print(
     assert "Pat" in result.stdout or "'guest'" in str(result.exception), result.output
 
 
-@pytest.mark.parametrize("me", ["", "  ", "Smith, Ann"])
-def test_a_mic_label_name_would_refuse_as_a_person_runs_no_mic_worker_and_enrolls_nothing(
+@pytest.mark.parametrize("me", ["", "  "])
+def test_an_empty_mic_label_runs_no_mic_worker_and_enrolls_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, me: str
 ) -> None:
     voices = library(tmp_path, monkeypatch)
@@ -327,6 +327,22 @@ def test_a_mic_label_name_would_refuse_as_a_person_runs_no_mic_worker_and_enroll
     assert result.exit_code == 0, result.output
     assert len(fake.requests) == 1
     assert entries(voices) == []
+
+
+def test_a_mic_label_with_a_comma_enrolls_a_self_entry_that_forget_of_that_label_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2, me="Smith, Ann")
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    made = [(entry["name"], entry["kind"]) for entry in entries(voices)]
+
+    result = runner.invoke(app, ["voices", "forget", "Smith, Ann", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert (made, entries(voices)) == ([("Smith, Ann", "self")], [])
 
 
 def test_a_padded_mic_label_enrolls_a_self_entry_that_forget_of_that_label_deletes(

@@ -3114,13 +3114,9 @@ def _scan_mic(
     (mic,) = mics
     track = tracks[mic]
     label = track.label
-    if label is None:
-        return None
-    # The entry is found by its name as `name` and `forget` take a PERSON, so a label
-    # that rule refuses, such as an empty one, enrolls nothing.
-    try:
-        name = person_name(label)
-    except InputValidationError:
+    # Trimmed and NFC-normalized, as `forget` reads a name; an empty label names nobody.
+    name = unicodedata.normalize("NFC", (label or "").strip())
+    if label is None or not name:
         return None
     numbers = [0 if word.track == mic else None for word in transcript.words]
     segments = attribution.centroid_segments(transcript.words, numbers)
