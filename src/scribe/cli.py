@@ -138,6 +138,7 @@ from scribe.voices import (
     is_conflict_copy,
     is_current,
     is_entry_name,
+    is_folder,
     is_named,
     is_sized,
     is_sized_file,
@@ -3749,7 +3750,7 @@ def voices_calibrate(
     """
     try:
         for folder in folders:
-            if not folder.is_dir():
+            if not is_folder(folder):
                 raise InputValidationError(f"{folder} is not a folder")
         library = library_dir(os.environ)
         entries = [

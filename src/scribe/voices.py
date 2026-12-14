@@ -49,15 +49,18 @@ def library_dir(environ: Mapping[str, str]) -> Path:
     path = Path(value)
     if not path.is_absolute():
         raise InputValidationError(f"{LIBRARY_SETTING} must be an absolute path, not {value}")
-    try:
-        is_folder = path.is_dir()
-    except OSError:
-        # is_dir re-raises a stat error other than a missing path (EACCES, ENAMETOOLONG);
-        # a folder scribe cannot stat is no library either.
-        is_folder = False
-    if not is_folder:
+    if not is_folder(path):
         raise InputValidationError(f"{LIBRARY_SETTING} names {value}, which is not a folder")
     return path
+
+
+def is_folder(path: Path) -> bool:
+    """Whether `path` is a folder; one scribe cannot stat is none."""
+    try:
+        return path.is_dir()
+    # is_dir re-raises a stat error other than a missing path (EACCES, ENAMETOOLONG).
+    except OSError:
+        return False
 
 
 def configured(environ: Mapping[str, str]) -> Path | None:

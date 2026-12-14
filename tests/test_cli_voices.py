@@ -1114,6 +1114,20 @@ def test_calibrate_of_a_path_that_is_not_a_folder_exits_2_and_writes_nothing(
     assert not list(voices.glob("calibration.*"))
 
 
+def test_calibrate_of_a_path_the_system_cannot_stat_exits_2_saying_it_is_not_a_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    # A name past every file system's 255 bytes: is_dir raises on it, as on EACCES.
+    long = tmp_path / ("x" * 300)
+
+    result = runner.invoke(app, ["voices", "calibrate", str(long)])
+
+    assert result.exit_code == 2
+    assert f"{long} is not a folder" in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
 @pytest.mark.parametrize(
     "centroids",
     [[[1.0, 0.0], axis(5)], [[1e200] * len(axis(0))] * 2, [[1.0, 0.0], [0.8, 0.6]]],
