@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
     from typer.testing import Result
 
-    from scribe.voices import VoiceEntry
+    from scribe.voices import Calibration, VoiceEntry
 
 _NOT_SET = (
     "SCRIBE_VOICES_DIR is not set; it names the voice library's folder, "
@@ -326,7 +326,28 @@ def test_list_prints_a_self_name_with_its_kind(
     result = runner.invoke(app, ["voices", "list"])
 
     assert result.exit_code == 0, result.output
-    assert result.stdout.splitlines() == ["Me (self): 1 entry, 46.4 s of speech"]
+    assert result.stdout.splitlines() == [
+        "Me (self): 1 entry, 46.4 s of speech; 1 held: uncalibrated"
+    ]
+
+
+def test_list_prints_a_self_entry_held_while_seeding_after_calibrate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
+    assert calibrated.exit_code == 0, calibrated.output
+
+    result = runner.invoke(app, ["voices", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines() == [
+        "Me (self): 1 entry, 46.4 s of speech; 1 held: seeding: 1 of 3"
+    ]
 
 
 def test_list_never_leaves_out_an_entry_of_a_kind_it_does_not_print(
@@ -440,7 +461,9 @@ def test_a_damaged_copy_sorting_first_hides_no_self_entry_from_a_rescan_or_list(
     assert sorted(path.name for path in voices.glob("*.voice.json")) == [copy.name, kept.name]
     stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
     assert cast("dict[str, object]", stored["mic"])["entry"] == kept.name
-    assert listed.stdout.splitlines() == ["Me (self): 1 entry, 46.4 s of speech"]
+    assert listed.stdout.splitlines() == [
+        "Me (self): 1 entry, 46.4 s of speech; 1 held: uncalibrated"
+    ]
 
 
 @pytest.mark.parametrize("me", ["Alex", "Me."])
@@ -520,7 +543,7 @@ def test_list_prints_a_self_entry_beside_a_named_entry_of_its_name_and_recording
     assert result.exit_code == 0, result.output
     assert result.stdout.splitlines() == [
         "Me: 1 entry, 46.4 s of speech",
-        "Me (self): 1 entry, 46.4 s of speech",
+        "Me (self): 1 entry, 46.4 s of speech; 1 held: uncalibrated",
     ]
 
 
@@ -1217,6 +1240,31 @@ def test_calibrate_help_and_readme_say_m_stays_fixed_under_2_margins(
 
     for text in (shown, section):
         assert "M stays 0.05 while fewer than 2 entries have a margin" in " ".join(text.split())
+
+
+def test_readme_and_calibrate_help_name_the_self_entry_holds_and_the_forget_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Name speakers from their voices", 1)[1].split("\n## ", 1)[0]
+    flat = " ".join(section.split())
+    shown = " ".join(runner.invoke(app, ["voices", "calibrate", "--help"]).stdout.split())
+
+    assert "Self entries count as uncalibrated here." not in flat
+    for phrase in (
+        "`; K held: REASON`",
+        "`uncalibrated`",
+        "`seeding: N of 3`",
+        "`the first 3 disagree (lowest pair X)`",
+        "`below T against the self prototype (X)`",
+        "`made on HOST, no cross-host measurement yet`",
+        "`cross_host_self`",
+        "`echo`",
+        "or T when the calibration in use has a T below 0.60",
+    ):
+        assert phrase in flat, phrase
+    assert "The self entries are counted with the new T" in shown
 
 
 def test_calibrate_leaves_a_self_entry_out_of_every_pair(
@@ -2584,3 +2632,211 @@ def test_calibrate_refuses_an_entry_of_a_kind_it_does_not_know(
     for scored in (certain_impostor_pairs, genuine_scores):
         with pytest.raises(AssertionError, match="unreachable"):
             scored([entry for _, entry in odd])
+
+
+def _self_entry(vector: list[float], host: str, enrolled_at: str, sha: str) -> VoiceEntry:
+    # Names the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        DIMENSION,
+        VoiceEntry,
+        VoiceSource,
+        model_key,
+    )
+
+    return VoiceEntry(
+        schema_version=1,
+        name="Me",
+        kind="self",
+        model=model_key(),
+        package="scribe",
+        dimension=DIMENSION,
+        vector=vector,
+        seconds=10.0,
+        segments=5,
+        source=VoiceSource(
+            transcript="call.md", audio_sha256=sha * 64, label="Me", intervals=[(0.0, 1.0)]
+        ),
+        enrolled_at=enrolled_at,
+        host=host,
+    )
+
+
+def _seeds() -> list[VoiceEntry]:
+    near = [blend((0, 1.0)), blend((0, 0.9), (1, math.sqrt(0.19))), blend((0, 0.9), (2, 0.4359))]
+    return [
+        _self_entry(vector, "mac", f"2026-01-0{at}T00:00:00Z", str(at))
+        for at, vector in enumerate(near, start=1)
+    ]
+
+
+def test_count_self_counts_three_agreeing_seeds_and_holds_a_fourth_below_t() -> None:
+    from scribe.voices import count_self, counted_self  # noqa: PLC0415 - see above
+
+    seeds = _seeds()
+    fourth = _self_entry(axis(3), "mac", "2026-01-04T00:00:00Z", "4")
+
+    counted, held = count_self([*seeds, fourth], 0.60, ())
+
+    assert [entry.source.audio_sha256[0] for entry in counted] == ["1", "2", "3"]
+    assert [(entry.source.audio_sha256[0], why) for entry, why in held] == [
+        ("4", "below T against the self prototype (0.00)")
+    ]
+    uncounted, everyone = counted_self(seeds, None)
+    assert uncounted == []
+    assert {why for _, why in everyone} == {"uncalibrated"}
+
+
+def test_count_self_holds_every_entry_while_the_first_three_disagree_or_fewer_are_seeds() -> None:
+    from scribe.voices import count_self  # noqa: PLC0415 - see above
+
+    seeds = _seeds()
+    apart = [
+        seeds[0],
+        seeds[1].model_copy(update={"vector": axis(1)}),
+        seeds[2].model_copy(update={"vector": axis(2)}),
+    ]
+
+    counted, held = count_self(
+        [*apart, _self_entry(axis(0), "mac", "2026-01-04T00:00:00Z", "4")], 0.6, ()
+    )
+    assert counted == []
+    assert {why for _, why in held} == {"the first 3 disagree (lowest pair 0.00)"}
+    assert len(held) == 4
+    _, seeding = count_self(seeds[:2], 0.6, ())
+    assert {why for _, why in seeding} == {"seeding: 2 of 3"}
+
+
+def test_count_self_holds_another_hosts_entry_until_its_host_is_measured() -> None:
+    from scribe.voices import count_self  # noqa: PLC0415 - see above
+
+    other = _self_entry(
+        blend((0, 0.95), (4, math.sqrt(1 - 0.95**2))), "akms25", "2026-02-01T00:00:00Z", "5"
+    )
+    entries = [*_seeds(), other]
+
+    _, unmeasured = count_self(entries, 0.60, ())
+    counted, measured = count_self(entries, 0.60, ["akms25"])
+
+    assert [why for _, why in unmeasured] == ["made on akms25, no cross-host measurement yet"]
+    assert other in counted
+    assert measured == []
+
+
+def _clock(monkeypatch: pytest.MonkeyPatch, host: str, start: int = 1) -> None:
+    """Make the next scans and calibrations come from `host`, a minute apart from `start`."""
+    ticks = iter(range(start, 60))
+    monkeypatch.setattr("scribe.cli.this_host", lambda: host)
+    monkeypatch.setattr("scribe.cli.now", lambda: f"2026-03-01T00:{next(ticks):02d}:00Z")
+
+
+def _enroll_me(
+    calls: Path, name: str, vector: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = stage_call(calls, name, 2)
+    swap(monkeypatch, hearing([vector, axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+
+
+def test_list_holds_an_other_hosts_self_entry_until_a_calibration_records_its_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    mine = blend((0, 0.5), (5, math.sqrt(0.75)))
+    _clock(monkeypatch, "mac")
+    for name in ("c1", "c2", "c3"):
+        _enroll_me(calls, name, mine, monkeypatch)
+    assert runner.invoke(app, ["voices", "calibrate", str(calls)]).exit_code == 0
+    _clock(monkeypatch, "akms25", 20)
+    _enroll_me(calls, "c4", mine, monkeypatch)
+
+    held = runner.invoke(app, ["voices", "list"])
+    assert held.exit_code == 0, held.output
+    assert held.stdout.splitlines() == [
+        "Me (self): 4 entries, 185.6 s of speech; "
+        "1 held: made on akms25, no cross-host measurement yet"
+    ]
+    assert runner.invoke(app, ["voices", "calibrate", str(calls)]).exit_code == 0
+    listed = runner.invoke(app, ["voices", "list"])
+
+    newest = cast(
+        "dict[str, dict[str, dict[str, object]]]",
+        json.loads(sorted(voices.glob("calibration.*.json"))[-1].read_text(encoding="utf-8")),
+    )
+    assert newest["cross_host_self"]["akms25"]["count"] == 1
+    assert listed.stdout.splitlines() == ["Me (self): 4 entries, 185.6 s of speech"]
+
+
+def test_calibrate_reports_echo_and_leaves_t_unchanged_by_the_self_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    mine = blend((0, 0.5), (5, math.sqrt(0.75)))
+    _clock(monkeypatch, "mac")
+    for name in ("c1", "c2", "c3"):
+        _enroll_me(calls, name, mine, monkeypatch)
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    made = _calibrated(voices)
+    echo = cast("dict[str, object]", cast("dict[str, object]", made["kinds"])["echo"])
+    assert echo["count"] == 6
+    assert close(echo["max"], 0.5)
+    assert close(made["T"], 0.60)
+    assert made["certain_pairs"] == 3
+    assert made["cross_host_self"] == {}
+
+
+def test_forget_cut_is_the_floor_or_a_lower_t() -> None:
+    from scribe.voices import forget_cut  # noqa: PLC0415 - see above
+
+    assert forget_cut(None) == 0.60
+    assert forget_cut(_calibration(0.57)) == 0.57
+    assert forget_cut(_calibration(0.72)) == 0.60
+
+
+def _calibration(top: float) -> Calibration:
+    from scribe.voices import Calibration, stats  # noqa: PLC0415 - see above
+
+    return Calibration.model_validate(
+        {
+            "schema_version": 1,
+            "model": "x",
+            "rule_version": 1,
+            "made_at": "2026-01-01T00:00:00Z",
+            "host": "h",
+            "T": top,
+            "M": 0.05,
+            "certain_pairs": 1,
+            "kinds": dict.fromkeys(
+                ("certain_impostor", "proxy_impostor", "certain_genuine", "margin", "echo"),
+                stats([]).model_dump(),
+            ),
+            "proxy_dropped": 0,
+            "cross_host_self": {},
+            "inputs": {"voices_files": 0, "entries": 0},
+        }
+    )
+
+
+def test_forget_clears_at_the_t_of_the_calibration_in_use_when_that_is_below_the_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import calibration_name, model_key  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    between = blend((0, 0.58), (5, math.sqrt(1 - 0.58**2)))
+    second = scanned(calls, "b", [between, axis(7)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    low = _calibration(0.57).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert speakers_of(second)["Speaker 1"]["reason"] == "forgotten"
