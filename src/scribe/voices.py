@@ -8,6 +8,7 @@ import math
 import os
 import platform
 import re
+import statistics
 import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
@@ -399,11 +400,28 @@ def entry_file_name(name: str, audio_sha256: str, model: str, kind: EntryKind = 
     return f"{slug(name)}.{digest[:_ENTRY_ID_LENGTH]}.voice.json"
 
 
-def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
-    """Write `entry` in `folder` unless its file name exists; return the name and whether it wrote.
+def write_once(folder: Path, name: str, text: str) -> bool:
+    """Write `text` as `name` in `folder` unless that name exists; return whether it wrote.
 
     The text goes to a dot-prefixed temporary file that is then linked onto the final
-    name, which refuses a name that exists: no entry file is ever rewritten.
+    name, which refuses a name that exists: no file is ever rewritten.
+    """
+    # A forget deletes it, so a write killed part way leaves no part of the voice.
+    temporary = folder / f".{os.getpid()}.{name}"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.link(temporary, folder / name)
+    except FileExistsError:
+        return False
+    finally:
+        temporary.unlink(missing_ok=True)
+    return True
+
+
+def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
+    """Write `entry` in `folder` unless its file name exists; return the name and whether it wrote.
 
     Raises:
         InputValidationError: The entry holds text UTF-8 cannot encode.
@@ -414,18 +432,7 @@ def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
     # PydanticSerializationError, a ValueError, on a file name UTF-8 cannot encode.
     except ValueError as exc:
         raise InputValidationError(f"cannot write {name}: {exc}") from exc
-    # A forget deletes it, so a write killed part way leaves no part of the voice.
-    temporary = folder / f".{os.getpid()}.{name}"
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.link(temporary, folder / name)
-    except FileExistsError:
-        return name, False
-    finally:
-        temporary.unlink(missing_ok=True)
-    return name, True
+    return name, write_once(folder, name, text)
 
 
 def is_entry_name(name: str) -> bool:
@@ -531,3 +538,195 @@ def companion(path: Path, suffix: str) -> Path:
         if path.name.endswith(ending) and len(path.name) > len(ending):
             return path.with_name(path.name.removesuffix(ending) + suffix)
     raise InputValidationError(f"{path} is not a .md, .turns.json or .voices.json file")
+
+
+# No impostor scored above this in the probe, so no threshold goes below it until 200 certain
+# impostor pairs measure the library's own.
+THRESHOLD_FLOOR = 0.60
+# The rule's room above the highest impostor score used.
+THRESHOLD_ROOM = 0.02
+# Certain impostor pairs from which the rule stands alone, without the floor.
+RULE_ALONE_PAIRS = 200
+# The margin used while fewer certain genuine pairs than this measure a better one.
+FIXED_MARGIN = 0.05
+MARGIN_MIN_PAIRS = 20
+# statistics.quantiles needs two points.
+QUANTILE_POINTS = 2
+_CALIBRATION_NAME = re.compile(r"calibration\.[0-9]{8}T[0-9]{6}Z\.[0-9a-f]{8}\.json")
+
+
+class Stats(BaseModel):
+    """A count of scores and their median, 90th and 99th percentile and maximum."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    count: int
+    p50: FiniteFloat | None
+    p90: FiniteFloat | None
+    p99: FiniteFloat | None
+    max: FiniteFloat | None
+
+
+class CalibrationKinds(BaseModel):
+    """The scores each kind of pair gave."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    certain_impostor: Stats
+    proxy_impostor: Stats
+    certain_genuine: Stats
+    margin: Stats
+    echo: Stats
+
+
+class CalibrationInputs(BaseModel):
+    """How much a calibration read."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    voices_files: int
+    entries: int
+
+
+class Calibration(BaseModel):
+    """The threshold T and margin M every voice decision uses, with what they came from."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal[1]
+    model: str
+    rule_version: Literal[1]
+    made_at: str
+    host: str
+    # The names the parent plan gives the file's keys, so the file reads as the plan does.
+    T: FiniteFloat
+    M: FiniteFloat
+    certain_pairs: int
+    kinds: CalibrationKinds
+    proxy_dropped: int
+    cross_host_self: dict[str, Stats]
+    inputs: CalibrationInputs
+
+
+def stats(scores: Sequence[float]) -> Stats:
+    """Return the count of `scores` and, from the nearest rank, p50, p90, p99 and the maximum."""
+    ordered = sorted(scores)
+
+    def rank(percent: int) -> float | None:
+        if not ordered:
+            return None
+        return ordered[max(0, math.ceil(percent * len(ordered) / 100) - 1)]
+
+    return Stats(count=len(ordered), p50=rank(50), p90=rank(90), p99=rank(99), max=rank(100))
+
+
+def certain_impostor_pairs(entries: Sequence[VoiceEntry]) -> list[float]:
+    """Return the score of each pair of named entries of two names and two recordings."""
+    named = [entry for entry in entries if entry.kind == "named"]
+    return [
+        math.sumprod(one.vector, other.vector)
+        for at, one in enumerate(named)
+        for other in named[at + 1 :]
+        if fold(one.name) != fold(other.name)
+        and one.source.audio_sha256 != other.source.audio_sha256
+    ]
+
+
+def proxy_impostor_pairs(files: Sequence[VoicesFile]) -> list[float]:
+    """Return the score of each pair of stored centroids of one voices file."""
+    scores: list[float] = []
+    for stored in files:
+        kept = [speaker.centroid for speaker in stored.speakers if speaker.centroid is not None]
+        scores += [
+            math.sumprod(one, other) for at, one in enumerate(kept) for other in kept[at + 1 :]
+        ]
+    return scores
+
+
+def proxy_cut(files: Sequence[VoicesFile]) -> float | None:
+    """Return the median split_half of the stored records, None when no record has one."""
+    halves = [
+        speaker.split_half
+        for stored in files
+        for speaker in stored.speakers
+        if speaker.split_half is not None
+    ]
+    return statistics.median(halves) if halves else None
+
+
+def genuine_scores(entries: Sequence[VoiceEntry]) -> tuple[list[float], list[float]]:
+    """Return the pair scores and the margins of the named entries of one name.
+
+    A pair is two entries of one name from two recordings. An entry's margin is its score
+    against its name's prototype minus its best score against another name's, each
+    prototype built without the entry's recording.
+    """
+    named = [entry for entry in entries if entry.kind == "named"]
+    pairs = [
+        math.sumprod(one.vector, other.vector)
+        for at, one in enumerate(named)
+        for other in named[at + 1 :]
+        if fold(one.name) == fold(other.name)
+        and one.source.audio_sha256 != other.source.audio_sha256
+    ]
+    margins: list[float] = []
+    for entry in named:
+        apart = [held for held in named if held.source.audio_sha256 != entry.source.audio_sha256]
+        means = prototypes(apart)
+        own = means.pop(fold(entry.name), None)
+        if own is None or not means:
+            continue
+        margins.append(
+            math.sumprod(entry.vector, own)
+            - max(math.sumprod(entry.vector, m) for m in means.values())
+        )
+    return pairs, margins
+
+
+def threshold(certain: Sequence[float], used: Sequence[float]) -> tuple[float, bool]:
+    """Return T from the impostor scores `used` and whether the rule, not the floor, set it.
+
+    T is the floor under RULE_ALONE_PAIRS `certain` pairs, and the rule alone from there.
+    """
+    if not used:
+        return THRESHOLD_FLOOR, False
+    rule = max(used) + THRESHOLD_ROOM
+    if len(certain) >= RULE_ALONE_PAIRS:
+        return rule, True
+    return max(THRESHOLD_FLOOR, rule), rule > THRESHOLD_FLOOR
+
+
+def margin(pairs: Sequence[float], margins: Sequence[float]) -> tuple[float, bool]:
+    """Return M and whether it is the 5th percentile margin, not the fixed one."""
+    if len(pairs) < MARGIN_MIN_PAIRS or len(margins) < QUANTILE_POINTS:
+        return FIXED_MARGIN, False
+    return max(0.0, statistics.quantiles(margins, n=20, method="inclusive")[0]), True
+
+
+def calibration_name(made_at: str, text: str) -> str:
+    """Return calibration.STAMP.SHA8.json for a calibration made at `made_at` holding `text`."""
+    stamp = re.sub(r"[-:]", "", made_at)
+    return f"calibration.{stamp}.{hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]}.json"
+
+
+def calibration_in_use(folder: Path, warn: Callable[[str], None]) -> tuple[str, Calibration] | None:
+    """Return the file name and calibration of this model that every decision uses, or None.
+
+    Of the files named as `calibration_name` names one, the one with the most certain
+    pairs; a tie goes to the later made_at, then the file name. The newest does not win on
+    its own: a host that cannot read half the folder writes a thinner file.
+    """
+    found: list[tuple[str, Calibration]] = []
+    for path in sorted(folder.iterdir()):
+        if _CALIBRATION_NAME.fullmatch(path.name) is None:
+            continue
+        try:
+            held = Calibration.model_validate_json(read_regular_bytes(path, "the calibration"))
+        except (AppError, ValueError) as exc:
+            warn(f"voices: skipped {path.name}: {exc}")
+            continue
+        if held.model == model_key():
+            found.append((path.name, held))
+    return max(
+        found, key=lambda pair: (pair[1].certain_pairs, pair[1].made_at, pair[0]), default=None
+    )

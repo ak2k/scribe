@@ -114,6 +114,9 @@ from scribe.turns import (
 from scribe.vocab import TermsFile
 from scribe.voices import (
     FORGET_CUT,
+    Calibration,
+    CalibrationInputs,
+    CalibrationKinds,
     HeldVoice,
     NamedFile,
     VoiceEntry,
@@ -123,12 +126,15 @@ from scribe.voices import (
     VoicesNamed,
     VoiceSource,
     align,
+    calibration_name,
+    certain_impostor_pairs,
     companion,
     current_entries,
     display_names,
     entry_file_name,
     fits,
     fold,
+    genuine_scores,
     is_conflict_copy,
     is_current,
     is_entry_name,
@@ -136,18 +142,24 @@ from scribe.voices import (
     is_temporary,
     is_turns_name,
     library_dir,
+    margin,
     model_key,
     now,
     person_name,
     prototypes,
+    proxy_cut,
+    proxy_impostor_pairs,
     read_entries,
     speaker_number,
     speaker_record,
+    stats,
     this_host,
+    threshold,
     turns_fingerprint,
     unit_mean,
     voices_path,
     write_entry,
+    write_once,
 )
 from scribe.vote import first_decrease, vote_transcripts
 from scribe.writers import to_markdown, to_srt, to_vtt
@@ -3715,6 +3727,75 @@ def voices_show(
         words = " ".join(longest.text.split()[:_SHOWN_WORDS]) if longest else ""
         spoken = f"{record.seconds:.1f} s, {record.segments} segments"
         typer.echo(f'{record.label}: {spoken}, {state}; top {top}; "{words}"')
+
+
+@voices_app.command(name="calibrate")
+def voices_calibrate(
+    folders: list[Path] = typer.Argument(
+        ..., metavar="FOLDER...", help="A folder whose voices files are read."
+    ),
+) -> None:
+    """Write the threshold T and margin M from the library's named entries and the voices files.
+
+    T rises above the highest impostor score; M is the 5th percentile genuine margin. The
+    file is written once into the library, and the one with most certain pairs is used.
+    """
+    try:
+        for folder in folders:
+            if not folder.is_dir():
+                raise InputValidationError(f"{folder} is not a folder")
+        library = library_dir(os.environ)
+        entries = [
+            entry
+            for entry in current_entries(read_entries(library, _warn))
+            if entry.kind == "named"
+        ]
+        files = [
+            _read_voices(path)
+            for path in _voices_files(folders)[0]
+            if not is_conflict_copy(path.name)
+        ]
+        files = [stored for stored in files if stored.model == model_key()]
+        certain = certain_impostor_pairs(entries)
+        proxies = proxy_impostor_pairs(files)
+        cut = proxy_cut(files)
+        # Over-split speakers read as impostors that are not; with a certain pair, none is used.
+        used = certain or [score for score in proxies if cut is None or score <= cut]
+        dropped = 0 if certain else len(proxies) - len(used)
+        top, ruled = threshold(certain, used)
+        pairs, margins = genuine_scores(entries)
+        spread, percentile = margin(pairs, margins)
+        made_at = now()
+        calibration = Calibration(
+            schema_version=1,
+            model=model_key(),
+            rule_version=1,
+            made_at=made_at,
+            host=this_host(),
+            T=top,
+            M=spread,
+            certain_pairs=len(certain) + len(pairs),
+            kinds=CalibrationKinds(
+                certain_impostor=stats(certain),
+                proxy_impostor=stats(proxies),
+                certain_genuine=stats(pairs),
+                margin=stats(margins),
+                echo=stats([]),
+            ),
+            proxy_dropped=dropped,
+            cross_host_self={},
+            inputs=CalibrationInputs(voices_files=len(files), entries=len(entries)),
+        )
+        text = calibration.model_dump_json(indent=2) + "\n"
+        written = calibration_name(made_at, text)
+        write_once(library, written, text)
+    except (AppError, OSError) as exc:
+        _fail(AppError(str(exc)))
+    _warn(
+        f"calibrated {model_key()}: T {top:.3f} ({'rule' if ruled else 'floor'}), "
+        f"M {spread:.3f} ({'5th percentile' if percentile else 'fixed'}), "
+        f"{calibration.certain_pairs} certain pairs; wrote {written}"
+    )
 
 
 @app.command(name="call-watch")
