@@ -270,18 +270,19 @@ def is_current(path: Path, turns: Sequence[Turn]) -> bool:
     return fits(stored, turns)
 
 
-def fits(stored: VoicesFile, turns: Sequence[Turn]) -> bool:
-    """Whether `stored` has this model key and these turns' fingerprint.
-
-    Its centroids must have DIMENSION values each, as every vector the worker gives does.
-    """
-    sized = stored.dimension == DIMENSION and all(
+def is_sized_file(stored: VoicesFile) -> bool:
+    """Whether `stored`'s centroids have DIMENSION values each, as every vector the worker gives."""
+    return stored.dimension == DIMENSION and all(
         len(speaker.centroid) == DIMENSION
         for speaker in stored.speakers
         if speaker.centroid is not None
     )
+
+
+def fits(stored: VoicesFile, turns: Sequence[Turn]) -> bool:
+    """Whether `stored` `is_sized_file` and has this model key and these turns' fingerprint."""
     return (
-        sized
+        is_sized_file(stored)
         and stored.model == model_key()
         and stored.turns_fingerprint == turns_fingerprint(turns)
     )

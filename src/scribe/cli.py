@@ -140,6 +140,7 @@ from scribe.voices import (
     is_entry_name,
     is_named,
     is_sized,
+    is_sized_file,
     is_temporary,
     is_turns_name,
     library_dir,
@@ -3752,12 +3753,20 @@ def voices_calibrate(
         entries = [
             entry for entry in current_entries(read_entries(library, _warn)) if is_named(entry)
         ]
-        files = [
-            _read_voices(path)
-            for path in _voices_files(folders)[0]
-            if not is_conflict_copy(path.name)
-        ]
-        files = [stored for stored in files if stored.model == model_key()]
+        files: list[VoicesFile] = []
+        for path in _voices_files(folders)[0]:
+            if is_conflict_copy(path.name):
+                continue
+            stored = _read_voices(path)
+            if stored.model != model_key():
+                continue
+            # The scan reruns such a file; scored, two short centroids would set T.
+            if not is_sized_file(stored):
+                raise InputValidationError(
+                    f"cannot calibrate from a stored vector: {path} is not of dimension "
+                    f"{DIMENSION}; scan it again"
+                )
+            files.append(stored)
         certain = certain_impostor_pairs(entries)
         proxies = proxy_impostor_pairs(files)
         cut = proxy_cut(files)
@@ -3793,7 +3802,7 @@ def voices_calibrate(
         write_once(library, written, text)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
-    # Vectors of two lengths do not score, and huge values score past what Stats holds.
+    # Huge values score past what Stats holds.
     except ValueError as exc:
         _fail(InputValidationError(f"cannot calibrate from a stored vector: {exc}"))
     _warn(

@@ -1050,8 +1050,8 @@ def test_calibrate_of_a_path_that_is_not_a_folder_exits_2_and_writes_nothing(
 
 @pytest.mark.parametrize(
     "centroids",
-    [[[1.0, 0.0], axis(5)], [[1e200] * len(axis(0))] * 2],
-    ids=["of-two-lengths", "too-large-to-score"],
+    [[[1.0, 0.0], axis(5)], [[1e200] * len(axis(0))] * 2, [[1.0, 0.0], [0.8, 0.6]]],
+    ids=["of-two-lengths", "too-large-to-score", "short-of-one-length"],
 )
 def test_calibrate_of_stored_centroids_it_cannot_score_exits_2_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, centroids: list[list[float]]
