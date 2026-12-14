@@ -527,6 +527,33 @@ def test_a_damaged_file_at_the_self_entry_name_fails_the_transcript_and_is_kept(
     assert damaged.read_text(encoding="utf-8") == '{"schema_version": 1, "na'
 
 
+def test_the_self_entry_another_scan_writes_after_the_lookup_is_kept_and_the_scan_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The base has no scribe.voices: imported at the top, it stops this file collecting there.
+    from scribe.voices import write_entry  # noqa: PLC0415  # see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+
+    def raced(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
+        # Another scan of the same call writes the same entry first.
+        write_entry(folder, entry)
+        return write_entry(folder, entry)
+
+    monkeypatch.setattr("scribe.cli.write_entry", raced)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.stderr.splitlines() == ["scribe: voices scan: 1 scanned, 0 current, 0 failed"]
+    kept = mic_entry_name(calls, "self")
+    assert [path.name for path in voices.glob("*.voice.json")] == [kept]
+    stored = cast("dict[str, object]", json.loads(voices_path(turns).read_text(encoding="utf-8")))
+    assert cast("dict[str, object]", stored["mic"])["entry"] == kept
+
+
 def test_a_voices_file_with_no_mic_side_has_no_mic_key_after_scan_or_forget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

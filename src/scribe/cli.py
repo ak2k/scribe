@@ -3252,9 +3252,9 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     if mic is not None and mic[1] is not None:
         folder = library_dir(os.environ)
         file_name, wrote = write_entry(folder, mic[1])
-        # A readable entry of this voice there was found and kept, so this file is no entry
-        # of it, and the voices file would name an entry that list never shows.
-        if not wrote:
+        # Another scan of this recording may have written the entry since the lookup; any
+        # other file there would leave the voices file naming an entry list never shows.
+        if not wrote and _self_entry_file(mic[1]) != file_name:
             raise InputValidationError(
                 f"{folder / file_name} exists and is no self entry of {mic[1].name} "
                 "from this recording; nothing was changed"
