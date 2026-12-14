@@ -207,8 +207,9 @@ side: the mic's words make segments by the same rules, a second embed-only
 worker run reads the first 30 of them in shuffled order from the mic
 recording (sha256 checked before decode), and with 15 or more vectors the scan
 writes a `kind: "self"` entry named after the mic track's label, trimmed (`Me`
-by default), to the library; an empty label enrolls nothing. Only a merged call is used because there the
-mic is the operator. The id is the first 16 hex digits of the sha256 of
+by default), to the library; an empty label enrolls nothing. Only a merged
+call is used because there the mic is the operator. The id is the first 16
+hex digits of the sha256 of
 `self`, the mic audio's sha256 and the model key, so a rescan writes no second
 entry, though the first one's file was renamed; a self entry of that recording
 under another label (forget it to enroll the new one), or another file at the
