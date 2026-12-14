@@ -1116,6 +1116,18 @@ def test_calibrate_help_gives_the_floor_of_t_and_the_fixed_m_under_20_genuine_pa
     assert "M is 0.05 under 20 certain genuine pairs, then the 5th percentile" in text
 
 
+def test_calibrate_help_and_readme_say_m_stays_fixed_under_2_margins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Name speakers from their voices", 1)[1].split("\n## ", 1)[0]
+    shown = runner.invoke(app, ["voices", "calibrate", "--help"]).stdout
+
+    for text in (shown, section):
+        assert "M stays 0.05 while fewer than 2 entries have a margin" in " ".join(text.split())
+
+
 def test_calibrate_leaves_a_self_entry_out_of_every_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
