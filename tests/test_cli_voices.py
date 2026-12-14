@@ -10,8 +10,9 @@ import os
 import signal
 import stat
 import sys
+from collections.abc import MutableMapping
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn, cast
+from typing import TYPE_CHECKING, NoReturn, cast, override
 
 import pytest
 
@@ -37,7 +38,7 @@ from tests.voices_fakes import (
 
 if TYPE_CHECKING:
     import subprocess
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from types import ModuleType
 
     from typer.testing import Result
@@ -2334,8 +2335,8 @@ def test_the_suite_runs_without_a_voice_library_setting() -> None:
 def test_no_scan_here_hands_the_fake_worker_the_callers_hugging_face_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # No token is set here: monkeypatch reads the caller's own to put it back.
     library(tmp_path, monkeypatch)
-    monkeypatch.setenv("HF_TOKEN", "hf_of_the_caller")
     fake = hearing([axis(0), axis(1)])
     swap(monkeypatch, fake)
 
@@ -2343,7 +2344,47 @@ def test_no_scan_here_hands_the_fake_worker_the_callers_hugging_face_token(
 
     assert result.exit_code == 0, result.output
     assert fake.envs
-    assert all("hf_of_the_caller" not in env.values() for env in fake.envs)
+    assert all(env == {"PATH": "/opt/nowhere/bin"} for env in fake.envs)
+
+
+class _Watched(MutableMapping[str, str]):
+    """An environment that records each read of a name holding TOKEN."""
+
+    def __init__(self, held: dict[str, str]) -> None:
+        self.held = held
+        self.read: list[str] = []
+
+    @override
+    def __getitem__(self, key: str) -> str:
+        if "TOKEN" in key:
+            self.read.append(key)
+        return self.held[key]
+
+    @override
+    def __setitem__(self, key: str, value: str) -> None:
+        self.held[key] = value
+
+    @override
+    def __delitem__(self, key: str) -> None:
+        del self.held[key]
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.held)
+
+    @override
+    def __len__(self) -> int:
+        return len(self.held)
+
+
+def test_the_fake_worker_token_test_reads_no_token_of_the_caller(tmp_path: Path) -> None:
+    caller = _Watched({"HF_TOKEN": "hf_of_the_caller", "HOME": str(tmp_path)})
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(os, "environ", caller)
+        test_no_scan_here_hands_the_fake_worker_the_callers_hugging_face_token(tmp_path, patched)
+
+    assert caller.read == []
 
 
 def test_readme_names_the_voices_setting_and_its_exit_code() -> None:
