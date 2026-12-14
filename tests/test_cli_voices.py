@@ -1066,6 +1066,19 @@ def test_calibration_in_use_is_the_file_with_the_most_certain_pairs_though_older
     assert len(warned) == 1
 
 
+def test_calibration_in_use_warns_one_line_for_a_file_that_does_not_parse(tmp_path: Path) -> None:
+    # A name the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import calibration_in_use  # noqa: PLC0415 - see above
+
+    (tmp_path / "calibration.20260501T000000Z.0badf00d.json").write_text("{}", encoding="utf-8")
+    warned: list[str] = []
+
+    assert calibration_in_use(tmp_path, warned.append) is None
+    (line,) = warned
+    assert line.startswith("voices: skipped calibration.20260501T000000Z.0badf00d.json: ")
+    assert len(line.splitlines()) == 1
+
+
 def test_calibrate_of_a_path_that_is_not_a_folder_exits_2_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

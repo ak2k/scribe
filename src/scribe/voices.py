@@ -735,7 +735,9 @@ def calibration_in_use(folder: Path, warn: Callable[[str], None]) -> tuple[str, 
         try:
             held = Calibration.model_validate_json(read_regular_bytes(path, "the calibration"))
         except (AppError, ValueError) as exc:
-            warn(f"voices: skipped {path.name}: {exc}")
+            # A pydantic report is multi-line, and a skipped file is one warn line.
+            reason = " ".join(line.strip() for line in str(exc).splitlines() if line.strip())
+            warn(f"voices: skipped {path.name}: {reason}")
             continue
         if held.model == model_key():
             found.append((path.name, held))
