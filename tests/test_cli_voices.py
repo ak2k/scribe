@@ -1035,6 +1035,29 @@ def test_calibrate_takes_the_fifth_percentile_margin_from_twenty_certain_genuine
     assert "(5th percentile)" in result.output
 
 
+def test_calibrate_of_margins_too_large_for_the_5th_percentile_exits_2_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    for number in range(7):
+        both = [blend((0, 1.0), (10 + number, 0.3)), blend((1, 1.0), (20 + number, 0.3))]
+        _name_each(scanned(calls, f"call{number}", both, monkeypatch), ["Bob", "Ann"])
+    # Every score stays finite; the only two margins, near 1.7e308, overflow the percentile.
+    for path in voices.glob("*.voice.json"):
+        held = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+        if cast("dict[str, str]", held["source"])["transcript"].startswith("call0."):
+            vector = [0.0] * 256
+            vector[1 if held["name"] == "Ann" else 0] = 1.7e308
+            path.write_text(json.dumps({**held, "vector": vector}), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: cannot calibrate from a stored vector: " in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
 def test_calibration_in_use_is_the_file_with_the_most_certain_pairs_though_older(
     tmp_path: Path,
 ) -> None:

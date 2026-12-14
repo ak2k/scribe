@@ -3815,6 +3815,9 @@ def voices_calibrate(
         write_once(library, written, text)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
+    # Finite but huge margins overflow the 5th percentile past what Calibration holds.
+    except ValueError as exc:
+        _fail(InputValidationError(f"cannot calibrate from a stored vector: {exc}"))
     _warn(
         f"calibrated {model_key()}: T {top:.3f} ({'rule' if ruled else 'floor'}), "
         f"M {spread:.3f} ({'5th percentile' if percentile else 'fixed'}), "
