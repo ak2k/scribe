@@ -2348,3 +2348,16 @@ def test_the_threshold_is_the_rule_alone_from_200_certain_impostor_pairs() -> No
     top, ruled = threshold(low, [0.1])
     assert close(top, 0.12)
     assert ruled
+
+
+def test_the_margin_is_the_fifth_percentile_from_20_certain_genuine_pairs() -> None:
+    # A name the base lacks: a top-level import would stop this module loading there.
+    from scribe.voices import margin  # noqa: PLC0415 - see above
+
+    margins = [0.3, 0.4]
+
+    assert margin([0.9] * 19, margins) == (0.05, False)
+    assert margin([0.9] * 20, margins[:1]) == (0.05, False)
+    spread, percentile = margin([0.9] * 20, margins)
+    assert close(spread, 0.305)
+    assert percentile
