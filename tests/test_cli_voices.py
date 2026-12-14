@@ -167,6 +167,35 @@ def test_scan_of_a_merged_call_enrolls_the_mic_side_under_its_label(
     assert not holds(voices_path(turns), axis(5))
 
 
+def test_a_merged_call_decodes_the_app_recording_then_the_mic_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    run = fake.run
+    decoded: list[str] = []
+
+    def hashing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # The fake hears a voice by interval alone, so only the decoded bytes tell the sides apart.
+        if argv[0] == FFMPEG:
+            read = Path(argv[argv.index("-i") + 1]).read_bytes()
+            decoded.append(hashlib.sha256(read).hexdigest())
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", hashing)
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    sides = [calls / "call app.mp3", calls / "call mic.mp3"]
+    assert decoded == [hashlib.sha256(side.read_bytes()).hexdigest() for side in sides]
+
+
 def test_a_rescan_of_a_merged_call_writes_no_second_self_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
