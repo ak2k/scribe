@@ -50,6 +50,16 @@ _NOT_SET = (
 )
 
 
+@pytest.fixture(autouse=True)
+def no_token_for_the_fake_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hand the fake worker a made-up environment, never the caller's Hugging Face token."""
+
+    def made_up(*_granted: str) -> dict[str, str]:
+        return {"PATH": "/opt/nowhere/bin"}
+
+    monkeypatch.setattr("scribe.diarizer.child_env", made_up)
+
+
 def blend(*parts: tuple[int, float]) -> list[float]:
     """The unit voice made of weighted axes."""
     raw = [0.0] * len(axis(0))
@@ -2272,6 +2282,21 @@ def test_the_suite_runs_without_a_voice_library_setting() -> None:
     setting = os.environ.get("SCRIBE_VOICES_DIR")
 
     assert setting is None
+
+
+def test_no_scan_here_hands_the_fake_worker_the_callers_hugging_face_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    monkeypatch.setenv("HF_TOKEN", "hf_of_the_caller")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(stage(tmp_path / "Calls", "call", 2))])
+
+    assert result.exit_code == 0, result.output
+    assert fake.envs
+    assert all("hf_of_the_caller" not in env.values() for env in fake.envs)
 
 
 def test_readme_names_the_voices_setting_and_its_exit_code() -> None:
