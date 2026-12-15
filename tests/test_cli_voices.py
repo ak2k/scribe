@@ -3158,3 +3158,15 @@ def test_count_self_and_cross_host_scores_refuse_seeds_whose_mean_has_no_directi
         count_self([*seeds, later], -0.6, ())
     with pytest.raises(InputValidationError, match="have no mean direction"):
         cross_host_scores([*seeds, other], seeds)
+
+
+def test_genuine_scores_take_no_other_self_label_as_another_name_in_a_margin() -> None:
+    from scribe.voices import genuine_scores  # noqa: PLC0415 - see above
+
+    selves = [_self_entry(axis(0), "mac", f"2026-01-0{at}T00:00:00Z", str(at)) for at in range(4)]
+    selves[2:] = [entry.model_copy(update={"name": "Alex"}) for entry in selves[2:]]
+    bob = _self_entry(axis(1), "mac", "2026-01-09T00:00:00Z", "9")
+    bob = bob.model_copy(update={"kind": "named", "name": "Bob"})
+
+    assert genuine_scores([], selves) == ([1.0, 1.0], [])
+    assert genuine_scores([bob], selves) == ([1.0, 1.0], [1.0, 1.0, 1.0, 1.0])

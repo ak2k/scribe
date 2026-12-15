@@ -701,8 +701,12 @@ def genuine_scores(
     against its name's prototype minus its best score against another name's, each
     prototype built without the entry's recording. `counted` are the seed host's counted
     self entries; they count as entries of their name. A recording counts once per name and
-    model, as the first of its entries, as in `prototypes`.
+    model, as the first of its entries, as in `prototypes`. A name only `counted` holds is the
+    operator's: in its entries' margins another such name is no other name.
     """
+    selves = {fold(entry.name) for entry in counted} - {
+        fold(entry.name) for entry in entries if is_named(entry)
+    }
     voices: dict[tuple[str, str, str], VoiceEntry] = {}
     for entry in [*(entry for entry in entries if is_named(entry)), *counted]:
         voices.setdefault((fold(entry.name), entry.source.audio_sha256, entry.model), entry)
@@ -719,6 +723,8 @@ def genuine_scores(
         apart = [held for held in named if held.source.audio_sha256 != entry.source.audio_sha256]
         means = prototypes(apart)
         own = means.pop(fold(entry.name), None)
+        if fold(entry.name) in selves:
+            means = {name: mean for name, mean in means.items() if name not in selves}
         if own is None or not means:
             continue
         margins.append(

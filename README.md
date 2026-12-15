@@ -274,7 +274,8 @@ another host is held as `made on HOST, no cross-host measurement yet` until the
 calibration in use records `cross_host_self` for that host, which `calibrate`
 writes from that host's entries' scores against the seed host's prototype;
 then it takes the same test. `calibrate` counts the self entries with the new
-T. Counted seed-host entries make genuine pairs. The `echo` statistics are the
+T. Counted seed-host entries make genuine pairs; in their margins, another label
+only self entries hold is not another name. The `echo` statistics are the
 counted self prototype's scores against every stored centroid of the voices
 files that have a mic record; they never enter T.
 
