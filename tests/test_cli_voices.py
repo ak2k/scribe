@@ -3098,6 +3098,41 @@ def test_forget_clears_at_a_lower_t_only_in_voices_files_of_the_calibrations_mod
     assert kept["reason"] is None
 
 
+def test_forget_of_a_self_name_clears_a_centroid_at_the_cut_against_the_counted_self_prototype(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        calibration_name,
+        entry_file_name,
+        model_key,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    # Three seeds on axis 0 count; four orthogonal Me entries are held, and pull the mean of all.
+    seeds = [_self_entry(axis(0), "mac", f"2026-01-0{at}T00:00:00Z", str(at)) for at in (1, 2, 3)]
+    held = [
+        _self_entry(axis(at), "mac", f"2026-01-0{at + 3}T00:00:00Z", str(at + 3))
+        for at in range(1, 5)
+    ]
+    for entry in [*seeds, *held]:
+        name = entry_file_name("Me", entry.source.audio_sha256, entry.model, "self")
+        (voices / name).write_text(entry.model_dump_json(), encoding="utf-8")
+    low = _calibration(0.60).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
+    # 0.70 against the counted prototype, 0.58 against the mean of all seven entries.
+    near = blend((0, 0.7), (7, math.sqrt(0.51)))
+    turns = scanned(calls, "a", [near, axis(9)], monkeypatch)
+
+    result = runner.invoke(app, ["voices", "forget", "Me", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    speakers = speakers_of(turns)
+    assert speakers["Speaker 1"]["reason"] == "forgotten"
+    assert speakers["Speaker 2"]["reason"] is None
+
+
 def test_list_warns_of_a_calibration_or_entry_it_skips_without_quoting_their_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
