@@ -275,11 +275,11 @@ calibration in use records `cross_host_self` for that host, which `calibrate`
 writes from that host's entries' scores against the seed host's prototype;
 then it takes the same test. While the seed host is one that `cross_host_self`
 records, those scores are against another prototype and no host is measured.
-`calibrate` counts the self entries with the new
-T. Counted seed-host entries make genuine pairs; in their margins, another label
-only self entries hold is not another name. The `echo` statistics are the
-counted self prototype's scores against every stored centroid of the voices
-files that have a mic record; they never enter T.
+`calibrate` counts the self entries with the new T. Counted seed-host entries
+make genuine pairs; in their margins, another label only self entries hold is
+not another name. The `echo` statistics are the counted self prototype's scores
+against every stored centroid of the voices files that have a mic record; they
+never enter T.
 
 `scribe voices forget NAME --in FOLDER...` deletes every library file whose name
 holds `.voice` and ends in `.json` and whose `name` is NAME in any case

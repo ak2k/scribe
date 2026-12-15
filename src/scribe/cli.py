@@ -3662,7 +3662,7 @@ def voices_forget(
                 key: (unit_mean(list(averaged.values())), every)
                 for key, (averaged, every) in grouped.items()
             }
-            # A skipped file could hold the lower T: the cut would be too high, past a rerun.
+            # A skipped file could hold a lower T, and a rerun lacks the entries deleted here.
             calibration = _calibration_in_use(library, strict=True)
             cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
             for path in paths:
