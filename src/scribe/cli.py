@@ -159,8 +159,8 @@ from scribe.voices import (
     proxy_impostor_pairs,
     read_entries,
     render,
-    rendered_labels,
     require_finite,
+    same_turns,
     self_prototype,
     speaker_number,
     speaker_record,
@@ -3764,7 +3764,7 @@ def voices_show(
         stored = _read_voices(companion(transcript, ".voices.json"))
         loaded = companion(transcript, ".turns.json")
         turns = Transcript.load(loaded).turns
-        if stored.turns_fingerprint != turns_fingerprint(turns, rendered_labels(stored)):
+        if not same_turns(stored, turns):
             raise InputValidationError(f"{loaded} changed since its scan; run scribe voices scan")
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))

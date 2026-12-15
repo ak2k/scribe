@@ -3559,3 +3559,25 @@ def test_apply_that_cannot_write_the_markdown_leaves_turns_for_a_rerun_to_render
     again = runner.invoke(app, ["voices", "apply", str(target)])
     assert again.exit_code == 0, again.output
     assert "**Bob**" in md.read_text(encoding="utf-8")
+
+
+def test_show_and_scan_accept_turns_that_held_the_enrolled_name_as_a_label_at_the_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    target = stage(tmp_path / "Calls", "call5", 3)
+    data = cast("dict[str, list[dict[str, str]]]", json.loads(target.read_bytes()))
+    for turn in data["turns"]:
+        turn["speaker"] = {"Speaker 3": "Bob"}.get(turn["speaker"], turn["speaker"])
+    target.write_text(json.dumps(data), encoding="utf-8")
+    swap(monkeypatch, hearing([axis(0), axis(1), axis(2)]))
+    assert runner.invoke(app, ["voices", "scan", str(target)]).exit_code == 0
+    named = runner.invoke(app, ["voices", "name", str(target), "Speaker 1", "Bob"])
+    assert named.exit_code == 0, named.output
+
+    shown = runner.invoke(app, ["voices", "show", str(target)])
+    rescan = runner.invoke(app, ["voices", "scan", str(target)])
+
+    assert shown.exit_code == 0, shown.output
+    assert "0 scanned, 1 current" in rescan.output
+    assert speakers_of(target)["Speaker 1"]["centroid"] is None

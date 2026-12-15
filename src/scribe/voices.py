@@ -327,11 +327,18 @@ def is_sized_file(stored: VoicesFile) -> bool:
 
 def fits(stored: VoicesFile, turns: Sequence[Turn]) -> bool:
     """Whether `stored` `is_sized_file` and has this model key and these turns' fingerprint."""
-    return (
-        is_sized_file(stored)
-        and stored.model == model_key()
-        and stored.turns_fingerprint == turns_fingerprint(turns, rendered_labels(stored))
-    )
+    return is_sized_file(stored) and stored.model == model_key() and same_turns(stored, turns)
+
+
+def same_turns(stored: VoicesFile, turns: Sequence[Turn]) -> bool:
+    """Whether `turns` are the turns `stored` was scanned from, unchanged or rendered.
+
+    Unchanged too: a name that was already a turn label at the scan is no rendered label.
+    """
+    return stored.turns_fingerprint in {
+        turns_fingerprint(turns),
+        turns_fingerprint(turns, rendered_labels(stored)),
+    }
 
 
 # A name that is not one of these is no entry: sync conflict copies and temporaries.
