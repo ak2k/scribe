@@ -3325,7 +3325,10 @@ def voices_apply(
             "the markdown": companion(turns_path, ".md"),
         }
         plan_outputs(outputs, _recordings(turns_path, transcript))
-        if not is_current(target, transcript.turns):
+        scope = _pass_scope(transcript)
+        audio = None if scope is None else scope.source.sha256
+        # Another recording's voices file can hold the same turns.
+        if not is_current(target, transcript.turns) or _read_voices(target).audio.sha256 != audio:
             _scan_one(turns_path, transcript)
         stored = _read_voices(target)
         held = read_entries(folder, _warn)

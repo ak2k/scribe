@@ -3976,3 +3976,30 @@ def test_apply_on_a_merged_call_scores_no_self_entry_of_its_mic_side_after_a_ren
     assert result.exit_code == 0, result.output
     match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
     assert (match["decision"], match["name"]) == ("named", "Bob")
+
+
+def test_apply_rescans_a_voices_file_of_other_audio_with_the_same_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = _bob_calibrated(calls, monkeypatch)
+    # Staged alike, so its turns are call1's; Speaker 2 is Bob's voice.
+    second = scanned(calls, "call2", [axis(9), axis(0)], monkeypatch)
+    voices_path(first).write_bytes(voices_path(second).read_bytes())
+    before = first.read_bytes()
+    swap(monkeypatch, hearing([axis(0), axis(2)]))
+
+    result = runner.invoke(app, ["voices", "apply", str(first)])
+
+    assert result.exit_code == 0, result.output
+    assert first.read_bytes() == before
+    stored = cast("dict[str, dict[str, object]]", json.loads(voices_path(first).read_bytes()))
+    audio = hashlib.sha256((calls / "call1.mp3").read_bytes()).hexdigest()
+    assert stored["audio"]["sha256"] == audio
+    decided = {
+        label: cast("dict[str, object]", record["match"])["decision"]
+        for label, record in speakers_of(first).items()
+    }
+    # Bob's only entry is of call1 itself.
+    assert decided == {"Speaker 1": "no_library", "Speaker 2": "no_library"}
