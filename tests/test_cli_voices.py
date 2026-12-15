@@ -3581,3 +3581,17 @@ def test_show_and_scan_accept_turns_that_held_the_enrolled_name_as_a_label_at_th
     assert shown.exit_code == 0, shown.output
     assert "0 scanned, 1 current" in rescan.output
     assert speakers_of(target)["Speaker 1"]["centroid"] is None
+
+
+def test_apply_refuses_a_path_that_is_not_a_turns_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    md = tmp_path / "call.md"
+    md.write_text("**Speaker 1** [00:00:00]\nhello\n\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "apply", str(md)])
+
+    assert result.exit_code == 2
+    assert f"scribe: {md} is not a .turns.json file" in result.output
+    assert not voices_path(md).exists()
