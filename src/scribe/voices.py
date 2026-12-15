@@ -688,9 +688,13 @@ def genuine_scores(
     A pair is two entries of one name from two recordings. An entry's margin is its score
     against its name's prototype minus its best score against another name's, each
     prototype built without the entry's recording. `counted` are the seed host's counted
-    self entries; they count as entries of their name.
+    self entries; they count as entries of their name. A recording counts once per name and
+    model, as the first of its entries, as in `prototypes`.
     """
-    named = [entry for entry in entries if is_named(entry)] + list(counted)
+    voices: dict[tuple[str, str, str], VoiceEntry] = {}
+    for entry in [*(entry for entry in entries if is_named(entry)), *counted]:
+        voices.setdefault((fold(entry.name), entry.source.audio_sha256, entry.model), entry)
+    named = list(voices.values())
     pairs = [
         math.sumprod(one.vector, other.vector)
         for at, one in enumerate(named)

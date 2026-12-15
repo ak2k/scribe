@@ -3001,3 +3001,16 @@ def test_list_warns_of_a_calibration_or_entry_it_skips_without_quoting_their_val
         f"skipped {entry.name}",
         f"skipped {calibration.name}",
     ]
+
+
+def test_genuine_scores_count_a_recording_once_for_a_named_and_a_counted_self_entry_of_it() -> None:
+    from scribe.voices import genuine_scores  # noqa: PLC0415 - see above
+
+    selves = [_self_entry(axis(0), "mac", f"2026-01-0{at}T00:00:00Z", str(at)) for at in range(4)]
+    named = [entry.model_copy(update={"kind": "named"}) for entry in selves]
+    ann = _self_entry(axis(1), "mac", "2026-01-09T00:00:00Z", "9")
+    ann = ann.model_copy(update={"kind": "named", "name": "Ann"})
+
+    pairs, margins = genuine_scores([*named, ann], selves)
+
+    assert (len(pairs), len(margins)) == (6, 4)

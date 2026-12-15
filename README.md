@@ -255,7 +255,8 @@ highest impostor score, whichever is higher, until 200 certain impostor pairs
 exists, pairs of one voices file's centroids stand in for them, those above the
 median `split_half` dropped. M, the margin, is 0.05 until 20 certain genuine
 pairs (two entries of one name from two recordings, each named or a counted
-self entry) give the 5th percentile margin, never below 0. M stays 0.05 while
+self entry) give the 5th percentile margin, never below 0; a recording counts
+once per name, though it has a named and a self entry. M stays 0.05 while
 fewer than 2 entries have a margin: an entry has one when its name and another
 name both have entries of other recordings. Of several current-model
 calibration files the one with the most certain pairs is used, then the later
