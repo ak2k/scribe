@@ -3345,10 +3345,11 @@ def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
 
 @contextmanager
 def _library_held(folder: Path) -> Generator[None]:
-    """Hold the library folder's lock, refused while another name or forget holds it.
+    """Hold the library folder's lock, refused while another name, forget or calibrate holds it.
 
     A forget run between a name's read and its write of a voices file would see
-    that write put back the voice it cleared.
+    that write put back the voice it cleared. A calibrate run during a name or
+    forget would measure entries and voices files that run is changing.
     """
     descriptor = os.open(folder, os.O_RDONLY)
     try:
@@ -3356,7 +3357,8 @@ def _library_held(folder: Path) -> Generator[None]:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise InputValidationError(
-                f"another voices name or forget is using {folder}; run this again after it"
+                f"another voices name, forget or calibrate is using {folder}; "
+                "run this again after it"
             ) from None
         yield
     finally:
@@ -3784,79 +3786,83 @@ def voices_calibrate(
             if not is_folder(folder):
                 raise InputValidationError(f"{folder} is not a folder")
         library = library_dir(os.environ)
-        everyone = current_entries(read_entries(library, _warn))
-        entries = [entry for entry in everyone if is_named(entry)]
-        files: list[VoicesFile] = []
-        # A file named twice, by a repeated folder or a link, would weigh twice in the median.
-        seen: set[tuple[int, int]] = set()
-        for path in _voices_files(folders)[0]:
-            held = path.stat()
-            identity = (held.st_dev, held.st_ino)
-            if is_conflict_copy(path.name) or identity in seen:
-                continue
-            seen.add(identity)
-            stored = _read_voices(path)
-            if stored.model != model_key():
-                continue
-            # The scan reruns such a file; scored, two short centroids would set T.
-            if not is_sized_file(stored):
-                raise InputValidationError(
-                    f"cannot calibrate from a stored vector: {path} is not of dimension "
-                    f"{DIMENSION}; scan it again"
-                )
-            files.append(stored)
-        certain = certain_impostor_pairs(entries)
-        proxies = proxy_impostor_pairs(files)
-        # An overflowed score counts as a pair, though no statistic of the file need show it.
-        require_finite([*certain, *proxies])
-        cut = proxy_cut(files)
-        # Over-split speakers read as impostors that are not; with a certain pair, none is used.
-        used = certain or [score for score in proxies if cut is None or score <= cut]
-        dropped = 0 if certain else len(proxies) - len(used)
-        top, ruled = threshold(certain, used)
-        # T uses no self entry. No cross-host measurement precedes this file: only home ones count.
-        counted = count_self(everyone, top, ())[0]
-        pairs, margins = genuine_scores(entries, counted)
-        prototype = self_prototype(counted) if counted else None
-        echo = (
-            []
-            if prototype is None
-            else [
-                math.sumprod(prototype, speaker.centroid)
-                for stored in files
-                if stored.mic is not None
-                for speaker in stored.speakers
-                if speaker.centroid is not None
-            ]
-        )
-        elsewhere = cross_host_scores(everyone, counted)
-        require_finite([*pairs, *margins, *echo])
-        spread, percentile = margin(pairs, margins)
-        made_at = now()
-        calibration = Calibration(
-            schema_version=1,
-            model=model_key(),
-            rule_version=1,
-            made_at=made_at,
-            host=this_host(),
-            T=top,
-            M=spread,
-            certain_pairs=len(certain) + len(pairs),
-            kinds=CalibrationKinds(
-                certain_impostor=stats(certain),
-                proxy_impostor=stats(proxies),
-                certain_genuine=stats(pairs),
-                margin=stats(margins),
-                echo=stats(echo),
-            ),
-            proxy_dropped=dropped,
-            cross_host_self=elsewhere,
-            # The entries that make pairs; cross_host_self counts the ones it scores.
-            inputs=CalibrationInputs(voices_files=len(files), entries=len(entries) + len(counted)),
-        )
-        text = calibration.model_dump_json(indent=2) + "\n"
-        written = calibration_name(made_at, text)
-        write_once(library, written, text)
+        with _library_held(library):
+            everyone = current_entries(read_entries(library, _warn))
+            entries = [entry for entry in everyone if is_named(entry)]
+            files: list[VoicesFile] = []
+            # A file named twice, by a repeated folder or a link, would weigh twice in the median.
+            seen: set[tuple[int, int]] = set()
+            for path in _voices_files(folders)[0]:
+                held = path.stat()
+                identity = (held.st_dev, held.st_ino)
+                if is_conflict_copy(path.name) or identity in seen:
+                    continue
+                seen.add(identity)
+                stored = _read_voices(path)
+                if stored.model != model_key():
+                    continue
+                # The scan reruns such a file; scored, two short centroids would set T.
+                if not is_sized_file(stored):
+                    raise InputValidationError(
+                        f"cannot calibrate from a stored vector: {path} is not of dimension "
+                        f"{DIMENSION}; scan it again"
+                    )
+                files.append(stored)
+            certain = certain_impostor_pairs(entries)
+            proxies = proxy_impostor_pairs(files)
+            # An overflowed score counts as a pair, though no statistic of the file need show it.
+            require_finite([*certain, *proxies])
+            cut = proxy_cut(files)
+            # Over-split speakers read as impostors that are not; with a certain pair, none is used.
+            used = certain or [score for score in proxies if cut is None or score <= cut]
+            dropped = 0 if certain else len(proxies) - len(used)
+            top, ruled = threshold(certain, used)
+            # T uses no self entry. No cross-host measurement precedes this file:
+            # only home ones count.
+            counted = count_self(everyone, top, ())[0]
+            pairs, margins = genuine_scores(entries, counted)
+            prototype = self_prototype(counted) if counted else None
+            echo = (
+                []
+                if prototype is None
+                else [
+                    math.sumprod(prototype, speaker.centroid)
+                    for stored in files
+                    if stored.mic is not None
+                    for speaker in stored.speakers
+                    if speaker.centroid is not None
+                ]
+            )
+            elsewhere = cross_host_scores(everyone, counted)
+            require_finite([*pairs, *margins, *echo])
+            spread, percentile = margin(pairs, margins)
+            made_at = now()
+            calibration = Calibration(
+                schema_version=1,
+                model=model_key(),
+                rule_version=1,
+                made_at=made_at,
+                host=this_host(),
+                T=top,
+                M=spread,
+                certain_pairs=len(certain) + len(pairs),
+                kinds=CalibrationKinds(
+                    certain_impostor=stats(certain),
+                    proxy_impostor=stats(proxies),
+                    certain_genuine=stats(pairs),
+                    margin=stats(margins),
+                    echo=stats(echo),
+                ),
+                proxy_dropped=dropped,
+                cross_host_self=elsewhere,
+                # The entries that make pairs; cross_host_self counts the ones it scores.
+                inputs=CalibrationInputs(
+                    voices_files=len(files), entries=len(entries) + len(counted)
+                ),
+            )
+            text = calibration.model_dump_json(indent=2) + "\n"
+            written = calibration_name(made_at, text)
+            write_once(library, written, text)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
     # Finite but huge margins overflow the 5th percentile past what Calibration holds.
