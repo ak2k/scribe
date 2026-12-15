@@ -3091,7 +3091,10 @@ def test_calibrate_and_list_refuse_seeds_whose_pair_score_is_not_a_number(
     calls.mkdir()
     # The first pair scores nan, which min() keeps; under two labels it is no genuine pair.
     vectors = [[1e200, 1e200] + [0.0] * 254, [1e200, -1e200] + [0.0] * 254, axis(2)]
-    seeds = [entry.model_copy(update={"vector": vector}) for entry, vector in zip(_seeds(), vectors)]
+    seeds = [
+        entry.model_copy(update={"vector": vector})
+        for entry, vector in zip(_seeds(), vectors, strict=True)
+    ]
     seeds[1] = seeds[1].model_copy(update={"name": "Alex"})
     for entry in seeds:
         name = entry_file_name(entry.name, entry.source.audio_sha256, entry.model, "self")
@@ -3115,3 +3118,43 @@ def test_count_self_refuses_a_later_entry_whose_score_against_the_seeds_overflow
 
     with pytest.raises(InputValidationError, match="a score is not a finite number"):
         count_self([*_seeds(), fourth], 0.60, ())
+
+
+def test_calibrate_refuses_counted_seeds_whose_mean_has_no_direction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import entry_file_name  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    calls.mkdir()
+    # Every pair agrees and is finite, but the mean's length overflows.
+    vectors = [[1e200] + [0.0] * 255, axis(0), axis(0)]
+    for entry, vector in zip(_seeds(), vectors, strict=True):
+        name = entry_file_name("Me", entry.source.audio_sha256, entry.model, "self")
+        (voices / name).write_text(entry.model_copy(update={"vector": vector}).model_dump_json())
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert "the counted self entries have no mean direction" in result.output
+    assert not list(voices.glob("calibration.*"))
+
+
+def test_count_self_and_cross_host_scores_refuse_seeds_whose_mean_has_no_direction() -> None:
+    from scribe.voices import count_self, cross_host_scores  # noqa: PLC0415 - see above
+
+    # Pairwise -0.5, at or above a cut of -0.6, and summing to exactly zero.
+    rest = [0.0] * (len(axis(0)) - 2)
+    third = [[1.0, 0.0, *rest], [-0.5, 0.75**0.5, *rest], [-0.5, -(0.75**0.5), *rest]]
+    seeds = [
+        entry.model_copy(update={"vector": vector})
+        for entry, vector in zip(_seeds(), third, strict=True)
+    ]
+    later = _self_entry(axis(3), "mac", "2026-01-04T00:00:00Z", "4")
+    other = _self_entry(axis(3), "pc", "2026-01-05T00:00:00Z", "5")
+
+    with pytest.raises(InputValidationError, match="have no mean direction"):
+        count_self([*seeds, later], -0.6, ())
+    with pytest.raises(InputValidationError, match="have no mean direction"):
+        cross_host_scores([*seeds, other], seeds)

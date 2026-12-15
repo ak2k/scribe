@@ -158,6 +158,7 @@ from scribe.voices import (
     proxy_impostor_pairs,
     read_entries,
     require_finite,
+    self_prototype,
     speaker_number,
     speaker_record,
     stats,
@@ -3816,7 +3817,7 @@ def voices_calibrate(
         # T uses no self entry. No cross-host measurement precedes this file: only home ones count.
         counted = count_self(everyone, top, ())[0]
         pairs, margins = genuine_scores(entries, counted)
-        prototype = unit_mean([entry.vector for entry in counted]) if counted else None
+        prototype = self_prototype(counted) if counted else None
         echo = (
             []
             if prototype is None

@@ -798,6 +798,20 @@ def forget_cut(calibration: Calibration | None) -> float:
     return FORGET_CUT if calibration is None else min(FORGET_CUT, calibration.T)
 
 
+def self_prototype(counted: Sequence[VoiceEntry]) -> tuple[float, ...]:
+    """Return the unit mean of `counted`, self entries that count, at least one.
+
+    Raises:
+        InputValidationError: Their mean has no direction, so nothing scores against it.
+    """
+    prototype = unit_mean([entry.vector for entry in counted])
+    if prototype is None:
+        raise InputValidationError(
+            "cannot calibrate from a stored vector: the counted self entries have no mean direction"
+        )
+    return prototype
+
+
 def count_self(
     entries: Sequence[VoiceEntry], cut: float | None, measured: Collection[str]
 ) -> tuple[list[VoiceEntry], list[tuple[VoiceEntry, str]]]:
@@ -808,7 +822,8 @@ def count_self(
     self entry, by enrolled_at then recording; its entries are the home entries.
 
     Raises:
-        InputValidationError: A score it compares with `cut` is not a finite number.
+        InputValidationError: A score it compares with `cut` is not a finite number, or
+            the counted entries' mean has no direction.
     """
     selves = sorted(
         (entry for entry in entries if not is_named(entry)),
@@ -842,9 +857,7 @@ def count_self(
         if entry.host != seed and entry.host not in measured:
             held.append((entry, f"made on {entry.host}, no cross-host measurement yet"))
             continue
-        # Only a cut below -0.5 lets agreeing entries cancel out to a mean with no direction.
-        prototype = unit_mean([seen.vector for seen in counted])
-        score = 0.0 if prototype is None else math.sumprod(prototype, entry.vector)
+        score = math.sumprod(self_prototype(counted), entry.vector)
         require_finite([score])
         if score >= cut:
             counted.append(entry)
@@ -865,10 +878,14 @@ def counted_self(
 def cross_host_scores(
     entries: Sequence[VoiceEntry], counted: Sequence[VoiceEntry]
 ) -> dict[str, Stats]:
-    """Return, per other host, the stats of its self entries' scores against `counted`'s mean."""
-    prototype = unit_mean([entry.vector for entry in counted]) if counted else None
-    if prototype is None:
+    """Return, per other host, the stats of its self entries' scores against `counted`'s mean.
+
+    Raises:
+        InputValidationError: `counted`'s mean has no direction.
+    """
+    if not counted:
         return {}
+    prototype = self_prototype(counted)
     seed = counted[0].host
     scores: dict[str, list[float]] = {}
     for entry in entries:
