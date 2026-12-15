@@ -78,6 +78,17 @@ def test_srt_golden() -> None:
     )
 
 
+def test_vtt_escapes_markup_in_cue_text() -> None:
+    # A WebVTT parser reads '<' as a tag and a '-->' payload line as timing.
+    turns = [Turn(speaker="A&B <x>", start=0.0, end=2.0, text="AT&T <beep> x --> y")]
+    transcript = Transcript(source=SOURCE, engine=ENGINE, text="", turns=turns)
+
+    assert to_vtt(transcript) == (
+        "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n"
+        "A&amp;B &lt;x&gt;: AT&amp;T &lt;beep&gt; x --&gt; y\n\n"
+    )
+
+
 def test_vtt_starts_with_the_header_and_a_blank_line() -> None:
     vtt = to_vtt(_transcript(SIX_WORDS))
     assert vtt.startswith("WEBVTT\n\n")

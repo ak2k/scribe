@@ -159,10 +159,16 @@ def to_srt(transcript: Transcript) -> str:
     )
 
 
+def escape_vtt(text: str) -> str:
+    """Escape `&`, `<` and `>` as WebVTT cue text requires, `&` first."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def to_vtt(transcript: Transcript) -> str:
-    """Render cues as WebVTT (`.vtt`) text."""
+    """Render cues as WebVTT (`.vtt`) text, with markup characters escaped."""
     body = "".join(
-        f"{_stamp(cue.start, '.')} --> {_stamp(cue.end, '.')}\n{cue.speaker}: {cue.text}\n\n"
+        f"{_stamp(cue.start, '.')} --> {_stamp(cue.end, '.')}\n"
+        f"{escape_vtt(cue.speaker)}: {escape_vtt(cue.text)}\n\n"
         for cue in build_cues(transcript)
     )
     return "WEBVTT\n\n" + body
