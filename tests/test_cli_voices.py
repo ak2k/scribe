@@ -4103,3 +4103,25 @@ def test_apply_refuses_turns_or_a_voices_file_changed_while_it_read_the_library(
     assert edited.read_text(encoding="utf-8") == text
     assert result.exit_code == 2
     assert "changed while apply read it; run it again" in result.output
+
+
+def test_apply_refuses_a_label_that_numbers_a_speaker_other_than_as_speaker_n(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    data = cast("dict[str, list[dict[str, str]]]", json.loads(target.read_bytes()))
+    for turn in data["turns"]:
+        turn["speaker"] = {"Speaker 1": "Speaker 01"}.get(turn["speaker"], turn["speaker"])
+    target.write_text(json.dumps(data), encoding="utf-8")
+    before = target.read_bytes()
+    swap(monkeypatch, hearing([axis(0), axis(8)]))
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2
+    assert f"scribe: {target} labels a speaker Speaker 01, not Speaker 1" in result.output
+    assert target.read_bytes() == before
+    assert not voices_path(target).exists()

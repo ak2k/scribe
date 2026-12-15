@@ -190,7 +190,7 @@ from scribe.xai_stt import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 
     from scribe.attendees import SpeakerNames
     from scribe.attribution import Naming
@@ -3302,6 +3302,19 @@ def _recordings(turns_path: Path, transcript: Transcript) -> dict[str, Path]:
     return found
 
 
+def _refuse_respelled_numbers(turns_path: Path, labels: Collection[str]) -> None:
+    """Refuse a label `speaker_number` reads as Speaker N that is not spelled "Speaker N".
+
+    The scan's record of it is "Speaker N", so a name decided for it would land on no turn.
+    """
+    for label in sorted(labels):
+        number = speaker_number(label)
+        if number is not None and label != f"Speaker {number}":
+            raise InputValidationError(
+                f"{turns_path} labels a speaker {label}, not Speaker {number}"
+            )
+
+
 @voices_app.command(name="apply")
 def voices_apply(
     turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
@@ -3318,6 +3331,8 @@ def voices_apply(
             raise InputValidationError(f"{turns_path} is not a .turns.json file")
         folder = library_dir(os.environ)
         transcript = Transcript.load(turns_path)
+        labels = {turn.speaker for turn in transcript.turns}
+        _refuse_respelled_numbers(turns_path, labels)
         target = _voices_target(turns_path)
         # The markdown and turns.json are written through a link: neither may be a recording.
         outputs = {
@@ -3336,7 +3351,6 @@ def voices_apply(
         # A merged call's tracks are this recording too, whatever its mic entry's file is named now.
         tracks = transcript.tracks or ()
         mine = {track.source.sha256 for track in tracks if track.source.sha256 is not None}
-        labels = {turn.speaker for turn in transcript.turns}
         calibration = calibration_in_use(folder, _warn)
         speakers = decide(stored, current_entries(held), calibration, labels, mine=mine)
         decided = stored.model_copy(update={"speakers": speakers})
