@@ -3523,16 +3523,16 @@ def _calibration_in_use(library: Path, *, strict: bool = False) -> Calibration |
     return None if found is None else found[1]
 
 
-# A forgotten name's unit means and vectors per model key and vector length: the mean of all
-# its entries and, of a self name, the mean of its counted self entries too.
+# A forgotten name's unit means and vectors per model key and vector length. A self name has
+# the mean of its counted self entries too: held ones can pull the mean of all away from it.
 type _Cuts = Mapping[tuple[str, int], tuple[Sequence[Sequence[float]], Sequence[list[float]]]]
 
 
 def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None, cut: float) -> bool:
     """Whether a stored centroid is cleared: any one when `cuts` is None, else one at `cut`.
 
-    A copy of one of the vectors is cleared too: the mean of several can score it lower, and
-    held self entries can pull the mean of all away from the counted ones.
+    One at `cut` against any of the means is cleared, and so is a copy of one of the vectors:
+    the mean of several can score it lower.
     """
     if centroid is None:
         return False
@@ -3677,7 +3677,7 @@ def voices_forget(
                         if fold(entry.name) == folded:
                             by_key.setdefault((entry.model, len(entry.vector)), []).append(entry)
                     selves = {key: self_prototype(mine) for key, mine in by_key.items()}
-                # Self entries that cannot be counted leave the mean of all, as none counted would.
+                # Self entries that cannot be counted add no mean, so the forget still deletes them.
                 except InputValidationError:
                     selves = {}
                 for key, prototype in selves.items():
