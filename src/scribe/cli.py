@@ -3511,9 +3511,12 @@ def _voices_files(folders: Sequence[Path]) -> tuple[list[Path], list[Path]]:
     return found, left
 
 
-def _calibration_in_use(library: Path) -> Calibration | None:
-    """Return the calibration every decision uses, None when the library holds none."""
-    found = calibration_in_use(library, _warn)
+def _calibration_in_use(library: Path, *, strict: bool = False) -> Calibration | None:
+    """Return the calibration every decision uses, None when the library holds none.
+
+    Strict, a calibration file that cannot be read or parsed is refused, not skipped.
+    """
+    found = calibration_in_use(library, None if strict else _warn)
     return None if found is None else found[1]
 
 
@@ -3658,7 +3661,8 @@ def voices_forget(
                 key: (unit_mean(list(averaged.values())), every)
                 for key, (averaged, every) in grouped.items()
             }
-            calibration = _calibration_in_use(library)
+            # A skipped file could hold the lower T: the cut would be too high, past a rerun.
+            calibration = _calibration_in_use(library, strict=True)
             cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
             for path in paths:
                 path.unlink()

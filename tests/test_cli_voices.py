@@ -3059,3 +3059,23 @@ def test_calibrate_counts_the_counted_self_entries_among_its_input_entries(
     made = _calibrated(voices)
     assert made["certain_pairs"] == 3
     assert made["inputs"] == {"voices_files": 0, "entries": 3}
+
+
+def test_forget_deletes_no_entry_while_a_calibration_file_does_not_parse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    between = blend((0, 0.58), (5, math.sqrt(1 - 0.58**2)))
+    second = scanned(calls, "b", [between, axis(7)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    damaged = voices / "calibration.20260501T000000Z.0badf00d.json"
+    damaged.write_text('{"T": 0.57', encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert f"cannot read {damaged}: " in result.output
+    assert len(list(voices.glob("bob.*.voice.json"))) == 1
+    assert speakers_of(second)["Speaker 1"]["reason"] is None

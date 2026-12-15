@@ -754,12 +754,18 @@ def calibration_name(made_at: str, text: str) -> str:
     return f"calibration.{stamp}.{hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]}.json"
 
 
-def calibration_in_use(folder: Path, warn: Callable[[str], None]) -> tuple[str, Calibration] | None:
+def calibration_in_use(
+    folder: Path, warn: Callable[[str], None] | None
+) -> tuple[str, Calibration] | None:
     """Return the file name and calibration of this model that every decision uses, or None.
 
     Of the files named as `calibration_name` names one, the one with the most certain
     pairs; a tie goes to the later made_at, then the file name. The newest does not win on
-    its own: a host that cannot read half the folder writes a thinner file.
+    its own: a host that cannot read half the folder writes a thinner file. A file that
+    does not parse is one `warn` line and is skipped, or with no `warn` refused.
+
+    Raises:
+        InputValidationError: With no `warn`, a calibration file cannot be read or parsed.
     """
     found: list[tuple[str, Calibration]] = []
     for path in sorted(folder.iterdir()):
@@ -768,6 +774,8 @@ def calibration_in_use(folder: Path, warn: Callable[[str], None]) -> tuple[str, 
         try:
             held = Calibration.model_validate_json(read_regular_bytes(path, "the calibration"))
         except (AppError, ValueError) as exc:
+            if warn is None:
+                raise InputValidationError(f"cannot read {path}: {skipped_reason(exc)}") from exc
             warn(f"voices: skipped {path.name}: {skipped_reason(exc)}")
             continue
         if held.model == model_key():
