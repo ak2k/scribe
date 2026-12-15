@@ -1551,6 +1551,43 @@ def test_readme_says_a_scan_holds_the_library_with_name_and_forget() -> None:
     assert "A real scan holds the library's lock while it scans each transcript" in flat
 
 
+def _scan_while_forget_holds_the_library(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, *flags: str
+) -> Result:
+    """Run `voices scan [FLAGS] CALLS` while a forget of a name with no entries holds the lock."""
+    # This module loads without scribe.voices, as its red run at the base needs.
+    from scribe.voices import calibration_in_use  # noqa: PLC0415 - see above
+
+    during: list[Result] = []
+
+    def racing(folder: Path, warn: Callable[[str], None] | None) -> tuple[str, Calibration] | None:
+        if not during:
+            during.append(runner.invoke(app, ["voices", "scan", *flags, str(calls)]))
+        return calibration_in_use(folder, warn)
+
+    monkeypatch.setattr("scribe.cli.calibration_in_use", racing)
+    forgot = runner.invoke(app, ["voices", "forget", "Nobody", "--in", str(calls)])
+    assert (forgot.exit_code, len(during)) == (0, 1), forgot.output
+    return during[0]
+
+
+def test_scan_dry_run_while_forget_holds_the_library_lists_each_transcript_and_takes_no_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = [stage(calls, name, 2) for name in ("a", "b")]
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    listed = _scan_while_forget_holds_the_library(calls, monkeypatch, "--dry-run")
+
+    assert listed.exit_code == 0, listed.output
+    assert listed.stdout.splitlines() == [str(path) for path in turns]
+    assert listed.stderr.splitlines() == ["scribe: voices scan: 2 to scan, 0.05 hours of audio"]
+    assert fake.calls == []
+
+
 def test_calibrate_run_while_name_or_forget_holds_the_library_exits_2_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
