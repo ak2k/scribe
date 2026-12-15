@@ -1598,6 +1598,40 @@ def test_name_and_forget_run_from_calibrate_read_to_its_write_exit_2_and_change_
     assert len(list(voices.glob("calibration.*.json"))) == 1
 
 
+def test_calibrate_run_while_forget_holds_the_library_exits_2_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # This module loads without scribe.voices, as its red run at the base needs.
+    from scribe.voices import calibration_in_use  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    during: list[tuple[int, str]] = []
+    entered: list[bool] = []
+
+    def racing(folder: Path, warn: Callable[[str], None] | None) -> tuple[str, Calibration] | None:
+        # Forget has read Bob's entries and has deleted none of them.
+        if not entered:
+            entered.append(True)
+            result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+            during.append((result.exit_code, result.output))
+        return calibration_in_use(folder, warn)
+
+    monkeypatch.setattr("scribe.cli.calibration_in_use", racing)
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    refused = (
+        f"scribe: another voices name, forget or calibrate is using {voices}; "
+        "run this again after it\n"
+    )
+    assert forgot.exit_code == 0, forgot.output
+    assert during == [(2, refused)], during
+    assert not list(voices.glob("calibration.*"))
+
+
 def test_forget_deletes_the_temporaries_killed_writes_left_holding_a_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
