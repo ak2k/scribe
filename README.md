@@ -229,11 +229,13 @@ an entry of this recording), and writes a `match` into each label's record: the
 the runner-up by M (`named`; otherwise `below_threshold` or `within_margin`),
 each name once: a name another label won or a record of the file holds is
 `taken`, and a self name on a merged call or a name already a turn label is
-`excluded`. With no calibration every decision is `uncalibrated` and nobody is
-named. A named record gets `named.by: "matched"`, a null `centroid` and
-`reason: "named"`. The voices file is always rewritten; `turns.json` and the
-markdown are rewritten, with the names in their turns, only when that changes
-them.
+`excluded`. With no calibration a stored centroid's decision is `uncalibrated`
+(`no_library` when no library name can score it), nobody is newly named, and
+`turns.json` and the markdown are not rewritten. A named record gets
+`named.by: "matched"`, a null `centroid` and `reason: "named"`. The voices file
+is always rewritten; `turns.json` and the markdown are rewritten, with the names
+in their turns, only when that changes them, and a label keeps its own while
+another label of the turns already reads as its name.
 
 ```bash
 scribe voices name Calls/call.turns.json "Speaker 2" "Ann Lee"

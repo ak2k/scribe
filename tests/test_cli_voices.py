@@ -3873,3 +3873,17 @@ def test_apply_on_a_merged_call_scores_no_self_entry_of_its_own_mic_side(
     assert [each["kind"] for each in entries(voices)].count("self") == 4
     match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
     assert (match["decision"], match["name"]) == ("named", "Bob")
+
+
+def test_readme_says_what_apply_decides_and_leaves_with_no_calibration() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Name speakers from their voices", 1)[1].split("\n## ", 1)[0]
+    flat = " ".join(section.split())
+
+    assert "every decision is `uncalibrated`" not in flat
+    for text in (
+        "With no calibration a stored centroid's decision is `uncalibrated` (`no_library`",
+        "nobody is newly named, and `turns.json` and the markdown are not rewritten",
+        "a label keeps its own while another label of the turns already reads as its name",
+    ):
+        assert text in flat
