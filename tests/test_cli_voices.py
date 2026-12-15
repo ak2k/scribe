@@ -3170,3 +3170,17 @@ def test_genuine_scores_take_no_other_self_label_as_another_name_in_a_margin() -
 
     assert genuine_scores([], selves) == ([1.0, 1.0], [])
     assert genuine_scores([bob], selves) == ([1.0, 1.0], [1.0, 1.0, 1.0, 1.0])
+
+
+def test_counted_self_takes_no_cross_host_score_once_a_measured_host_is_the_seed_host() -> None:
+    from scribe.voices import counted_self, stats  # noqa: PLC0415 - see above
+
+    pc = [_self_entry(axis(1), "pc", f"2026-02-0{at}T00:00:00Z", str(at)) for at in range(1, 4)]
+    phone = _self_entry(axis(1), "phone", "2026-02-05T00:00:00Z", "5")
+    measured = {"pc": stats([0.0]), "phone": stats([0.0])}
+    calibration = _calibration(0.6).model_copy(update={"cross_host_self": measured})
+
+    counted, held = counted_self([*pc, phone], calibration)
+
+    assert counted == pc
+    assert held == [(phone, "made on phone, no cross-host measurement yet")]

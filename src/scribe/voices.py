@@ -804,6 +804,10 @@ def forget_cut(calibration: Calibration | None) -> float:
     return FORGET_CUT if calibration is None else min(FORGET_CUT, calibration.T)
 
 
+def _self_order(entry: VoiceEntry) -> tuple[str, str]:
+    return entry.enrolled_at, entry.source.audio_sha256
+
+
 def self_prototype(counted: Sequence[VoiceEntry]) -> tuple[float, ...]:
     """Return the unit mean of `counted`, self entries that count, at least one.
 
@@ -831,10 +835,7 @@ def count_self(
         InputValidationError: A score it compares with `cut` is not a finite number, or
             the counted entries' mean has no direction.
     """
-    selves = sorted(
-        (entry for entry in entries if not is_named(entry)),
-        key=lambda entry: (entry.enrolled_at, entry.source.audio_sha256),
-    )
+    selves = sorted((entry for entry in entries if not is_named(entry)), key=_self_order)
     if cut is None:
         return [], [(entry, "uncalibrated") for entry in selves]
     if not selves:
@@ -875,10 +876,20 @@ def count_self(
 def counted_self(
     entries: Sequence[VoiceEntry], calibration: Calibration | None
 ) -> tuple[list[VoiceEntry], list[tuple[VoiceEntry, str]]]:
-    """Return the self entries that count under `calibration` and, per held one, its reason."""
+    """Return the self entries that count under `calibration` and, per held one, its reason.
+
+    cross_host_self holds no score of the seed host it measured against: when the seed host
+    is one of its hosts now, every score is against another prototype, and none is taken.
+    """
     if calibration is None:
         return count_self(entries, None, ())
-    return count_self(entries, calibration.T, calibration.cross_host_self)
+    measured = calibration.cross_host_self
+    earliest = min(
+        (entry for entry in entries if not is_named(entry)), key=_self_order, default=None
+    )
+    if earliest is not None and earliest.host in measured:
+        measured = {}
+    return count_self(entries, calibration.T, measured)
 
 
 def cross_host_scores(
