@@ -3539,12 +3539,14 @@ def _clear_centroids(
     files: Sequence[Path],
     reason: Literal["forgotten", "purged"],
     cuts: _Cuts | None,
-    cut: float,
+    calibration: Calibration | None,
     folded: str | None = None,
 ) -> int:
     """Null each centroid `_forgets` picks in `files`; return how many it nulled.
 
-    A record named as `folded` is marked with `reason` too, and names nobody after.
+    The cut is `forget_cut` of `calibration` in a file of its model, else of None: T is a
+    score of that model alone. A record named as `folded` is marked with `reason` too, and
+    names nobody after.
     Clearing all, a file that does not parse is one stderr line and is skipped.
 
     Raises:
@@ -3563,6 +3565,8 @@ def _clear_centroids(
                 raise InputValidationError(f"{path} is not a voices file: {exc}") from exc
             _warn(f"voices forget: skipped {path}: {exc}")
             continue
+        mine = calibration is not None and calibration.model == stored.model
+        cut = forget_cut(calibration if mine else None)
         speakers = [
             speaker.model_copy(update={"centroid": None, "reason": reason, "named": None})
             if _forgets(speaker.centroid, stored.model, cuts, cut)
@@ -3637,7 +3641,7 @@ def voices_forget(
             for path in left:
                 path.unlink(missing_ok=True)
             if name is None:
-                cleared = _clear_centroids(files, "purged", None, forget_cut(None))
+                cleared = _clear_centroids(files, "purged", None, None)
                 _warn(f"voices forget: cleared {cleared} centroids")
                 return
             folded = fold(name.strip())
@@ -3653,8 +3657,8 @@ def voices_forget(
                 key: (unit_mean(list(averaged.values())), every)
                 for key, (averaged, every) in grouped.items()
             }
-            cut = forget_cut(_calibration_in_use(library))
-            cleared = _clear_centroids(files, "forgotten", cuts, cut, folded)
+            calibration = _calibration_in_use(library)
+            cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
             for path in paths:
                 path.unlink()
             deleted = len(paths)

@@ -2942,3 +2942,39 @@ def test_forget_clears_at_the_t_of_the_calibration_in_use_when_that_is_below_the
 
     assert result.exit_code == 0, result.output
     assert speakers_of(second)["Speaker 1"]["reason"] == "forgotten"
+
+
+def test_forget_clears_at_a_lower_t_only_in_voices_files_of_the_calibrations_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        calibration_name,
+        entry_file_name,
+        model_key,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    between = blend((0, 0.58), (5, math.sqrt(1 - 0.58**2)))
+    second = scanned(calls, "b", [between, axis(7)], monkeypatch)
+    other = scanned(calls, "c", [between, axis(8)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    # Bob under another model, whose voices file scores 0.58 against him there too.
+    (path,) = voices.glob("bob.*.voice.json")
+    held = cast("dict[str, dict[str, object]]", json.loads(path.read_text(encoding="utf-8")))
+    archived = entry_file_name("Bob", str(held["source"]["audio_sha256"]), "pyannote/other@v9")
+    (voices / archived).write_text(json.dumps({**held, "model": "pyannote/other@v9"}), "utf-8")
+    stored = cast("dict[str, object]", json.loads(voices_path(other).read_text(encoding="utf-8")))
+    voices_path(other).write_text(json.dumps({**stored, "model": "pyannote/other@v9"}), "utf-8")
+    low = _calibration(0.57).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert speakers_of(second)["Speaker 1"]["reason"] == "forgotten"
+    kept = speakers_of(other)["Speaker 1"]
+    assert close(kept["centroid"], between)
+    assert kept["reason"] is None

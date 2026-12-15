@@ -281,11 +281,11 @@ files that have a mic record; they never enter T.
 holds `.voice` and ends in `.json` and whose `name` is NAME in any case
 (conflict copies included), and nulls, with `reason: "forgotten"`, each
 centroid in a voices file directly in a FOLDER that scores 0.60 (or T when the
-calibration in use has a T below 0.60) or more against NAME's voice or equals
-one of its entries, and marks a record named NAME forgotten. It deletes the
-temporary files a killed write left. A file it cannot
-read or parse, or a file of NAME with no vector it can read, stops it before it
-deletes an entry: exit 2. `--unnamed` nulls every stored centroid
+calibration in use has a T below 0.60 and the voices file is of its model) or
+more against NAME's voice or equals one of its entries, and marks a record
+named NAME forgotten. It deletes the temporary files a killed write left. A file
+it cannot read or parse, or a file of NAME with no vector it can read, stops it
+before it deletes an entry: exit 2. `--unnamed` nulls every stored centroid
 instead, with `reason: "purged"`. `name` and `forget` exit 2 while another of
 them holds the library. A forget leaves copies in the synced folder's trash and
 version history, and the name where it was already rendered in a `.md` or
