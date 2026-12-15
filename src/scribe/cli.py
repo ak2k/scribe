@@ -3846,7 +3846,8 @@ def voices_calibrate(
             ),
             proxy_dropped=dropped,
             cross_host_self=elsewhere,
-            inputs=CalibrationInputs(voices_files=len(files), entries=len(entries)),
+            # The entries that make pairs; cross_host_self counts the ones it scores.
+            inputs=CalibrationInputs(voices_files=len(files), entries=len(entries) + len(counted)),
         )
         text = calibration.model_dump_json(indent=2) + "\n"
         written = calibration_name(made_at, text)

@@ -3039,3 +3039,23 @@ def test_calibrate_refuses_a_cross_host_score_that_overflows_where_no_statistic_
     assert result.exit_code == 2, result.output
     assert "scribe: cannot calibrate from a stored vector: " in result.output
     assert not list(voices.glob("calibration.*"))
+
+
+def test_calibrate_counts_the_counted_self_entries_among_its_input_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import entry_file_name  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    calls.mkdir()
+    for entry in _seeds():
+        name = entry_file_name("Me", entry.source.audio_sha256, entry.model, "self")
+        (voices / name).write_text(entry.model_dump_json(), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    made = _calibrated(voices)
+    assert made["certain_pairs"] == 3
+    assert made["inputs"] == {"voices_files": 0, "entries": 3}
