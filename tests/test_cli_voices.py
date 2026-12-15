@@ -2978,3 +2978,26 @@ def test_forget_clears_at_a_lower_t_only_in_voices_files_of_the_calibrations_mod
     kept = speakers_of(other)["Speaker 1"]
     assert close(kept["centroid"], between)
     assert kept["reason"] is None
+
+
+def test_list_warns_of_a_calibration_or_entry_it_skips_without_quoting_their_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import entry_file_name, model_key  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    marker = "marker-5a1d"
+    held = _calibration(0.6).model_copy(update={"model": model_key()}).model_dump()
+    calibration = voices / "calibration.20260501T000000Z.0badf00d.json"
+    calibration.write_text(json.dumps({**held, "api_key": marker}), encoding="utf-8")
+    entry = voices / entry_file_name("Ann", "a" * 64, model_key())
+    entry.write_text(f'{{"name": "{marker}", "vector": [1e400', encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert marker not in result.stderr
+    assert [line.split(": ")[2] for line in result.stderr.splitlines()] == [
+        f"skipped {entry.name}",
+        f"skipped {calibration.name}",
+    ]

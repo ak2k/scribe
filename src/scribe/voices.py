@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 
 from scribe.attendees import looks_like_label
 from scribe.attribution import unit
@@ -449,6 +449,17 @@ def is_temporary(name: str) -> bool:
     return _TEMPORARY.fullmatch(name) is not None
 
 
+def skipped_reason(exc: AppError | ValueError) -> str:
+    """Return on one line why a file was skipped, quoting none of the values it holds."""
+    if not isinstance(exc, ValidationError):
+        return " ".join(line.strip() for line in str(exc).splitlines() if line.strip())
+    found = exc.errors(include_url=False, include_context=False, include_input=False)
+    return "; ".join(
+        f"{'.'.join(map(str, error['loc']))}: {error['msg']}" if error["loc"] else error["msg"]
+        for error in found
+    )
+
+
 def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
     """Return the library's entries with their file names, one per (kind, name, recording, model).
 
@@ -464,7 +475,7 @@ def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, V
             entry = VoiceEntry.model_validate_json(read_regular_bytes(path, "the entry"))
         # ValueError covers pydantic's ValidationError.
         except (AppError, ValueError) as exc:
-            warn(f"voices: skipped {path.name}: {exc}")
+            warn(f"voices: skipped {path.name}: {skipped_reason(exc)}")
             continue
         key = (entry.kind, fold(entry.name), entry.source.audio_sha256, entry.model)
         held = kept.get(key)
@@ -741,9 +752,7 @@ def calibration_in_use(folder: Path, warn: Callable[[str], None]) -> tuple[str, 
         try:
             held = Calibration.model_validate_json(read_regular_bytes(path, "the calibration"))
         except (AppError, ValueError) as exc:
-            # A pydantic report is multi-line, and a skipped file is one warn line.
-            reason = " ".join(line.strip() for line in str(exc).splitlines() if line.strip())
-            warn(f"voices: skipped {path.name}: {reason}")
+            warn(f"voices: skipped {path.name}: {skipped_reason(exc)}")
             continue
         if held.model == model_key():
             found.append((path.name, held))
