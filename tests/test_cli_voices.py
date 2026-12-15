@@ -4003,3 +4003,22 @@ def test_apply_rescans_a_voices_file_of_other_audio_with_the_same_turns(
     }
     # Bob's only entry is of call1 itself.
     assert decided == {"Speaker 1": "no_library", "Speaker 2": "no_library"}
+
+
+def test_name_refuses_a_person_another_record_of_the_file_holds_by_a_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    held = sorted(path.name for path in voices.iterdir())
+
+    result = _name(target, "Speaker 2", "Bob")
+
+    assert result.exit_code == 2
+    assert f"scribe: Speaker 1 of {voices_path(target)} is already named Bob" in result.output
+    assert sorted(path.name for path in voices.iterdir()) == held
+    assert close(speakers_of(target)["Speaker 2"]["centroid"], axis(9))

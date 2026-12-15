@@ -3496,6 +3496,12 @@ def voices_name(
             record = next((each for each in stored.speakers if each.label == label), None)
             if record is None or record.centroid is None:
                 raise InputValidationError(f"{label} has no stored voice in {target}")
+            # A name apply matched has no entry, so the library checks below cannot see it.
+            for each in stored.speakers:
+                if each.named is not None and fold(each.named.name) == fold(who):
+                    raise InputValidationError(
+                        f"{each.label} of {target} is already named {each.named.name}"
+                    )
             found = _library_entries(folder)
             if any(held.kind == "self" and fold(held.name) == fold(who) for _, held in found):
                 raise InputValidationError(f"{who} is the name of a self entry")
