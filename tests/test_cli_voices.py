@@ -3232,6 +3232,24 @@ def test_forget_of_a_self_name_deletes_its_entries_when_a_seed_pair_score_is_not
     assert speakers["Speaker 2"]["reason"] is None
 
 
+def test_forget_of_a_self_name_clears_a_voices_file_before_a_link_to_it_that_sorts_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, turns = _counted_self_call(tmp_path, monkeypatch)
+    copy = scanned(calls, "b", [axis(0), axis(9)], monkeypatch)
+    # Only the counted self prototype clears the centroid the link reads, and a link is not
+    # rewritten.
+    link = calls / "0.voices.json"
+    link.symlink_to(voices_path(turns))
+
+    result = runner.invoke(app, ["voices", "forget", "Me", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert speakers_of(turns)["Speaker 1"]["reason"] == "forgotten"
+    assert speakers_of(copy)["Speaker 1"]["reason"] == "forgotten"
+    assert link.is_symlink()
+
+
 def test_forget_stops_before_it_clears_or_deletes_on_an_entry_kind_it_does_not_know(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

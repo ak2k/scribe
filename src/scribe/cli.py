@@ -3564,7 +3564,8 @@ def _clear_centroids(
             still finds what it would clear.
     """
     cleared = 0
-    for path in files:
+    # Links last: one to a file cleared before it then needs no rewrite, which a link refuses.
+    for path in sorted(files, key=Path.is_symlink):
         data = read_regular_bytes(path, "the voices file")
         try:
             stored = VoicesFile.model_validate_json(data)
