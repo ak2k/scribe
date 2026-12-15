@@ -4022,3 +4022,50 @@ def test_name_refuses_a_person_another_record_of_the_file_holds_by_a_match(
     assert f"scribe: Speaker 1 of {voices_path(target)} is already named Bob" in result.output
     assert sorted(path.name for path in voices.iterdir()) == held
     assert close(speakers_of(target)["Speaker 2"]["centroid"], axis(9))
+
+
+@pytest.mark.parametrize("purged", [False, True])
+def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    voices = [axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]
+    swap(monkeypatch, hearing(voices))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    if purged:
+        cleared = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(calls)])
+        assert cleared.exit_code == 0, cleared.output
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+    assert forgot.exit_code == 0, forgot.output
+    fake = hearing(voices)
+    swap(monkeypatch, fake)
+
+    shown = runner.invoke(app, ["voices", "show", str(target)])
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert shown.exit_code == 0, shown.output
+    assert result.exit_code == 0, result.output
+    assert fake.calls == []
+    stored = speakers_of(target)
+    assert [stored[label]["centroid"] for label in ("Speaker 1", "Speaker 2")] == [None, None]
+
+
+def test_forget_leaves_a_voices_file_stale_for_turns_changed_since_its_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = scanned(calls, "call4", [axis(0), axis(9)], monkeypatch)
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(target.read_bytes()))
+    data["turns"][0]["end"] = cast("float", data["turns"][0]["end"]) - 0.01
+    target.write_text(json.dumps(data), encoding="utf-8")
+    cleared = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(calls)])
+    assert cleared.exit_code == 0, cleared.output
+
+    shown = runner.invoke(app, ["voices", "show", str(target)])
+
+    assert shown.exit_code == 2
+    assert f"scribe: {target} changed since its scan" in shown.output

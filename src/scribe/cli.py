@@ -159,6 +159,7 @@ from scribe.voices import (
     proxy_impostor_pairs,
     read_entries,
     render,
+    rendered_labels,
     require_finite,
     same_turns,
     self_prototype,
@@ -3625,6 +3626,24 @@ def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None, cut: 
     return any(math.sumprod(mean, centroid) >= cut for mean in means)
 
 
+def _still_current(path: Path, stored: VoicesFile, cleared: VoicesFile) -> VoicesFile:
+    """Return `cleared`, current for the turns beside `path` where `stored` is current for them.
+
+    A name cleared no longer maps the label a render gave its turns back to the scanned one,
+    so the turns would read as changed, and the rescan that follows puts back every voice
+    the clear removed.
+    """
+    try:
+        turns_path = companion(path, ".turns.json")
+        turns = Transcript.parse(read_regular_bytes(turns_path, "the transcript"), turns_path)
+    except AppError:
+        return cleared
+    if not same_turns(stored, turns.turns):
+        return cleared
+    fingerprint = turns_fingerprint(turns.turns, rendered_labels(cleared, turns.turns))
+    return cleared.model_copy(update={"turns_fingerprint": fingerprint})
+
+
 def _clear_centroids(
     files: Sequence[Path],
     reason: Literal["forgotten", "purged"],
@@ -3671,8 +3690,9 @@ def _clear_centroids(
             old for new, old in zip(speakers, stored.speakers, strict=True) if new is not old
         ]
         if changed:
+            kept = _still_current(path, stored, stored.model_copy(update={"speakers": speakers}))
             try:
-                _rewrite_voices(path, stored.model_copy(update={"speakers": speakers}))
+                _rewrite_voices(path, kept)
             except (AppError, OSError) as exc:
                 raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc
             cleared += sum(old.centroid is not None for old in changed)
