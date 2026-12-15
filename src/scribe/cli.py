@@ -3764,7 +3764,7 @@ def voices_calibrate(
         ..., metavar="FOLDER...", help="A folder whose voices files are read."
     ),
 ) -> None:
-    """Write the threshold T and margin M from the library's named entries and the voices files.
+    """Write the threshold T and margin M from the library's entries and the voices files.
 
     T is 0.02 above the highest impostor score used, never below 0.60 under 200 certain
     impostor pairs, and 0.60 with none used. Certain pairs are used; with none, pairs of one

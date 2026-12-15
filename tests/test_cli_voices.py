@@ -1267,6 +1267,24 @@ def test_readme_and_calibrate_help_name_the_self_entry_holds_and_the_forget_cut(
     assert "The self entries are counted with the new T" in shown
 
 
+def test_readme_and_calibrate_help_say_counted_self_entries_make_genuine_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## Name speakers from their voices", 1)[1].split("\n## ", 1)[0]
+    flat = " ".join(section.split())
+    shown = " ".join(runner.invoke(app, ["voices", "calibrate", "--help"]).stdout.split())
+
+    assert "(named entries of one name from two recordings)" not in flat
+    assert (
+        "genuine pairs (two entries of one name from two recordings, each named or a counted "
+        "self entry)" in flat
+    )
+    assert "from the library's named entries and the voices files" not in shown
+    assert "Write the threshold T and margin M from the library's entries and the voices" in shown
+
+
 def test_calibrate_leaves_a_self_entry_out_of_every_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
