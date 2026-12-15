@@ -490,7 +490,8 @@ writes a one-line `.merged.md` saying so, which ends its retries; a wordless
 pair whose publish failed is still tried again at every sweep. Before it
 writes that line, `call-finish` removes an earlier recording's `.merged.json` and
 the `turns` files it wrote from it; an `.srt` or `.vtt` file, which it never
-writes, stays. Once a pair
+writes, stays. When the mic file changes while `call-finish` transcribes it, `call-finish`
+merges nothing and exits 1, so the next sweep finds the call due and runs it again. Once a pair
 whose publish failed has
 published and its `call-finish` has succeeded, the `.transcript.json`,
 `.merged.json` and `.merged.md` files a run in place left beside it in FOLDER are

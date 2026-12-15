@@ -4003,6 +4003,9 @@ def call_finish_command(
     call-sweep reads that file as a published call finished, and still retries a
     wordless pair whose publish failed. Before that line is written, an earlier
     recording's merged.json and the turns files call-finish wrote from it are removed.
+    When the mic stem's inode, size or mtime differs after the app transcribe from what it
+    was before the mic transcribe, or the mic stem cannot be looked at, nothing is merged,
+    one line says so, and the command exits 1: call-sweep then finds the call due again.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish, call_sweep  # noqa: PLC0415  # see above
@@ -4045,8 +4048,14 @@ def call_finish_command(
     if note is not None and _holds_wordless_note(note):
         with suppress(OSError):
             note.unlink()
+    mic_before = _fingerprint(mic_path)
     _call_with_defaults(transcribe, audio_path=mic_path, diarize=False)
     _call_with_defaults(transcribe, audio_path=app_path)
+    # A mic replaced meanwhile would be merged from its old words and then look finished to
+    # call-sweep, which compares the merge's mtime to the mic's: stop, and the sweep redoes it.
+    if mic_before is None or _fingerprint(mic_path) != mic_before:
+        typer.echo(f"scribe: {mic_path} changed while it was transcribed; nothing merged", err=True)
+        raise typer.Exit(1)
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
     if note is not None:
