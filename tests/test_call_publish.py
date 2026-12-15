@@ -2922,6 +2922,102 @@ def test_call_sweep_redoes_a_replaced_mic_whose_old_merge_was_rendered_again(
     assert len(transcribed) == 4
 
 
+def test_call_sweep_redoes_a_mic_replaced_again_while_call_finish_transcribes_the_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    transcribe = scribe_cli.transcribe
+
+    def replaced_after_the_app(audio_path: Path, diarize: bool = True) -> None:
+        transcribe(audio_path=audio_path, diarize=diarize)
+        if len(transcribed) == 4:
+            mic.write_bytes(b"corrected again")
+            said[MIC] = "AGAIN"
+
+    monkeypatch.setattr(scribe_cli, "transcribe", replaced_after_the_app)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert len(transcribed) == 4
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(transcribed) == 6
+    assert mic.with_suffix(".merged.md").read_text() == "AGAIN"
+
+
+def test_call_finish_merges_nothing_when_the_mic_is_gone_after_the_app_transcribe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    transcribed = _transcribes(monkeypatch, {MIC: "ONE", far.name: "TWO"})
+    transcribe = scribe_cli.transcribe
+
+    def removed_after_the_app(audio_path: Path, diarize: bool = True) -> None:
+        transcribe(audio_path=audio_path, diarize=diarize)
+        if audio_path == far:
+            mic.unlink()
+
+    monkeypatch.setattr(scribe_cli, "transcribe", removed_after_the_app)
+    steps = _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 1, result.output
+    assert f"scribe: {mic} changed while it was transcribed; nothing merged" in result.output
+    assert len(transcribed) == 2
+    assert steps == []
+    assert not mic.with_suffix(".merged.json").exists()
+
+
+def test_call_finish_merges_nothing_when_the_mic_changes_during_its_own_transcribe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    transcribed = _transcribes(monkeypatch, {MIC: "ONE", far.name: "TWO"})
+    transcribe = scribe_cli.transcribe
+
+    def replaced_by_the_mic_transcribe(audio_path: Path, diarize: bool = True) -> None:
+        transcribe(audio_path=audio_path, diarize=diarize)
+        if audio_path == mic:
+            mic.write_bytes(b"new recording")
+
+    monkeypatch.setattr(scribe_cli, "transcribe", replaced_by_the_mic_transcribe)
+    steps = _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 1, result.output
+    assert f"scribe: {mic} changed while it was transcribed; nothing merged" in result.output
+    assert len(transcribed) == 2
+    assert steps == []
+    assert not mic.with_suffix(".merged.json").exists()
+
+
+def test_the_readme_and_finish_help_say_a_mic_changed_while_transcribed_is_not_merged() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8").split()
+    )
+    doc = " ".join((inspect.getdoc(scribe_cli.call_finish_command) or "").split())
+
+    assert (
+        "When the mic file changes while `call-finish` transcribes it, `call-finish` merges "
+        "nothing and exits 1, so the next sweep finds the call due and runs it again."
+    ) in readme
+    assert (
+        "When the mic stem's inode, size or mtime differs after the app transcribe from what "
+        "it was before the mic transcribe, or the mic stem cannot be looked at, nothing is "
+        "merged, one line says so, and the command exits 1: call-sweep then finds the call "
+        "due again."
+    ) in doc
+
+
 def test_call_sweep_finishes_a_receipt_whose_mic_name_leaves_no_room_for_its_merged_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
