@@ -3595,11 +3595,15 @@ def _clear_centroids(
     return cleared
 
 
-def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[HeldVoice]]:
+def _entries_named(
+    folder: Path, folded: str
+) -> tuple[list[Path], list[HeldVoice], list[tuple[str, VoiceEntry]]]:
     """Return each `_library_files` file whose `name` folds to `folded` or is a broken temporary.
 
     With it, the entries among those files, an entry file before its conflict copies:
-    a copy may hold the only vector a scanned centroid repeats.
+    a copy may hold the only vector a scanned centroid repeats. Last, the entries
+    `read_entries` returns, from the same bytes: a second read can lose a self entry
+    that decides which count, and the forget deletes what this read found.
 
     Raises:
         InputValidationError: A file cannot be read, or one of the name holds no
@@ -3607,8 +3611,20 @@ def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[HeldVoic
     """
     paths: list[Path] = []
     found: list[HeldVoice] = []
+    kept: dict[tuple[str, str, str, str], tuple[str, VoiceEntry]] = {}
     for path in _library_files(folder):
         data = read_regular_bytes(path, "the entry")
+        try:
+            entry = VoiceEntry.model_validate_json(data) if is_entry_name(path.name) else None
+        # ValueError covers pydantic's ValidationError; read_entries skips the file too.
+        except ValueError:
+            entry = None
+        if entry is not None:
+            key = (entry.kind, fold(entry.name), entry.source.audio_sha256, entry.model)
+            first = kept.get(key)
+            # As in read_entries: a key's entry is its first sized one, else its first.
+            if first is None or (is_sized(entry) and not is_sized(first[1])):
+                kept[key] = (path.name, entry)
         try:
             held = NamedFile.model_validate_json(data)
         # ValueError covers pydantic's ValidationError.
@@ -3625,7 +3641,7 @@ def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[HeldVoic
                 found.append(HeldVoice.model_validate_json(data))
             except ValueError as exc:
                 raise InputValidationError(f"cannot read the voice in {path}: {exc}") from exc
-    return paths, found
+    return paths, found, list(kept.values())
 
 
 @voices_app.command(name="forget")
@@ -3654,7 +3670,7 @@ def voices_forget(
                 _warn(f"voices forget: cleared {cleared} centroids")
                 return
             folded = fold(name.strip())
-            paths, found = _entries_named(library, folded)
+            paths, found, entries = _entries_named(library, folded)
             # Keyed by the vector's length too: only vectors of one length average.
             grouped: dict[tuple[str, int], tuple[dict[str, list[float]], list[list[float]]]] = {}
             for entry in found:
@@ -3668,8 +3684,7 @@ def voices_forget(
                 key: [mean] if (mean := unit_mean(list(averaged.values()))) is not None else []
                 for key, (averaged, _) in grouped.items()
             }
-            # `found` holds no kind: the name's self entries come from a second, silent read.
-            current = current_entries(read_entries(library, lambda _: None))
+            current = current_entries(entries)
             if any(not is_named(entry) and fold(entry.name) == folded for entry in current):
                 by_key: dict[tuple[str, int], list[VoiceEntry]] = {}
                 try:

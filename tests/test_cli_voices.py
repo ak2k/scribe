@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, NoReturn, cast, override
 
 import pytest
 
+from scribe.cleanup import read_regular_bytes
 from scribe.cli import app
 from scribe.diarizer import MODEL, REVISION
 from scribe.errors import InputValidationError
@@ -3098,9 +3099,12 @@ def test_forget_clears_at_a_lower_t_only_in_voices_files_of_the_calibrations_mod
     assert kept["reason"] is None
 
 
-def test_forget_of_a_self_name_clears_a_centroid_at_the_cut_against_the_counted_self_prototype(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _counted_self_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """Write Me's entries and a T of 0.60, scan a call, and return its folder and turns.
+
+    Its Speaker 1 scores 0.70 against the counted self prototype and 0.58 against the mean
+    of all seven entries; its Speaker 2 is nobody's.
+    """
     from scribe.voices import (  # noqa: PLC0415 - see above
         calibration_name,
         entry_file_name,
@@ -3121,9 +3125,14 @@ def test_forget_of_a_self_name_clears_a_centroid_at_the_cut_against_the_counted_
     low = _calibration(0.60).model_copy(update={"model": model_key()})
     text = low.model_dump_json(indent=2) + "\n"
     (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
-    # 0.70 against the counted prototype, 0.58 against the mean of all seven entries.
     near = blend((0, 0.7), (7, math.sqrt(0.51)))
-    turns = scanned(calls, "a", [near, axis(9)], monkeypatch)
+    return calls, scanned(calls, "a", [near, axis(9)], monkeypatch)
+
+
+def test_forget_of_a_self_name_clears_a_centroid_at_the_cut_against_the_counted_self_prototype(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, turns = _counted_self_call(tmp_path, monkeypatch)
 
     result = runner.invoke(app, ["voices", "forget", "Me", "--in", str(calls)])
 
@@ -3131,6 +3140,66 @@ def test_forget_of_a_self_name_clears_a_centroid_at_the_cut_against_the_counted_
     speakers = speakers_of(turns)
     assert speakers["Speaker 1"]["reason"] == "forgotten"
     assert speakers["Speaker 2"]["reason"] is None
+
+
+def test_forget_of_a_self_name_counts_its_seeds_from_the_one_read_it_deletes_by(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, turns = _counted_self_call(tmp_path, monkeypatch)
+    read: set[Path] = set()
+
+    # An entry a sync replaces after the forget read it may not read again.
+    def once(path: Path, option: str) -> bytes:
+        if path.name.endswith(".voice.json") and path in read:
+            raise InputValidationError(f"cannot read {option} {path}: it changed")
+        read.add(path)
+        return read_regular_bytes(path, option)
+
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", once)
+    monkeypatch.setattr("scribe.voices.read_regular_bytes", once)
+
+    result = runner.invoke(app, ["voices", "forget", "Me", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert speakers_of(turns)["Speaker 1"]["reason"] == "forgotten"
+
+
+def test_forget_of_a_named_name_lists_the_library_no_more_once_it_read_every_file_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import calibration_name, model_key  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    named = scanned(calls, "a", [axis(0), axis(9)], monkeypatch)
+    assert _name(named, "Speaker 1", "Bob").exit_code == 0
+    turns = scanned(calls, "b", [axis(0), axis(9)], monkeypatch)
+    low = _calibration(0.60).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
+    (entry,) = voices.glob("*.voice.json")
+    unread = set(voices.iterdir())
+    listing = Path.iterdir
+
+    def reading(path: Path, option: str) -> bytes:
+        unread.discard(path)
+        return read_regular_bytes(path, option)
+
+    # A library a sync takes away once the forget has read all of it.
+    def listed(folder: Path) -> Iterator[Path]:
+        if folder == voices and not unread:
+            raise OSError(f"cannot list {folder}")
+        return listing(folder)
+
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", reading)
+    monkeypatch.setattr("scribe.voices.read_regular_bytes", reading)
+    monkeypatch.setattr(Path, "iterdir", listed)
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert not entry.exists()
+    assert speakers_of(turns)["Speaker 1"]["reason"] == "forgotten"
 
 
 def test_forget_of_a_self_name_deletes_its_entries_when_a_seed_pair_score_is_not_a_number(
