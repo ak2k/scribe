@@ -3776,3 +3776,20 @@ def test_apply_refuses_a_path_that_is_not_a_turns_file(
     assert result.exit_code == 2
     assert f"scribe: {md} is not a .turns.json file" in result.output
     assert not voices_path(md).exists()
+
+
+def test_apply_with_no_calibration_writes_no_enrolled_name_into_turns_or_md(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    first = scanned(tmp_path / "Calls", "call1", [axis(0), axis(2)], monkeypatch)
+    named = runner.invoke(app, ["voices", "name", str(first), "Speaker 1", "Bob"])
+    assert named.exit_code == 0, named.output
+    before = (first.read_bytes(), first.with_name("call1.md").read_bytes())
+
+    result = runner.invoke(app, ["voices", "apply", str(first)])
+
+    assert result.exit_code == 0, result.output
+    assert (first.read_bytes(), first.with_name("call1.md").read_bytes()) == before
+    match = cast("dict[str, object]", speakers_of(first)["Speaker 1"]["match"])
+    assert (match["decision"], match["calibration"]) == ("enrolled", None)
