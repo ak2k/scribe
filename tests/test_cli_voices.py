@@ -2807,6 +2807,26 @@ def test_calibrate_reports_echo_and_leaves_t_unchanged_by_the_self_entries(
     assert made["cross_host_self"] == {}
 
 
+def test_calibrate_counts_only_the_seed_hosts_self_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    mine = blend((0, 0.5), (5, math.sqrt(0.75)))
+    _clock(monkeypatch, "mac")
+    for name in ("c1", "c2", "c3"):
+        _enroll_me(calls, name, mine, monkeypatch)
+    _clock(monkeypatch, "akms25", 20)
+    _enroll_me(calls, "c4", mine, monkeypatch)
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    made = _calibrated(voices)
+    assert made["certain_pairs"] == 3
+    assert cast("dict[str, dict[str, object]]", made["cross_host_self"])["akms25"]["count"] == 1
+
+
 def test_forget_cut_is_the_floor_or_a_lower_t() -> None:
     from scribe.voices import forget_cut  # noqa: PLC0415 - see above
 
