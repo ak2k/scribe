@@ -2827,6 +2827,34 @@ def test_calibrate_counts_only_the_seed_hosts_self_entries(
     assert cast("dict[str, dict[str, object]]", made["cross_host_self"])["akms25"]["count"] == 1
 
 
+def test_calibrate_counts_the_self_entries_with_the_new_t(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _clock(monkeypatch, "mac")
+    # Bob and Carol score 0.70, so T is 0.72; the self entries agree pairwise at 0.66.
+    first = scanned(calls, "call1", [axis(10), axis(12)], monkeypatch)
+    carol = blend((10, 0.7), (11, math.sqrt(0.51)))
+    second = scanned(calls, "call2", [carol, axis(13)], monkeypatch)
+    _name_each(first, ["Bob"])
+    _name_each(second, ["Carol"])
+    for at, name in enumerate(("c1", "c2", "c3")):
+        near = blend((20, math.sqrt(0.66)), (21 + at, math.sqrt(0.34)))
+        _enroll_me(calls, name, near, monkeypatch)
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+    listed = runner.invoke(app, ["voices", "list"])
+
+    assert result.exit_code == 0, result.output
+    made = _calibrated(voices)
+    assert close(made["T"], 0.72)
+    assert made["certain_pairs"] == 1
+    assert listed.stdout.splitlines()[-1].endswith(
+        "; 3 held: the first 3 disagree (lowest pair 0.66)"
+    )
+
+
 def test_forget_cut_is_the_floor_or_a_lower_t() -> None:
     from scribe.voices import forget_cut  # noqa: PLC0415 - see above
 
