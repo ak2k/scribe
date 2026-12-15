@@ -38,7 +38,7 @@ from scribe.errors import (
 from scribe.schema import Engine, Source, Transcript, Word
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator
+    from collections.abc import Callable, Generator, Iterator, Sequence
 
 cli = CliRunner()
 
@@ -2356,13 +2356,48 @@ def test_call_finish_says_in_its_help_and_the_readme_that_a_wordless_call_leaves
     ) in " ".join(doc.split())
     assert (
         "Before it writes that line, `call-finish` removes an earlier recording's `.merged.json` "
-        "and the `turns` files it wrote from it; an `.srt` or `.vtt` file, which it never writes, "
-        "stays."
+        "and the `turns` files it wrote from it; an `.srt` or `.vtt` file, which a call with no "
+        "words never renders, stays."
     ) in " ".join(readme.split())
     assert (
         "Before that line is written, an earlier recording's merged.json and the turns files "
         "call-finish wrote from it are removed."
     ) in " ".join(doc.split())
+
+
+def test_call_finish_asks_turns_for_a_caption_only_when_it_is_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    absent = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert absent.exit_code == 0, absent.output
+    mic.with_suffix(".merged.srt").mkdir()
+    mic.with_suffix(".merged.vtt").write_text("ORIGINAL")
+
+    present = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert present.exit_code == 0, present.output
+    asked = [args["formats"] for name, args in calls if name == "turns"]
+    assert asked == [["json", "md"], ["json", "md", "vtt"]]
+    assert mic.with_suffix(".merged.srt").is_dir()
+
+
+def test_call_finish_says_in_its_help_and_the_readme_that_a_redo_renders_again_the_captions() -> (
+    None
+):
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    doc = inspect.getdoc(scribe_cli.call_finish_command) or ""
+
+    assert (
+        'A redo renders again the ".merged.srt" and ".merged.vtt" files that already exist.'
+    ) in " ".join(doc.split())
+    assert (
+        "A redo renders again the `.merged.srt` and `.merged.vtt` files that already exist."
+    ) in " ".join(readme.split())
 
 
 def test_call_finish_help_and_readme_say_only_a_published_wordless_call_stops_being_retried() -> (
@@ -2919,6 +2954,34 @@ def test_call_sweep_redoes_a_replaced_mic_whose_old_merge_was_rendered_again(
     again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
 
     assert again.exit_code == 0, again.output
+    assert len(transcribed) == 4
+
+
+def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    # Captions a `turns --format srt --format vtt` run wrote from the old merge.
+    captions = [mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")]
+    for caption in captions:
+        caption.write_text("ORIGINAL")
+    suffixes = {"json": ".turns.json", "md": ".md", "srt": ".srt", "vtt": ".vtt"}
+
+    def turns(input_path: Path, formats: Sequence[str] = ("json", "md")) -> None:
+        words = " ".join(word.text for word in Transcript.load(input_path).words)
+        # The real turns also rewrites, or removes, the speakers sidecar it wrote before.
+        for suffix in (*(suffixes[str(written)] for written in formats), ".speakers.json"):
+            input_path.with_name(f"{input_path.stem}{suffix}").write_text(words)
+
+    monkeypatch.setattr(scribe_cli, "turns", turns)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert [caption.read_text() for caption in captions] == ["CORRECTED", "CORRECTED"]
+    assert _holding(out, b"ORIGINAL") == []
     assert len(transcribed) == 4
 
 
