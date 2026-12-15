@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from contextlib import ExitStack, contextmanager, redirect_stdout, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
@@ -3306,17 +3306,20 @@ def voices_scan(
     hours = 0.0
     for turns_path in transcripts:
         try:
-            transcript = Transcript.load(turns_path)
-            if is_current(voices_path(turns_path), transcript.turns):
-                current += 1
-            elif dry_run:
-                typer.echo(str(turns_path))
-                scanned += 1
-                last = transcript.words[-1].end if transcript.words else 0.0
-                hours += (last if transcript.duration is None else transcript.duration) / 3600
-            else:
-                _scan_one(turns_path, transcript)
-                scanned += 1
+            # A name, forget or calibrate during the scan would see its write undone or
+            # measure files this one is changing; a dry run writes nothing and takes no lock.
+            with nullcontext() if dry_run else _library_held(library_dir(os.environ)):
+                transcript = Transcript.load(turns_path)
+                if is_current(voices_path(turns_path), transcript.turns):
+                    current += 1
+                elif dry_run:
+                    typer.echo(str(turns_path))
+                    scanned += 1
+                    last = transcript.words[-1].end if transcript.words else 0.0
+                    hours += (last if transcript.duration is None else transcript.duration) / 3600
+                else:
+                    _scan_one(turns_path, transcript)
+                    scanned += 1
         # OSError too: a stat of the audio or the write of the voices file can fail.
         except (AppError, OSError) as exc:
             failed += 1
@@ -3345,11 +3348,12 @@ def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
 
 @contextmanager
 def _library_held(folder: Path) -> Generator[None]:
-    """Hold the library folder's lock, refused while another name, forget or calibrate holds it.
+    """Hold the library folder's lock, refused while a name, forget, calibrate or scan holds it.
 
     A forget run between a name's read and its write of a voices file would see
-    that write put back the voice it cleared. A calibrate run during a name or
-    forget would measure entries and voices files that run is changing.
+    that write put back the voice it cleared, and so would one run while a scan
+    embeds. A calibrate run during a name, forget or scan would measure entries
+    and voices files that run is changing.
     """
     descriptor = os.open(folder, os.O_RDONLY)
     try:
@@ -3357,7 +3361,7 @@ def _library_held(folder: Path) -> Generator[None]:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise InputValidationError(
-                f"another voices name, forget or calibrate is using {folder}; "
+                f"another voices name, forget, calibrate or scan is using {folder}; "
                 "run this again after it"
             ) from None
         yield
