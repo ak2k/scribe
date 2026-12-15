@@ -3014,3 +3014,28 @@ def test_genuine_scores_count_a_recording_once_for_a_named_and_a_counted_self_en
     pairs, margins = genuine_scores([*named, ann], selves)
 
     assert (len(pairs), len(margins)) == (6, 4)
+
+
+def test_calibrate_refuses_a_cross_host_score_that_overflows_where_no_statistic_shows_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import entry_file_name  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    calls.mkdir()
+    # Against the seeds' prototype the first pc entry scores -inf, the lowest of three.
+    vectors = [[-1.7e308] * 3 + [0.0] * 253, axis(0), axis(0)]
+    pc = [
+        _self_entry(vector, "pc", f"2026-02-0{at}T00:00:00Z", str(at + 4))
+        for at, vector in enumerate(vectors, start=1)
+    ]
+    for entry in [*_seeds(), *pc]:
+        name = entry_file_name("Me", entry.source.audio_sha256, entry.model, "self")
+        (voices / name).write_text(entry.model_dump_json(), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: cannot calibrate from a stored vector: " in result.output
+    assert not list(voices.glob("calibration.*"))

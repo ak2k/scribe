@@ -157,6 +157,7 @@ from scribe.voices import (
     proxy_cut,
     proxy_impostor_pairs,
     read_entries,
+    require_finite,
     speaker_number,
     speaker_record,
     stats,
@@ -3754,14 +3755,6 @@ def voices_show(
         typer.echo(f'{record.label}: {spoken}, {state}; top {top}; "{words}"')
 
 
-def _require_finite(scores: Sequence[float]) -> None:
-    """Raise InputValidationError when a score is not a finite number."""
-    if not all(map(math.isfinite, scores)):
-        raise InputValidationError(
-            "cannot calibrate from a stored vector: a score is not a finite number"
-        )
-
-
 @voices_app.command(name="calibrate")
 def voices_calibrate(
     folders: list[Path] = typer.Argument(
@@ -3810,7 +3803,7 @@ def voices_calibrate(
         certain = certain_impostor_pairs(entries)
         proxies = proxy_impostor_pairs(files)
         # An overflowed score counts as a pair, though no statistic of the file need show it.
-        _require_finite([*certain, *proxies])
+        require_finite([*certain, *proxies])
         cut = proxy_cut(files)
         # Over-split speakers read as impostors that are not; with a certain pair, none is used.
         used = certain or [score for score in proxies if cut is None or score <= cut]
@@ -3832,7 +3825,7 @@ def voices_calibrate(
             ]
         )
         elsewhere = cross_host_scores(everyone, counted)
-        _require_finite([*pairs, *margins, *echo])
+        require_finite([*pairs, *margins, *echo])
         spread, percentile = margin(pairs, margins)
         made_at = now()
         calibration = Calibration(

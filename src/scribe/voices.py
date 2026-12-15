@@ -634,8 +634,20 @@ class Calibration(BaseModel):
     inputs: CalibrationInputs
 
 
+def require_finite(scores: Sequence[float]) -> None:
+    """Raise InputValidationError when a score is not a finite number."""
+    if not all(map(math.isfinite, scores)):
+        raise InputValidationError(
+            "cannot calibrate from a stored vector: a score is not a finite number"
+        )
+
+
 def stats(scores: Sequence[float]) -> Stats:
-    """Return the count of `scores` and, from the nearest rank, p50, p90, p99 and the maximum."""
+    """Return the count of `scores` and, from the nearest rank, p50, p90, p99 and the maximum.
+
+    A score that is not finite is refused: it counts, though no rank need show it.
+    """
+    require_finite(scores)
     ordered = sorted(scores)
 
     def rank(percent: int) -> float | None:
