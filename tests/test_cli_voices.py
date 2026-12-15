@@ -3913,3 +3913,33 @@ def test_apply_rescans_a_voices_file_its_turns_changed_since(
     match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
     assert (match["decision"], match["name"]) == ("named", "Bob")
     assert runner.invoke(app, ["voices", "show", str(target)]).exit_code == 0
+
+
+def _bob_calibrated(calls: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Scan call1 with Bob on axis 0 as its Speaker 1, enroll him, calibrate; return its turns."""
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    assert runner.invoke(app, ["voices", "calibrate", str(calls)]).exit_code == 0
+    return first
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_apply_refuses_a_markdown_that_links_to_a_recording_and_leaves_the_recording_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage_call(calls, "call", 1) if merged else stage(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0)] if merged else [axis(0), axis(9)]))
+    audio = calls / ("call mic.mp3" if merged else "call.mp3")
+    recording = audio.read_bytes()
+    md = target.with_name("call.md")
+    md.unlink()
+    md.symlink_to(audio.name)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert audio.read_bytes() == recording
+    assert result.exit_code == 2
+    assert f"scribe: the markdown {md} is the recording {audio}" in result.output

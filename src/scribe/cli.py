@@ -3286,6 +3286,21 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     _publish(voices, text)
 
 
+def _recordings(turns_path: Path, transcript: Transcript) -> dict[str, Path]:
+    """Each recording file of `transcript` and of its tracks, where a scan looks for it."""
+    found: dict[str, Path] = {}
+    for source in (transcript.source, *(track.source for track in transcript.tracks or ())):
+        if source.kind != "audio":
+            continue
+        named = Path(source.ref)
+        for path in (named, turns_path.parent / named.name):
+            # A path under a directory this user cannot search raises; nothing writes there.
+            with suppress(OSError):
+                if path.exists():
+                    found[f"the recording {path}"] = path
+    return found
+
+
 @voices_app.command(name="apply")
 def voices_apply(
     turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
@@ -3303,6 +3318,13 @@ def voices_apply(
         folder = library_dir(os.environ)
         transcript = Transcript.load(turns_path)
         target = _voices_target(turns_path)
+        # The markdown and turns.json are written through a link: neither may be a recording.
+        outputs = {
+            "the voices file": target,
+            "turns.json": turns_path,
+            "the markdown": companion(turns_path, ".md"),
+        }
+        plan_outputs(outputs, _recordings(turns_path, transcript))
         if not is_current(target, transcript.turns):
             _scan_one(turns_path, transcript)
         stored = _read_voices(target)
