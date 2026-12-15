@@ -257,9 +257,9 @@ median `split_half` dropped. M, the margin, is 0.05 until 20 certain genuine
 pairs (two entries of one name from two recordings, each named or a counted
 self entry) give the 5th percentile margin, never below 0. M stays 0.05 while
 fewer than 2 entries have a margin: an entry has one when its name and another
-name both have entries of other recordings. Of several current-model calibration files the one with the most
-certain pairs is used, then the later `made_at`, then the file name. A FOLDER
-that is not a folder exits 2.
+name both have entries of other recordings. Of several current-model
+calibration files the one with the most certain pairs is used, then the later
+`made_at`, then the file name. A FOLDER that is not a folder exits 2.
 
 Self entries (your own voice, from the mic side of a merged call) are in
 shadow mode until `calibrate` has run: with no calibration, every one is held
