@@ -2975,6 +2975,31 @@ def test_call_finish_merges_nothing_when_the_mic_is_gone_after_the_app_transcrib
     assert not mic.with_suffix(".merged.json").exists()
 
 
+def test_call_finish_merges_nothing_when_the_mic_changes_during_its_own_transcribe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    transcribed = _transcribes(monkeypatch, {MIC: "ONE", far.name: "TWO"})
+    transcribe = scribe_cli.transcribe
+
+    def replaced_by_the_mic_transcribe(audio_path: Path, diarize: bool = True) -> None:
+        transcribe(audio_path=audio_path, diarize=diarize)
+        if audio_path == mic:
+            mic.write_bytes(b"new recording")
+
+    monkeypatch.setattr(scribe_cli, "transcribe", replaced_by_the_mic_transcribe)
+    steps = _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 1, result.output
+    assert f"scribe: {mic} changed while it was transcribed; nothing merged" in result.output
+    assert len(transcribed) == 2
+    assert steps == []
+    assert not mic.with_suffix(".merged.json").exists()
+
+
 def test_the_readme_and_finish_help_say_a_mic_changed_while_transcribed_is_not_merged() -> None:
     readme = " ".join(
         (Path(__file__).resolve().parents[1] / "README.md").read_text("utf-8").split()
