@@ -2740,6 +2740,22 @@ def test_count_self_holds_another_hosts_entry_until_its_host_is_measured() -> No
     assert measured == []
 
 
+def test_count_self_holds_another_hosts_entry_as_seeding_under_three_home_entries() -> None:
+    from scribe.voices import count_self  # noqa: PLC0415 - see above
+
+    seeds = _seeds()
+    other = _self_entry(seeds[0].vector, "pc", "2026-01-05T00:00:00Z", "9")
+
+    counted, held = count_self([*seeds[:2], other], 0.60, ["pc"])
+
+    assert counted == []
+    assert [(entry.host, why) for entry, why in held] == [
+        ("mac", "seeding: 2 of 3"),
+        ("mac", "seeding: 2 of 3"),
+        ("pc", "seeding: 2 of 3"),
+    ]
+
+
 def _clock(monkeypatch: pytest.MonkeyPatch, host: str, start: int = 1) -> None:
     """Make the next scans and calibrations come from `host`, a minute apart from `start`."""
     ticks = iter(range(start, 60))
