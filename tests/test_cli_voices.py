@@ -38,7 +38,7 @@ from tests.voices_fakes import (
 
 if TYPE_CHECKING:
     import subprocess
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Sequence
     from types import ModuleType
 
     from typer.testing import Result
@@ -3161,6 +3161,35 @@ def test_forget_of_a_self_name_deletes_its_entries_when_a_seed_pair_score_is_not
     speakers = speakers_of(turns)
     assert speakers["Speaker 1"]["reason"] == "forgotten"
     assert speakers["Speaker 2"]["reason"] is None
+
+
+def test_forget_stops_before_it_clears_or_deletes_on_an_entry_kind_it_does_not_know(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        current_entries,
+        entry_file_name,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    entry = _self_entry(axis(0), "mac", "2026-01-01T00:00:00Z", "1")
+    name = entry_file_name("Me", entry.source.audio_sha256, entry.model, "self")
+    (voices / name).write_text(entry.model_dump_json(), encoding="utf-8")
+    turns = scanned(calls, "a", [axis(0), axis(9)], monkeypatch)
+
+    # No file carries a kind outside EntryKind past the load, so the read hands one in.
+    def unknown(found: Sequence[tuple[str, VoiceEntry]]) -> list[VoiceEntry]:
+        return [held.model_copy(update={"kind": "guest"}) for held in current_entries(found)]
+
+    monkeypatch.setattr("scribe.cli.current_entries", unknown)
+
+    result = runner.invoke(app, ["voices", "forget", "Me", "--in", str(calls)])
+
+    assert isinstance(result.exception, AssertionError), result.output
+    assert "'guest'" in str(result.exception)
+    assert list(voices.glob("*.voice.json"))
+    assert speakers_of(turns)["Speaker 1"]["reason"] is None
 
 
 def test_list_warns_of_a_calibration_or_entry_it_skips_without_quoting_their_values(

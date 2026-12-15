@@ -3670,7 +3670,7 @@ def voices_forget(
             }
             # `found` holds no kind: the name's self entries come from a second, silent read.
             current = current_entries(read_entries(library, lambda _: None))
-            if any(entry.kind == "self" and fold(entry.name) == folded for entry in current):
+            if any(not is_named(entry) and fold(entry.name) == folded for entry in current):
                 by_key: dict[tuple[str, int], list[VoiceEntry]] = {}
                 try:
                     for entry in counted_self(current, calibration)[0]:
