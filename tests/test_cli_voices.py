@@ -3841,3 +3841,35 @@ def test_render_gives_neither_label_a_name_two_records_hold(
     rendered = render(Transcript.load(target), stored.model_copy(update={"speakers": both}))
 
     assert rendered is None
+
+
+def test_apply_on_a_merged_call_scores_no_self_entry_of_its_own_mic_side(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        calibration_name,
+        entry_file_name,
+        model_key,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _clock(monkeypatch, "mac")
+    for entry in _seeds():
+        name = entry_file_name("Me", entry.source.audio_sha256, entry.model, "self")
+        (voices / name).write_text(entry.model_dump_json(), encoding="utf-8")
+    low = _calibration(0.60).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
+    first = scanned(calls, "call1", [axis(4), axis(9)], monkeypatch)
+    assert runner.invoke(app, ["voices", "name", str(first), "Speaker 1", "Bob"]).exit_code == 0
+    target = stage_call(calls, "call", 1)
+    # The mic side also hears Bob, the far side: its self entry would pull Me toward him.
+    swap(monkeypatch, hearing([blend((0, 0.8), (4, 0.6)), blend((4, 1.0), (0, 0.85))]))
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert [each["kind"] for each in entries(voices)].count("self") == 4
+    match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
+    assert (match["decision"], match["name"]) == ("named", "Bob")

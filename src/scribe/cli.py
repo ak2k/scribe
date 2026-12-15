@@ -3306,7 +3306,11 @@ def voices_apply(
         if not is_current(target, transcript.turns):
             _scan_one(turns_path, transcript)
         stored = _read_voices(target)
-        entries = current_entries(read_entries(folder, _warn))
+        held = read_entries(folder, _warn)
+        # A merged call's mic side is this recording too: its self entry has the mic track's sha.
+        mic = None if stored.mic is None else stored.mic.entry
+        mine = {entry.source.audio_sha256 for name, entry in held if name == mic}
+        entries = [each for each in current_entries(held) if each.source.audio_sha256 not in mine]
         labels = {turn.speaker for turn in transcript.turns}
         calibration = calibration_in_use(folder, _warn)
         speakers = decide(stored, entries, calibration, labels)
