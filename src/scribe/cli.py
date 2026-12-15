@@ -3313,8 +3313,9 @@ def voices_apply(
         _rewrite_voices(target, decided)
         rendered = render(transcript, decided)
         if rendered is not None and rendered != transcript:
-            _write_artifact(turns_path, rendered.model_dump_json(indent=2) + "\n")
+            # The markdown first: a rerun renders only while turns.json is not yet rendered.
             _write_artifact(companion(turns_path, ".md"), to_markdown(rendered))
+            _write_artifact(turns_path, rendered.model_dump_json(indent=2) + "\n")
     # ValueError too: a score that overflows to infinity fails the Match.
     except (AppError, OSError, ValueError) as exc:
         _fail(AppError(str(exc)))

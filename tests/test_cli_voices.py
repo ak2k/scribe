@@ -3532,3 +3532,30 @@ def test_decide_names_no_label_with_a_name_this_file_or_its_turns_hold_and_says_
         ("thin", None),
         ("cleared", None),
     ]
+
+
+def test_apply_that_cannot_write_the_markdown_leaves_turns_for_a_rerun_to_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    named = runner.invoke(app, ["voices", "name", str(first), "Speaker 1", "Bob"])
+    assert named.exit_code == 0, named.output
+    calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
+    assert calibrated.exit_code == 0, calibrated.output
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    md = target.with_name("call4.md")
+    md.unlink()
+    md.mkdir()
+    before = target.read_bytes()
+
+    failed = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert failed.exit_code == 2
+    assert target.read_bytes() == before
+    md.rmdir()
+    again = runner.invoke(app, ["voices", "apply", str(target)])
+    assert again.exit_code == 0, again.output
+    assert "**Bob**" in md.read_text(encoding="utf-8")
