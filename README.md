@@ -200,7 +200,10 @@ the same model key and fingerprint is current and skipped without reading
 audio. A transcript that fails is one stderr line and the scan goes on; a
 summary line counts scanned, current and failed; the exit is 0. `--dry-run`
 lists what it would scan, then the count and hours of audio, and writes
-nothing.
+nothing. A real scan holds the library's lock while it scans each
+transcript, so a `name`, `forget` or `calibrate` run then exits 2; a scan that
+finds the lock held fails that transcript only, and a rerun scans it. `--dry-run`
+takes no lock.
 
 A merged call with exactly one labeled mic track is also scanned on the mic
 side: the mic's words make segments by the same rules, a second embed-only
@@ -261,7 +264,7 @@ fewer than 2 entries have a margin: an entry has one when its name and another
 name both have entries of other recordings. Of several current-model
 calibration files the one with the most certain pairs is used, then the later
 `made_at`, then the file name. A FOLDER that is not a folder exits 2. While a
-`name` or `forget` holds the library, `calibrate` exits 2 and writes nothing.
+`name`, `forget` or `scan` holds the library, `calibrate` exits 2 and writes nothing.
 
 Self entries (your own voice, from the mic side of a merged call) are in
 shadow mode until `calibrate` has run: with no calibration, every one is held

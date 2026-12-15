@@ -1575,7 +1575,7 @@ def test_calibrate_run_while_name_or_forget_holds_the_library_exits_2_and_writes
 
     assert named.exit_code == 0, named.output
     assert [code for code, _ in during] == [2], during
-    assert "another voices name, forget or calibrate is using" in during[0][1]
+    assert "another voices name, forget, calibrate or scan is using" in during[0][1]
     assert not list(voices.glob("calibration.*"))
 
 
@@ -1624,7 +1624,7 @@ def test_name_and_forget_run_from_calibrate_read_to_its_write_exit_2_and_change_
     calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
 
     refused = (
-        f"scribe: another voices name, forget or calibrate is using {voices}; "
+        f"scribe: another voices name, forget, calibrate or scan is using {voices}; "
         "run this again after it\n"
     )
     assert calibrated.exit_code == 0, calibrated.output
@@ -1661,7 +1661,7 @@ def test_calibrate_run_while_forget_holds_the_library_exits_2_and_writes_nothing
     forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
 
     refused = (
-        f"scribe: another voices name, forget or calibrate is using {voices}; "
+        f"scribe: another voices name, forget, calibrate or scan is using {voices}; "
         "run this again after it\n"
     )
     assert forgot.exit_code == 0, forgot.output
@@ -2201,7 +2201,8 @@ def test_scan_decodes_the_bytes_it_hashed_though_the_audio_is_replaced_and_put_b
 def test_scan_keeps_the_voices_file_of_turns_relabeled_while_it_embedded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    library(tmp_path, monkeypatch)
+    voices = library(tmp_path, monkeypatch)
+    other = tmp_path / "other"
     turns = stage(tmp_path / "Calls", "call", 2)
     fake = hearing([axis(0), axis(1)])
     run = fake.run
@@ -2215,7 +2216,11 @@ def test_scan_keeps_the_voices_file_of_turns_relabeled_while_it_embedded(
             relabeled = turns.read_text("utf-8").replace('"Speaker 1"', '"Lee"')
             turns.write_text(relabeled, encoding="utf-8")
             swap(monkeypatch, hearing([axis(0), axis(1)]))
+            # Of another library, so the second scan takes no lock this scan holds.
+            other.mkdir(exist_ok=True)
+            monkeypatch.setenv("SCRIBE_VOICES_DIR", str(other))
             later.append(runner.invoke(app, ["voices", "scan", str(turns)]))
+            monkeypatch.setenv("SCRIBE_VOICES_DIR", str(voices))
         return run(argv, env=env, timeout=timeout)
 
     monkeypatch.setattr(fake, "run", relabeling)
