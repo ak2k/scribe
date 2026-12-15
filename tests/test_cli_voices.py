@@ -1515,6 +1515,42 @@ def test_forget_run_while_name_runs_is_refused_so_name_writes_back_no_forgotten_
     assert [path for path in tmp_path.rglob("*.json") if holds(path, axis(0))] == []
 
 
+def test_forget_run_while_scan_embeds_is_refused_so_scan_writes_back_no_forgotten_self_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    run = fake.run
+    forget = ["voices", "forget", "Me", "--in", str(calls)]
+    during: list[int] = []
+
+    def racing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # The scan has read the transcript and has not written its entry.
+        if argv[0] != FFMPEG and not during:
+            during.append(runner.invoke(app, forget).exit_code)
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", racing)
+    swap(monkeypatch, fake)
+    scan = runner.invoke(app, ["voices", "scan", str(turns)])
+    result = runner.invoke(app, forget)
+
+    assert (scan.exit_code, during, result.exit_code) == (0, [2], 0), scan.output
+    assert entries(voices) == []
+
+
+def test_readme_says_a_scan_holds_the_library_with_name_and_forget() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    flat = " ".join(readme.split())
+
+    assert "While a `name`, `forget` or `scan` holds the library, `calibrate` exits 2" in flat
+    assert "A real scan holds the library's lock while it scans each transcript" in flat
+
+
 def test_calibrate_run_while_name_or_forget_holds_the_library_exits_2_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
