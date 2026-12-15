@@ -1588,6 +1588,29 @@ def test_scan_dry_run_while_forget_holds_the_library_lists_each_transcript_and_t
     assert fake.calls == []
 
 
+def test_scan_while_forget_holds_the_library_fails_each_transcript_only_and_a_rerun_scans_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = [stage(calls, name, 2) for name in ("a", "b")]
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    held = _scan_while_forget_holds_the_library(calls, monkeypatch)
+    rerun = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    using = f"another voices name, forget, calibrate or scan is using {voices}"
+    assert held.exit_code == 0, held.output
+    assert held.stderr.splitlines() == [
+        *(f"scribe: voices scan: {path}: {using}; run this again after it" for path in turns),
+        "scribe: voices scan: 0 scanned, 0 current, 2 failed",
+    ]
+    assert rerun.stderr.splitlines() == ["scribe: voices scan: 2 scanned, 0 current, 0 failed"]
+    # One embed per transcript, all of them the rerun's.
+    assert len(fake.requests) == len(turns)
+
+
 def test_calibrate_run_while_name_or_forget_holds_the_library_exits_2_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
