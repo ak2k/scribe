@@ -4125,3 +4125,21 @@ def test_apply_refuses_a_label_that_numbers_a_speaker_other_than_as_speaker_n(
     assert f"scribe: {target} labels a speaker Speaker 01, not Speaker 1" in result.output
     assert target.read_bytes() == before
     assert not voices_path(target).exists()
+
+
+def test_show_quotes_the_longest_turn_of_a_speaker_whose_label_a_render_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    first = _bob_calibrated(tmp_path / "Calls", monkeypatch)
+    before = runner.invoke(app, ["voices", "show", str(first)])
+    assert before.exit_code == 0, before.output
+    assert runner.invoke(app, ["voices", "apply", str(first)]).exit_code == 0
+    assert b'"Bob"' in first.read_bytes()
+
+    after = runner.invoke(app, ["voices", "show", str(first)])
+
+    assert after.exit_code == 0, after.output
+    assert after.output.splitlines()[0].startswith("Speaker 1: ")
+    assert not after.output.splitlines()[0].endswith('""')
+    assert after.output == before.output

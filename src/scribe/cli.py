@@ -3893,6 +3893,8 @@ def voices_show(
     ]
     shown = display_names(others)
     means = prototypes(others)
+    # A render gave the turns of a named record's label its name.
+    spoken_as = {label: name for name, label in rendered_labels(stored, turns).items()}
     for record in stored.speakers:
         match record.reason:
             case None:
@@ -3911,7 +3913,8 @@ def voices_show(
         ]
         best = sorted(scores, key=lambda pair: (-pair[0], pair[1]))[:_TOP_NAMES]
         top = ", ".join(f"{shown[folded]} {score:.2f}" for score, folded in best) or "none"
-        mine = [turn for turn in turns if turn.speaker == record.label]
+        heard = spoken_as.get(record.label, record.label)
+        mine = [turn for turn in turns if turn.speaker == heard]
         longest = max(mine, key=lambda turn: turn.end - turn.start, default=None)
         words = " ".join(longest.text.split()[:_SHOWN_WORDS]) if longest else ""
         spoken = f"{record.seconds:.1f} s, {record.segments} segments"
