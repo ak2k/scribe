@@ -3310,10 +3310,9 @@ def voices_apply(
         # A merged call's mic side is this recording too: its self entry has the mic track's sha.
         mic = None if stored.mic is None else stored.mic.entry
         mine = {entry.source.audio_sha256 for name, entry in held if name == mic}
-        entries = [each for each in current_entries(held) if each.source.audio_sha256 not in mine]
         labels = {turn.speaker for turn in transcript.turns}
         calibration = calibration_in_use(folder, _warn)
-        speakers = decide(stored, entries, calibration, labels)
+        speakers = decide(stored, current_entries(held), calibration, labels, mine=mine)
         decided = stored.model_copy(update={"speakers": speakers})
         _rewrite_voices(target, decided)
         # Shadow mode: with no calibration the turns keep their labels, an enrolled name's too.

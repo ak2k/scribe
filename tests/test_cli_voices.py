@@ -3843,8 +3843,10 @@ def test_render_gives_neither_label_a_name_two_records_hold(
     assert rendered is None
 
 
+# With two, the call's own mic entry is the third seed: it still seeds the self gate.
+@pytest.mark.parametrize("seeds", [3, 2])
 def test_apply_on_a_merged_call_scores_no_self_entry_of_its_own_mic_side(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seeds: int
 ) -> None:
     from scribe.voices import (  # noqa: PLC0415 - see above
         calibration_name,
@@ -3855,7 +3857,7 @@ def test_apply_on_a_merged_call_scores_no_self_entry_of_its_own_mic_side(
     voices = library(tmp_path, monkeypatch)
     calls = tmp_path / "Calls"
     _clock(monkeypatch, "mac")
-    for entry in _seeds():
+    for entry in _seeds()[:seeds]:
         name = entry_file_name("Me", entry.source.audio_sha256, entry.model, "self")
         (voices / name).write_text(entry.model_dump_json(), encoding="utf-8")
     low = _calibration(0.60).model_copy(update={"model": model_key()})
@@ -3870,9 +3872,10 @@ def test_apply_on_a_merged_call_scores_no_self_entry_of_its_own_mic_side(
     result = runner.invoke(app, ["voices", "apply", str(target)])
 
     assert result.exit_code == 0, result.output
-    assert [each["kind"] for each in entries(voices)].count("self") == 4
+    assert [each["kind"] for each in entries(voices)].count("self") == seeds + 1
     match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
     assert (match["decision"], match["name"]) == ("named", "Bob")
+    assert sorted(cast("dict[str, float]", match["scores"])) == ["Bob", "Me"]
 
 
 def test_readme_says_what_apply_decides_and_leaves_with_no_calibration() -> None:

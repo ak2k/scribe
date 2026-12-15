@@ -1055,20 +1055,25 @@ def decide(
     entries: Sequence[VoiceEntry],
     calibration: tuple[str, Calibration] | None,
     labels: Collection[str],
+    *,
+    mine: Collection[str] = (),
 ) -> list[VoicesSpeaker]:
     """Return `stored`'s speakers, each with the match `apply` decided and the name it takes.
 
-    `entries` are the library's current-model entries; none of this recording is scored.
-    A name a record here holds, a name already a turn label in `labels`, and on a merged
-    call every self name are scored and never assigned. Candidates take their best name
-    by descending score then label, each name once. A newly named record's centroid is None.
+    `entries` are the library's current-model entries; none of this recording is scored:
+    neither of `stored`'s audio nor of `mine`, the sha256 of a merged call's mic track.
+    They still count toward the self entries that count. A name a record here holds, a name
+    already a turn label in `labels`, and on a merged call every self name are scored and
+    never assigned. Candidates take their best name by descending score then label, each
+    name once. A newly named record's centroid is None.
     """
     file, chosen = calibration if calibration is not None else (None, None)
     setting = _Setting(file=file, chosen=chosen)
+    own = {stored.audio.sha256, *mine}
     scoring = [
         entry
         for entry in [*filter(is_named, entries), *counted_self(entries, chosen)[0]]
-        if entry.source.audio_sha256 != stored.audio.sha256
+        if entry.source.audio_sha256 not in own
     ]
     means, shown = prototypes(scoring), display_names(scoring)
     held = {fold(each.named.name) for each in stored.speakers if each.named is not None}
