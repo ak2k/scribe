@@ -133,6 +133,7 @@ from scribe.voices import (
     counted_self,
     cross_host_scores,
     current_entries,
+    decide,
     display_names,
     entry_file_name,
     fits,
@@ -157,6 +158,8 @@ from scribe.voices import (
     proxy_cut,
     proxy_impostor_pairs,
     read_entries,
+    render,
+    rendered_labels,
     require_finite,
     self_prototype,
     speaker_number,
@@ -3283,6 +3286,40 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     _publish(voices, text)
 
 
+@voices_app.command(name="apply")
+def voices_apply(
+    turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
+) -> None:
+    """Name each speaker of TURNS.json the library's voices match, and write why for each.
+
+    Scans first when the voices file is missing or stale. A label is named only when
+    its best name scores at or above T and leads the runner-up by M, each name once;
+    with no calibration nobody is named. The voices file is always rewritten;
+    turns.json and the markdown only when the names change them.
+    """
+    try:
+        if not is_turns_name(turns_path.name):
+            raise InputValidationError(f"{turns_path} is not a .turns.json file")
+        folder = library_dir(os.environ)
+        transcript = Transcript.load(turns_path)
+        target = _voices_target(turns_path)
+        if not is_current(target, transcript.turns):
+            _scan_one(turns_path, transcript)
+        stored = _read_voices(target)
+        entries = current_entries(read_entries(folder, _warn))
+        labels = {turn.speaker for turn in transcript.turns}
+        speakers = decide(stored, entries, calibration_in_use(folder, _warn), labels)
+        decided = stored.model_copy(update={"speakers": speakers})
+        _rewrite_voices(target, decided)
+        rendered = render(transcript, decided)
+        if rendered is not None and rendered != transcript:
+            _write_artifact(turns_path, rendered.model_dump_json(indent=2) + "\n")
+            _write_artifact(companion(turns_path, ".md"), to_markdown(rendered))
+    # ValueError too: a score that overflows to infinity fails the Match.
+    except (AppError, OSError, ValueError) as exc:
+        _fail(AppError(str(exc)))
+
+
 @voices_app.command(name="scan")
 def voices_scan(
     paths: list[Path] = typer.Argument(
@@ -3485,7 +3522,7 @@ def voices_name(
                     )
             named = VoicesNamed(name=who, by="enrolled", entry=file_name)
             cleared = record.model_copy(
-                update={"centroid": None, "reason": "named", "named": named}
+                update={"centroid": None, "reason": "named", "named": named, "match": None}
             )
             speakers = [cleared if each.label == label else each for each in stored.speakers]
             _rewrite_voices(target, stored.model_copy(update={"speakers": speakers}))
@@ -3575,7 +3612,9 @@ def _clear_centroids(
         mine = calibration is not None and calibration.model == stored.model
         cut = forget_cut(calibration if mine else None)
         speakers = [
-            speaker.model_copy(update={"centroid": None, "reason": reason, "named": None})
+            speaker.model_copy(
+                update={"centroid": None, "reason": reason, "named": None, "match": None}
+            )
             if _forgets(speaker.centroid, stored.model, cuts, cut)
             or (speaker.named is not None and fold(speaker.named.name) == folded)
             else speaker
@@ -3724,7 +3763,7 @@ def voices_show(
         stored = _read_voices(companion(transcript, ".voices.json"))
         loaded = companion(transcript, ".turns.json")
         turns = Transcript.load(loaded).turns
-        if stored.turns_fingerprint != turns_fingerprint(turns):
+        if stored.turns_fingerprint != turns_fingerprint(turns, rendered_labels(stored)):
             raise InputValidationError(f"{loaded} changed since its scan; run scribe voices scan")
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))

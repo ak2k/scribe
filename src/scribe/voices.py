@@ -10,6 +10,7 @@ import platform
 import re
 import statistics
 import unicodedata
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, assert_never
@@ -25,7 +26,7 @@ from scribe.errors import AppError, InputValidationError
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
 
-    from scribe.schema import Turn, Word
+    from scribe.schema import Transcript, Turn, Word
 
 # DIVERGE: an environment variable, not config.Settings: Settings reads .env with
 # extra="forbid" and nothing but its own test constructs it; scribe's other per-host
@@ -99,8 +100,45 @@ class VoicesNamed(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str
-    by: Literal["enrolled"]
-    entry: str
+    by: Literal["enrolled", "matched"]
+    # None for a match: no entry holds a voice that was only recognized.
+    entry: str | None
+
+
+def _is_none(value: object) -> bool:
+    return value is None
+
+
+Decision = Literal[
+    "named",
+    "enrolled",
+    "taken",
+    "excluded",
+    "within_margin",
+    "below_threshold",
+    "uncalibrated",
+    "thin",
+    "cleared",
+    "no_library",
+]
+
+
+class Match(BaseModel):
+    """How one label scored against the library, and what `apply` decided."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # Keyed by the library's spelling of each name.
+    scores: dict[str, FiniteFloat]
+    best: FiniteFloat | None
+    runner_up: FiniteFloat | None
+    margin: FiniteFloat | None
+    # The calibration's own key names; None with no calibration.
+    T: FiniteFloat | None
+    M: FiniteFloat | None
+    calibration: str | None
+    decision: Decision
+    name: str | None
 
 
 class VoicesSpeaker(BaseModel):
@@ -118,10 +156,8 @@ class VoicesSpeaker(BaseModel):
     reason: Literal["thin", "named", "forgotten", "purged"] | None
     intervals: list[tuple[FiniteFloat, FiniteFloat]]
     named: VoicesNamed | None = None
-
-
-def _is_none(value: object) -> bool:
-    return value is None
+    # Left out when None, as `mic` is: a scan writes none.
+    match: Match | None = Field(default=None, exclude_if=_is_none)
 
 
 class VoicesMic(BaseModel):
@@ -172,13 +208,20 @@ def is_conflict_copy(name: str) -> bool:
     return _CONFLICT.search(name.removesuffix(_TURNS_SUFFIX)) is not None
 
 
-def turns_fingerprint(turns: Sequence[Turn]) -> str:
+def rendered_labels(stored: VoicesFile) -> dict[str, str]:
+    """Return each named record's name mapped to its label: the label a render replaced."""
+    return {each.named.name: each.label for each in stored.speakers if each.named is not None}
+
+
+def turns_fingerprint(turns: Sequence[Turn], renamed: Mapping[str, str] | None = None) -> str:
     """Return the sha256 of the compact JSON list of every turn's [start, end, label].
 
     The label is in it because a relabel that keeps every boundary still changes
-    which words a label holds.
+    which words a label holds. A label in `renamed` counts as the label it maps to,
+    so a rendered file keeps the fingerprint of the turns it was rendered from.
     """
-    listed = [[turn.start, turn.end, turn.speaker] for turn in turns]
+    mapped = renamed or {}
+    listed = [[turn.start, turn.end, mapped.get(turn.speaker, turn.speaker)] for turn in turns]
     compact = json.dumps(listed, separators=(",", ":"))
     return hashlib.sha256(compact.encode("utf-8")).hexdigest()
 
@@ -287,7 +330,7 @@ def fits(stored: VoicesFile, turns: Sequence[Turn]) -> bool:
     return (
         is_sized_file(stored)
         and stored.model == model_key()
-        and stored.turns_fingerprint == turns_fingerprint(turns)
+        and stored.turns_fingerprint == turns_fingerprint(turns, rendered_labels(stored))
     )
 
 
@@ -910,3 +953,168 @@ def cross_host_scores(
             continue
         scores.setdefault(entry.host, []).append(math.sumprod(prototype, entry.vector))
     return {host: stats(found) for host, found in scores.items()}
+
+
+@dataclass(frozen=True)
+class _Setting:
+    """The calibration file name and calibration every decision of one `decide` run uses."""
+
+    file: str | None
+    chosen: Calibration | None
+
+    def match(
+        self,
+        decision: Decision,
+        scores: Mapping[str, float] | None = None,
+        ranked: Sequence[float] = (),
+        name: str | None = None,
+    ) -> Match:
+        """Return the Match of `decision`; `ranked` are the name scores, highest first."""
+        best = ranked[0] if ranked else None
+        runner = ranked[1] if len(ranked) > 1 else None
+        return Match(
+            scores=dict(scores or {}),
+            best=best,
+            runner_up=runner,
+            margin=None if best is None or runner is None else best - runner,
+            T=None if self.chosen is None else self.chosen.T,
+            M=None if self.chosen is None else self.chosen.M,
+            calibration=self.file,
+            decision=decision,
+            name=name,
+        )
+
+
+def _judge(
+    setting: _Setting,
+    centroid: Sequence[float],
+    means: Mapping[str, Sequence[float]],
+    shown: Mapping[str, str],
+    never: Collection[str],
+) -> tuple[Match, tuple[float, str] | None]:
+    """Return a centroid's Match and, for a candidate, its best score and folded name.
+
+    A candidate's decision is "taken" until `decide` gives it its name.
+    """
+    scored = sorted(
+        ((math.sumprod(mean, centroid), folded) for folded, mean in means.items()),
+        key=lambda pair: (-pair[0], pair[1]),
+    )
+    ranked = [score for score, _ in scored]
+    scores = {shown[folded]: score for score, folded in scored}
+    chosen = setting.chosen
+    decision: Decision
+    if not scored:
+        decision = "no_library"
+    elif chosen is None:
+        decision = "uncalibrated"
+    elif ranked[0] < chosen.T:
+        decision = "below_threshold"
+    elif len(ranked) > 1 and ranked[0] - ranked[1] < chosen.M:
+        decision = "within_margin"
+    elif scored[0][1] in never:
+        decision = "excluded"
+    else:
+        return setting.match("taken", scores, ranked), scored[0]
+    return setting.match(decision, scores, ranked), None
+
+
+def _kept(by: Literal["enrolled", "matched"]) -> Decision:
+    """Return the decision a record named `by` this way keeps."""
+    match by:
+        case "enrolled":
+            return "enrolled"
+        case "matched":
+            return "named"
+        case _:
+            assert_never(by)
+
+
+def _unscored(reason: Literal["thin", "named", "forgotten", "purged"] | None) -> Decision:
+    """Return the decision of a record with neither a centroid nor a name."""
+    match reason:
+        case "thin":
+            return "thin"
+        case "named" | "forgotten" | "purged" | None:
+            return "cleared"
+        case _:
+            assert_never(reason)
+
+
+def decide(
+    stored: VoicesFile,
+    entries: Sequence[VoiceEntry],
+    calibration: tuple[str, Calibration] | None,
+    labels: Collection[str],
+) -> list[VoicesSpeaker]:
+    """Return `stored`'s speakers, each with the match `apply` decided and the name it takes.
+
+    `entries` are the library's current-model entries; none of this recording is scored.
+    A name a record here holds, a name already a turn label in `labels`, and on a merged
+    call every self name are scored and never assigned. Candidates take their best name
+    by descending score then label, each name once. A newly named record's centroid is None.
+    """
+    file, chosen = calibration if calibration is not None else (None, None)
+    setting = _Setting(file=file, chosen=chosen)
+    scoring = [
+        entry
+        for entry in [*filter(is_named, entries), *counted_self(entries, chosen)[0]]
+        if entry.source.audio_sha256 != stored.audio.sha256
+    ]
+    means, shown = prototypes(scoring), display_names(scoring)
+    held = {fold(each.named.name) for each in stored.speakers if each.named is not None}
+    never = {fold(label) for label in labels} - held
+    if stored.mic is not None:
+        never |= {fold(entry.name) for entry in entries if not is_named(entry)}
+    judged: dict[str, tuple[Match, tuple[float, str] | None]] = {}
+    for speaker in stored.speakers:
+        if speaker.named is not None:
+            kept = setting.match(_kept(speaker.named.by), name=speaker.named.name)
+            judged[speaker.label] = (kept, None)
+        elif speaker.centroid is None:
+            judged[speaker.label] = (setting.match(_unscored(speaker.reason)), None)
+        else:
+            judged[speaker.label] = _judge(setting, speaker.centroid, means, shown, never)
+    candidates = sorted(
+        ((pick[0], label, pick[1]) for label, (_, pick) in judged.items() if pick is not None),
+        key=lambda each: (-each[0], each[1]),
+    )
+    used = set(held)
+    winners: dict[str, str] = {}
+    for _, label, folded in candidates:
+        if folded not in used:
+            used.add(folded)
+            winners[label] = shown[folded]
+    speakers: list[VoicesSpeaker] = []
+    for speaker in stored.speakers:
+        found = judged[speaker.label][0]
+        who = winners.get(speaker.label)
+        if who is None:
+            speakers.append(speaker.model_copy(update={"match": found}))
+            continue
+        update = {
+            "centroid": None,
+            "reason": "named",
+            "named": VoicesNamed(name=who, by="matched", entry=None),
+            "match": found.model_copy(update={"decision": "named", "name": who}),
+        }
+        speakers.append(speaker.model_copy(update=update))
+    return speakers
+
+
+def render(transcript: Transcript, record: VoicesFile) -> Transcript | None:
+    """Return `transcript` with each named record's label replaced by its name; None if none is.
+
+    The engine params gain voices, the record's model key, and voices_named, the count of
+    names. A rendered transcript renders to itself.
+    """
+    names = {each.label: each.named.name for each in record.speakers if each.named is not None}
+    if not names:
+        return None
+    turns = [
+        turn.model_copy(update={"speaker": names.get(turn.speaker, turn.speaker)})
+        for turn in transcript.turns
+    ]
+    params = {**transcript.engine.params, "voices": record.model, "voices_named": len(names)}
+    engine = transcript.engine.model_copy(update={"params": params})
+    return transcript.model_copy(update={"turns": turns, "engine": engine})
