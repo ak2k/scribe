@@ -3561,23 +3561,25 @@ def _calibration_in_use(library: Path, *, strict: bool = False) -> Calibration |
     return None if found is None else found[1]
 
 
-# A forgotten name's unit mean and vectors per model key and vector length.
-type _Cuts = Mapping[tuple[str, int], tuple[Sequence[float] | None, Sequence[list[float]]]]
+# A forgotten name's unit means and vectors per model key and vector length. A self name has
+# the mean of its counted self entries too: held ones can pull the mean of all away from it.
+type _Cuts = Mapping[tuple[str, int], tuple[Sequence[Sequence[float]], Sequence[list[float]]]]
 
 
 def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None, cut: float) -> bool:
     """Whether a stored centroid is cleared: any one when `cuts` is None, else one at `cut`.
 
-    A copy of one of the vectors is cleared too: the mean of several can score it lower.
+    One at `cut` against any of the means is cleared, and so is a copy of one of the vectors:
+    the mean of several can score it lower.
     """
     if centroid is None:
         return False
     if cuts is None:
         return True
-    prototype, vectors = cuts.get((model, len(centroid)), (None, ()))
+    means, vectors = cuts.get((model, len(centroid)), ((), ()))
     if centroid in vectors:
         return True
-    return prototype is not None and math.sumprod(prototype, centroid) >= cut
+    return any(math.sumprod(mean, centroid) >= cut for mean in means)
 
 
 def _clear_centroids(
@@ -3600,7 +3602,8 @@ def _clear_centroids(
             still finds what it would clear.
     """
     cleared = 0
-    for path in files:
+    # Links last: one to a file cleared before it then needs no rewrite, which a link refuses.
+    for path in sorted(files, key=Path.is_symlink):
         data = read_regular_bytes(path, "the voices file")
         try:
             stored = VoicesFile.model_validate_json(data)
@@ -3633,11 +3636,15 @@ def _clear_centroids(
     return cleared
 
 
-def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[HeldVoice]]:
+def _entries_named(
+    folder: Path, folded: str
+) -> tuple[list[Path], list[HeldVoice], list[tuple[str, VoiceEntry]]]:
     """Return each `_library_files` file whose `name` folds to `folded` or is a broken temporary.
 
     With it, the entries among those files, an entry file before its conflict copies:
-    a copy may hold the only vector a scanned centroid repeats.
+    a copy may hold the only vector a scanned centroid repeats. Last, the entries
+    `read_entries` returns, from the same bytes: a second read can lose a self entry
+    that decides which count, and the forget deletes what this read found.
 
     Raises:
         InputValidationError: A file cannot be read, or one of the name holds no
@@ -3645,8 +3652,20 @@ def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[HeldVoic
     """
     paths: list[Path] = []
     found: list[HeldVoice] = []
+    kept: dict[tuple[str, str, str, str], tuple[str, VoiceEntry]] = {}
     for path in _library_files(folder):
         data = read_regular_bytes(path, "the entry")
+        try:
+            entry = VoiceEntry.model_validate_json(data) if is_entry_name(path.name) else None
+        # ValueError covers pydantic's ValidationError; read_entries skips the file too.
+        except ValueError:
+            entry = None
+        if entry is not None:
+            key = (entry.kind, fold(entry.name), entry.source.audio_sha256, entry.model)
+            first = kept.get(key)
+            # As in read_entries: a key's entry is its first sized one, else its first.
+            if first is None or (is_sized(entry) and not is_sized(first[1])):
+                kept[key] = (path.name, entry)
         try:
             held = NamedFile.model_validate_json(data)
         # ValueError covers pydantic's ValidationError.
@@ -3663,7 +3682,7 @@ def _entries_named(folder: Path, folded: str) -> tuple[list[Path], list[HeldVoic
                 found.append(HeldVoice.model_validate_json(data))
             except ValueError as exc:
                 raise InputValidationError(f"cannot read the voice in {path}: {exc}") from exc
-    return paths, found
+    return paths, found, list(kept.values())
 
 
 @voices_app.command(name="forget")
@@ -3692,7 +3711,7 @@ def voices_forget(
                 _warn(f"voices forget: cleared {cleared} centroids")
                 return
             folded = fold(name.strip())
-            paths, found = _entries_named(library, folded)
+            paths, found, entries = _entries_named(library, folded)
             # Keyed by the vector's length too: only vectors of one length average.
             grouped: dict[tuple[str, int], tuple[dict[str, list[float]], list[list[float]]]] = {}
             for entry in found:
@@ -3700,12 +3719,27 @@ def voices_forget(
                 every.append(entry.vector)
                 # An entry and its conflict copies of one length are one enrollment in the mean.
                 averaged.setdefault(entry.source.audio_sha256, entry.vector)
-            cuts = {
-                key: (unit_mean(list(averaged.values())), every)
-                for key, (averaged, every) in grouped.items()
-            }
             # A skipped file could hold a lower T, and a rerun lacks the entries deleted here.
             calibration = _calibration_in_use(library, strict=True)
+            means = {
+                key: [mean] if (mean := unit_mean(list(averaged.values()))) is not None else []
+                for key, (averaged, _) in grouped.items()
+            }
+            current = current_entries(entries)
+            if any(not is_named(entry) and fold(entry.name) == folded for entry in current):
+                by_key: dict[tuple[str, int], list[VoiceEntry]] = {}
+                try:
+                    for entry in counted_self(current, calibration)[0]:
+                        if fold(entry.name) == folded:
+                            by_key.setdefault((entry.model, len(entry.vector)), []).append(entry)
+                    selves = {key: self_prototype(mine) for key, mine in by_key.items()}
+                # Self entries that cannot be counted add no mean, so the forget still deletes them.
+                except InputValidationError:
+                    selves = {}
+                for key, prototype in selves.items():
+                    if key in means:
+                        means[key].append(prototype)
+            cuts = {key: (means[key], every) for key, (_, every) in grouped.items()}
             cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
             for path in paths:
                 path.unlink()
