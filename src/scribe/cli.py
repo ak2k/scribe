@@ -3467,6 +3467,18 @@ def _library_entries(folder: Path) -> list[tuple[str, VoiceEntry]]:
     return found
 
 
+def _refuse_held_name(stored: VoicesFile, target: Path, who: str) -> None:
+    """Refuse `who` while a record of `stored` holds it.
+
+    A name apply matched has no entry, so the library checks of `voices name` cannot see it.
+    """
+    for each in stored.speakers:
+        if each.named is not None and fold(each.named.name) == fold(who):
+            raise InputValidationError(
+                f"{each.label} of {target} is already named {each.named.name}"
+            )
+
+
 @voices_app.command(name="name")
 def voices_name(
     transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
@@ -3496,12 +3508,7 @@ def voices_name(
             record = next((each for each in stored.speakers if each.label == label), None)
             if record is None or record.centroid is None:
                 raise InputValidationError(f"{label} has no stored voice in {target}")
-            # A name apply matched has no entry, so the library checks below cannot see it.
-            for each in stored.speakers:
-                if each.named is not None and fold(each.named.name) == fold(who):
-                    raise InputValidationError(
-                        f"{each.label} of {target} is already named {each.named.name}"
-                    )
+            _refuse_held_name(stored, target, who)
             found = _library_entries(folder)
             if any(held.kind == "self" and fold(held.name) == fold(who) for _, held in found):
                 raise InputValidationError(f"{who} is the name of a self entry")
