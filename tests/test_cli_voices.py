@@ -12,7 +12,7 @@ import stat
 import sys
 from collections.abc import MutableMapping
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn, cast, override
+from typing import TYPE_CHECKING, Literal, NoReturn, cast, override
 
 import pytest
 
@@ -3302,3 +3302,233 @@ def test_counted_self_takes_no_cross_host_score_once_a_measured_host_is_the_seed
 
     assert counted == pc
     assert held == [(phone, "made on phone, no cross-host measurement yet")]
+
+
+def test_apply_names_only_above_threshold_and_margin_and_never_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    second = scanned(calls, "call2", [axis(1), axis(3)], monkeypatch)
+    for turns, person in [(first, "Bob"), (second, "Carol")]:
+        named = runner.invoke(app, ["voices", "name", str(turns), "Speaker 1", person])
+        assert named.exit_code == 0, named.output
+    # Bob and Carol score 0 against each other, so T is the 0.60 floor.
+    calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
+    assert calibrated.exit_code == 0, calibrated.output
+    target = stage(calls, "call4", 4)
+    # Bob's voice; one near Bob's; one halfway between Bob and Carol; nobody's.
+    near, between = blend((0, 1.0), (7, 0.3)), blend((0, 1.0), (1, 1.0))
+    swap(monkeypatch, hearing([axis(0), near, between, axis(9)]))
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    md = target.with_name("call4.md").read_text(encoding="utf-8")
+    shown = {line.split("**")[1] for line in md.splitlines() if line.startswith("**")}
+    assert shown == {"Bob", "Speaker 2", "Speaker 3", "Speaker 4"}
+    stored = speakers_of(target)
+    decided = {
+        label: cast("dict[str, object]", record["match"])["decision"]
+        for label, record in stored.items()
+    }
+    assert decided == {
+        "Speaker 1": "named",
+        "Speaker 2": "taken",
+        "Speaker 3": "within_margin",
+        "Speaker 4": "below_threshold",
+    }
+    assert stored["Speaker 1"]["centroid"] is None
+
+
+def test_apply_with_no_calibration_decides_uncalibrated_and_leaves_turns_and_md_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    named = runner.invoke(app, ["voices", "name", str(first), "Speaker 1", "Bob"])
+    assert named.exit_code == 0, named.output
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    before = (target.read_bytes(), target.with_name("call4.md").read_bytes())
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    stored = speakers_of(target)
+    match = cast("dict[str, object]", stored["Speaker 1"]["match"])
+    assert (match["decision"], match["name"], match["calibration"]) == ("uncalibrated", None, None)
+    assert match["scores"] == {"Bob": 1.0}
+    assert (target.read_bytes(), target.with_name("call4.md").read_bytes()) == before
+    renamed = runner.invoke(app, ["voices", "name", str(target), "Speaker 2", "Dan"])
+    assert renamed.exit_code == 0, renamed.output
+    assert "match" not in speakers_of(target)["Speaker 2"]
+
+
+def test_apply_scores_a_centroid_against_no_entry_of_its_own_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    only = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    named = runner.invoke(app, ["voices", "name", str(only), "Speaker 1", "Bob"])
+    assert named.exit_code == 0, named.output
+    calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
+    assert calibrated.exit_code == 0, calibrated.output
+    other = scanned(calls, "call3", [axis(0), axis(2)], monkeypatch)
+    # Bob's only entry is of call1: the voices file of call1 holds nobody to name.
+    result = runner.invoke(app, ["voices", "apply", str(only)])
+
+    assert result.exit_code == 0, result.output
+    match = cast("dict[str, object]", speakers_of(only)["Speaker 2"]["match"])
+    assert (match["decision"], match["scores"]) == ("no_library", {})
+    named_again = runner.invoke(app, ["voices", "apply", str(other)])
+    assert named_again.exit_code == 0, named_again.output
+    assert cast("dict[str, object]", speakers_of(other)["Speaker 1"]["match"])["name"] == "Bob"
+
+
+def test_apply_again_on_its_rendered_turns_scans_nothing_and_rewrites_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    named = runner.invoke(app, ["voices", "name", str(first), "Speaker 1", "Bob"])
+    assert named.exit_code == 0, named.output
+    calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
+    assert calibrated.exit_code == 0, calibrated.output
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    rendered = target.read_bytes()
+    stamps = [path.stat().st_mtime_ns for path in (target, target.with_name("call4.md"))]
+    swap(monkeypatch, FakeWorker(lambda _intervals: pytest.fail("a worker ran")))
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert target.read_bytes() == rendered
+    assert stamps == [path.stat().st_mtime_ns for path in (target, target.with_name("call4.md"))]
+    assert b'"Bob"' in rendered
+    assert b'"voices_named": 1' in rendered
+    decision = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])["decision"]
+    assert decision == "named"
+    shown = runner.invoke(app, ["voices", "show", str(target)])
+    assert shown.exit_code == 0, shown.output
+    assert "Speaker 1:" in shown.output
+    assert "named Bob" in shown.output
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+    assert forgot.exit_code == 0, forgot.output
+    cleared = speakers_of(target)["Speaker 1"]
+    assert "match" not in cleared
+    assert cleared["reason"] == "forgotten"
+
+
+def test_decide_never_assigns_a_self_name_on_a_merged_call_though_it_scores_best_against_it() -> (
+    None
+):
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        DIMENSION,
+        VoicesAudio,
+        VoicesFile,
+        VoicesMic,
+        VoicesSpeaker,
+        decide,
+        model_key,
+    )
+
+    seeds = _seeds()
+    record = VoicesSpeaker(
+        label="Speaker 1",
+        segments=15,
+        seconds=20.0,
+        split_half=None,
+        centroid=seeds[0].vector,
+        reason=None,
+        intervals=[(0.0, 1.0)],
+    )
+    mic = VoicesMic(label="Me", segments=15, seconds=20.0, entry=None, reason=None)
+    stored = VoicesFile(
+        schema_version=1,
+        model=model_key(),
+        package="scribe",
+        dimension=DIMENSION,
+        device="none",
+        audio=VoicesAudio(ref="a.mp3", sha256="f" * 64),
+        turns_fingerprint="0" * 64,
+        speakers=[record],
+        mic=mic,
+    )
+    calibration = ("calibration.x.json", _calibration(0.6))
+
+    merged = decide(stored, seeds, calibration, ["Speaker 1"])[0]
+    solo = decide(stored.model_copy(update={"mic": None}), seeds, calibration, ["Speaker 1"])[0]
+
+    assert merged.match is not None
+    assert (merged.match.decision, merged.centroid is None) == ("excluded", False)
+    assert merged.match.scores["Me"] > 0.9
+    assert solo.match is not None
+    assert (solo.match.decision, solo.match.name) == ("named", "Me")
+
+
+def test_decide_names_no_label_with_a_name_this_file_or_its_turns_hold_and_says_why() -> None:
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        DIMENSION,
+        VoicesAudio,
+        VoicesFile,
+        VoicesNamed,
+        VoicesSpeaker,
+        decide,
+        model_key,
+    )
+
+    people = [
+        _self_entry(axis(i), "mac", "2026-01-01T00:00:00Z", str(i + 1)).model_copy(
+            update={"kind": "named", "name": name}
+        )
+        for i, name in enumerate(["Bob", "Carol"])
+    ]
+    held = VoicesNamed(name="Bob", by="enrolled", entry="b.json")
+    # Speaker 1 holds Bob; Speaker 2 is Bob's voice; Speaker 3 is Carol's, a turn label already.
+    rows: list[tuple[list[float] | None, Literal["thin", "named", "forgotten"] | None]] = [
+        (None, "named"),
+        (axis(0), None),
+        (axis(1), None),
+        (None, "thin"),
+        (None, "forgotten"),
+    ]
+    stored = VoicesFile(
+        schema_version=1,
+        model=model_key(),
+        package="scribe",
+        dimension=DIMENSION,
+        device="none",
+        audio=VoicesAudio(ref="a.mp3", sha256="f" * 64),
+        turns_fingerprint="0" * 64,
+        speakers=[
+            VoicesSpeaker(
+                label=f"Speaker {number}",
+                segments=15,
+                seconds=20.0,
+                split_half=None,
+                centroid=centroid,
+                reason=reason,
+                intervals=[(0.0, 1.0)],
+                named=held if number == 1 else None,
+            )
+            for number, (centroid, reason) in enumerate(rows, start=1)
+        ],
+    )
+    labels = ["Bob", "Speaker 2", "Speaker 3", "Carol", "Speaker 4", "Speaker 5"]
+
+    decided = decide(stored, people, ("calibration.x.json", _calibration(0.6)), labels)
+
+    assert [(each.match and each.match.decision, each.named) for each in decided] == [
+        ("enrolled", held),
+        ("taken", None),
+        ("excluded", None),
+        ("thin", None),
+        ("cleared", None),
+    ]
