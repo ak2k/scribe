@@ -113,7 +113,6 @@ from scribe.turns import (
 )
 from scribe.vocab import TermsFile
 from scribe.voices import (
-    FORGET_CUT,
     Calibration,
     CalibrationInputs,
     CalibrationKinds,
@@ -126,14 +125,19 @@ from scribe.voices import (
     VoicesNamed,
     VoiceSource,
     align,
+    calibration_in_use,
     calibration_name,
     certain_impostor_pairs,
     companion,
+    count_self,
+    counted_self,
+    cross_host_scores,
     current_entries,
     display_names,
     entry_file_name,
     fits,
     fold,
+    forget_cut,
     genuine_scores,
     is_conflict_copy,
     is_current,
@@ -153,6 +157,8 @@ from scribe.voices import (
     proxy_cut,
     proxy_impostor_pairs,
     read_entries,
+    require_finite,
+    self_prototype,
     speaker_number,
     speaker_record,
     stats,
@@ -3506,12 +3512,21 @@ def _voices_files(folders: Sequence[Path]) -> tuple[list[Path], list[Path]]:
     return found, left
 
 
+def _calibration_in_use(library: Path, *, strict: bool = False) -> Calibration | None:
+    """Return the calibration every decision uses, None when the library holds none.
+
+    Strict, a calibration file that cannot be read or parsed is refused, not skipped.
+    """
+    found = calibration_in_use(library, None if strict else _warn)
+    return None if found is None else found[1]
+
+
 # A forgotten name's unit mean and vectors per model key and vector length.
 type _Cuts = Mapping[tuple[str, int], tuple[Sequence[float] | None, Sequence[list[float]]]]
 
 
-def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None) -> bool:
-    """Whether a stored centroid is cleared: any one when `cuts` is None, else one at FORGET_CUT.
+def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None, cut: float) -> bool:
+    """Whether a stored centroid is cleared: any one when `cuts` is None, else one at `cut`.
 
     A copy of one of the vectors is cleared too: the mean of several can score it lower.
     """
@@ -3522,18 +3537,21 @@ def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None) -> bo
     prototype, vectors = cuts.get((model, len(centroid)), (None, ()))
     if centroid in vectors:
         return True
-    return prototype is not None and math.sumprod(prototype, centroid) >= FORGET_CUT
+    return prototype is not None and math.sumprod(prototype, centroid) >= cut
 
 
 def _clear_centroids(
     files: Sequence[Path],
     reason: Literal["forgotten", "purged"],
     cuts: _Cuts | None,
+    calibration: Calibration | None,
     folded: str | None = None,
 ) -> int:
     """Null each centroid `_forgets` picks in `files`; return how many it nulled.
 
-    A record named as `folded` is marked with `reason` too, and names nobody after.
+    The cut is `forget_cut` of `calibration` in a file of its model, else of None: T is a
+    score of that model alone. A record named as `folded` is marked with `reason` too, and
+    names nobody after.
     Clearing all, a file that does not parse is one stderr line and is skipped.
 
     Raises:
@@ -3552,9 +3570,11 @@ def _clear_centroids(
                 raise InputValidationError(f"{path} is not a voices file: {exc}") from exc
             _warn(f"voices forget: skipped {path}: {exc}")
             continue
+        mine = calibration is not None and calibration.model == stored.model
+        cut = forget_cut(calibration if mine else None)
         speakers = [
             speaker.model_copy(update={"centroid": None, "reason": reason, "named": None})
-            if _forgets(speaker.centroid, stored.model, cuts)
+            if _forgets(speaker.centroid, stored.model, cuts, cut)
             or (speaker.named is not None and fold(speaker.named.name) == folded)
             else speaker
             for speaker in stored.speakers
@@ -3626,7 +3646,7 @@ def voices_forget(
             for path in left:
                 path.unlink(missing_ok=True)
             if name is None:
-                cleared = _clear_centroids(files, "purged", None)
+                cleared = _clear_centroids(files, "purged", None, None)
                 _warn(f"voices forget: cleared {cleared} centroids")
                 return
             folded = fold(name.strip())
@@ -3642,7 +3662,9 @@ def voices_forget(
                 key: (unit_mean(list(averaged.values())), every)
                 for key, (averaged, every) in grouped.items()
             }
-            cleared = _clear_centroids(files, "forgotten", cuts, folded)
+            # A skipped file could hold a lower T, and a rerun lacks the entries deleted here.
+            calibration = _calibration_in_use(library, strict=True)
+            cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
             for path in paths:
                 path.unlink()
             deleted = len(paths)
@@ -3658,7 +3680,9 @@ def voices_forget(
 def voices_list() -> None:
     """Print one line per name in the library: its entries and seconds of speech."""
     try:
-        entries = current_entries(read_entries(library_dir(os.environ), _warn))
+        library = library_dir(os.environ)
+        entries = current_entries(read_entries(library, _warn))
+        held = counted_self(entries, _calibration_in_use(library))[1]
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
     named: list[VoiceEntry] = []
@@ -3677,7 +3701,11 @@ def voices_list() -> None:
             mine = [entry for entry in of_kind if fold(entry.name) == folded]
             noun = "entry" if len(mine) == 1 else "entries"
             seconds = sum(entry.seconds for entry in mine)
-            typer.echo(f"{shown[folded]}{suffix}: {len(mine)} {noun}, {seconds:.1f} s of speech")
+            line = f"{shown[folded]}{suffix}: {len(mine)} {noun}, {seconds:.1f} s of speech"
+            reasons = [why for entry, why in held if any(entry is each for each in mine)]
+            for why in dict.fromkeys(reasons):
+                line += f"; {reasons.count(why)} held: {why}"
+            typer.echo(line)
 
 
 _SHOWN_WORDS = 12
@@ -3738,7 +3766,7 @@ def voices_calibrate(
         ..., metavar="FOLDER...", help="A folder whose voices files are read."
     ),
 ) -> None:
-    """Write the threshold T and margin M from the library's named entries and the voices files.
+    """Write the threshold T and margin M from the library's entries and the voices files.
 
     T is 0.02 above the highest impostor score used, never below 0.60 under 200 certain
     impostor pairs, and 0.60 with none used. Certain pairs are used; with none, pairs of one
@@ -3746,16 +3774,18 @@ def voices_calibrate(
     genuine pairs, then the 5th percentile genuine margin, never below 0. M stays 0.05 while
     fewer than 2 entries have a margin: an entry has one when its name and another name both
     have entries of other recordings. The file is written once into the library, and the one
-    with most certain pairs is used.
+    with most certain pairs is used. The self entries are counted with the new T: the seed
+    host's counted ones join the genuine pairs, their prototype's scores against the voices
+    files that have a mic record are the echo, and each other host's scores against it are
+    cross_host_self.
     """
     try:
         for folder in folders:
             if not is_folder(folder):
                 raise InputValidationError(f"{folder} is not a folder")
         library = library_dir(os.environ)
-        entries = [
-            entry for entry in current_entries(read_entries(library, _warn)) if is_named(entry)
-        ]
+        everyone = current_entries(read_entries(library, _warn))
+        entries = [entry for entry in everyone if is_named(entry)]
         files: list[VoicesFile] = []
         # A file named twice, by a repeated folder or a link, would weigh twice in the median.
         seen: set[tuple[int, int]] = set()
@@ -3777,17 +3807,30 @@ def voices_calibrate(
             files.append(stored)
         certain = certain_impostor_pairs(entries)
         proxies = proxy_impostor_pairs(files)
-        pairs, margins = genuine_scores(entries)
         # An overflowed score counts as a pair, though no statistic of the file need show it.
-        if not all(map(math.isfinite, [*certain, *proxies, *pairs, *margins])):
-            raise InputValidationError(
-                "cannot calibrate from a stored vector: a score is not a finite number"
-            )
+        require_finite([*certain, *proxies])
         cut = proxy_cut(files)
         # Over-split speakers read as impostors that are not; with a certain pair, none is used.
         used = certain or [score for score in proxies if cut is None or score <= cut]
         dropped = 0 if certain else len(proxies) - len(used)
         top, ruled = threshold(certain, used)
+        # T uses no self entry. No cross-host measurement precedes this file: only home ones count.
+        counted = count_self(everyone, top, ())[0]
+        pairs, margins = genuine_scores(entries, counted)
+        prototype = self_prototype(counted) if counted else None
+        echo = (
+            []
+            if prototype is None
+            else [
+                math.sumprod(prototype, speaker.centroid)
+                for stored in files
+                if stored.mic is not None
+                for speaker in stored.speakers
+                if speaker.centroid is not None
+            ]
+        )
+        elsewhere = cross_host_scores(everyone, counted)
+        require_finite([*pairs, *margins, *echo])
         spread, percentile = margin(pairs, margins)
         made_at = now()
         calibration = Calibration(
@@ -3804,11 +3847,12 @@ def voices_calibrate(
                 proxy_impostor=stats(proxies),
                 certain_genuine=stats(pairs),
                 margin=stats(margins),
-                echo=stats([]),
+                echo=stats(echo),
             ),
             proxy_dropped=dropped,
-            cross_host_self={},
-            inputs=CalibrationInputs(voices_files=len(files), entries=len(entries)),
+            cross_host_self=elsewhere,
+            # The entries that make pairs; cross_host_self counts the ones it scores.
+            inputs=CalibrationInputs(voices_files=len(files), entries=len(entries) + len(counted)),
         )
         text = calibration.model_dump_json(indent=2) + "\n"
         written = calibration_name(made_at, text)

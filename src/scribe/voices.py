@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 
 from scribe.attendees import looks_like_label
 from scribe.attribution import unit
@@ -23,7 +23,7 @@ from scribe.diarizer import DIMENSION, MODEL, REVISION
 from scribe.errors import AppError, InputValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from scribe.schema import Turn, Word
 
@@ -449,6 +449,17 @@ def is_temporary(name: str) -> bool:
     return _TEMPORARY.fullmatch(name) is not None
 
 
+def skipped_reason(exc: AppError | ValueError) -> str:
+    """Return on one line why a file was skipped, quoting none of the values it holds."""
+    if not isinstance(exc, ValidationError):
+        return " ".join(line.strip() for line in str(exc).splitlines() if line.strip())
+    found = exc.errors(include_url=False, include_context=False, include_input=False)
+    return "; ".join(
+        f"{'.'.join(map(str, error['loc']))}: {error['msg']}" if error["loc"] else error["msg"]
+        for error in found
+    )
+
+
 def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
     """Return the library's entries with their file names, one per (kind, name, recording, model).
 
@@ -464,7 +475,7 @@ def read_entries(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, V
             entry = VoiceEntry.model_validate_json(read_regular_bytes(path, "the entry"))
         # ValueError covers pydantic's ValidationError.
         except (AppError, ValueError) as exc:
-            warn(f"voices: skipped {path.name}: {exc}")
+            warn(f"voices: skipped {path.name}: {skipped_reason(exc)}")
             continue
         key = (entry.kind, fold(entry.name), entry.source.audio_sha256, entry.model)
         held = kept.get(key)
@@ -623,8 +634,20 @@ class Calibration(BaseModel):
     inputs: CalibrationInputs
 
 
+def require_finite(scores: Sequence[float]) -> None:
+    """Raise InputValidationError when a score is not a finite number."""
+    if not all(map(math.isfinite, scores)):
+        raise InputValidationError(
+            "cannot calibrate from a stored vector: a score is not a finite number"
+        )
+
+
 def stats(scores: Sequence[float]) -> Stats:
-    """Return the count of `scores` and, from the nearest rank, p50, p90, p99 and the maximum."""
+    """Return the count of `scores` and, from the nearest rank, p50, p90, p99 and the maximum.
+
+    A score that is not finite is refused: it counts, though no rank need show it.
+    """
+    require_finite(scores)
     ordered = sorted(scores)
 
     def rank(percent: int) -> float | None:
@@ -669,14 +692,25 @@ def proxy_cut(files: Sequence[VoicesFile]) -> float | None:
     return statistics.median(halves) if halves else None
 
 
-def genuine_scores(entries: Sequence[VoiceEntry]) -> tuple[list[float], list[float]]:
-    """Return the pair scores and the margins of the named entries of one name.
+def genuine_scores(
+    entries: Sequence[VoiceEntry], counted: Sequence[VoiceEntry] = ()
+) -> tuple[list[float], list[float]]:
+    """Return the pair scores and the margins of the named entries of one name, and `counted`.
 
     A pair is two entries of one name from two recordings. An entry's margin is its score
     against its name's prototype minus its best score against another name's, each
-    prototype built without the entry's recording.
+    prototype built without the entry's recording. `counted` are the seed host's counted
+    self entries; they count as entries of their name. A recording counts once per name and
+    model, as the first of its entries, as in `prototypes`. A name only `counted` holds is the
+    operator's: in its entries' margins another such name is no other name.
     """
-    named = [entry for entry in entries if is_named(entry)]
+    selves = {fold(entry.name) for entry in counted} - {
+        fold(entry.name) for entry in entries if is_named(entry)
+    }
+    voices: dict[tuple[str, str, str], VoiceEntry] = {}
+    for entry in [*(entry for entry in entries if is_named(entry)), *counted]:
+        voices.setdefault((fold(entry.name), entry.source.audio_sha256, entry.model), entry)
+    named = list(voices.values())
     pairs = [
         math.sumprod(one.vector, other.vector)
         for at, one in enumerate(named)
@@ -689,6 +723,8 @@ def genuine_scores(entries: Sequence[VoiceEntry]) -> tuple[list[float], list[flo
         apart = [held for held in named if held.source.audio_sha256 != entry.source.audio_sha256]
         means = prototypes(apart)
         own = means.pop(fold(entry.name), None)
+        if fold(entry.name) in selves:
+            means = {name: mean for name, mean in means.items() if name not in selves}
         if own is None or not means:
             continue
         margins.append(
@@ -724,12 +760,18 @@ def calibration_name(made_at: str, text: str) -> str:
     return f"calibration.{stamp}.{hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]}.json"
 
 
-def calibration_in_use(folder: Path, warn: Callable[[str], None]) -> tuple[str, Calibration] | None:
+def calibration_in_use(
+    folder: Path, warn: Callable[[str], None] | None
+) -> tuple[str, Calibration] | None:
     """Return the file name and calibration of this model that every decision uses, or None.
 
     Of the files named as `calibration_name` names one, the one with the most certain
     pairs; a tie goes to the later made_at, then the file name. The newest does not win on
-    its own: a host that cannot read half the folder writes a thinner file.
+    its own: a host that cannot read half the folder writes a thinner file. A file that
+    does not parse is one `warn` line and is skipped, or with no `warn` refused.
+
+    Raises:
+        InputValidationError: With no `warn`, a calibration file cannot be read or parsed.
     """
     found: list[tuple[str, Calibration]] = []
     for path in sorted(folder.iterdir()):
@@ -738,12 +780,133 @@ def calibration_in_use(folder: Path, warn: Callable[[str], None]) -> tuple[str, 
         try:
             held = Calibration.model_validate_json(read_regular_bytes(path, "the calibration"))
         except (AppError, ValueError) as exc:
-            # A pydantic report is multi-line, and a skipped file is one warn line.
-            reason = " ".join(line.strip() for line in str(exc).splitlines() if line.strip())
-            warn(f"voices: skipped {path.name}: {reason}")
+            if warn is None:
+                raise InputValidationError(f"cannot read {path}: {skipped_reason(exc)}") from exc
+            warn(f"voices: skipped {path.name}: {skipped_reason(exc)}")
             continue
         if held.model == model_key():
             found.append((path.name, held))
     return max(
         found, key=lambda pair: (pair[1].certain_pairs, pair[1].made_at, pair[0]), default=None
     )
+
+
+# The home entries that must agree before any self entry counts.
+SELF_SEEDS = 3
+
+
+def forget_cut(calibration: Calibration | None) -> float:
+    """Return the score at or above which `forget` clears a stored centroid.
+
+    FORGET_CUT, or the calibration's T when that is lower, so a forget still clears every
+    centroid at or above T.
+    """
+    return FORGET_CUT if calibration is None else min(FORGET_CUT, calibration.T)
+
+
+def _self_order(entry: VoiceEntry) -> tuple[str, str]:
+    return entry.enrolled_at, entry.source.audio_sha256
+
+
+def self_prototype(counted: Sequence[VoiceEntry]) -> tuple[float, ...]:
+    """Return the unit mean of `counted`, self entries that count, at least one.
+
+    Raises:
+        InputValidationError: Their mean has no direction, so nothing scores against it.
+    """
+    prototype = unit_mean([entry.vector for entry in counted])
+    if prototype is None:
+        raise InputValidationError(
+            "cannot calibrate from a stored vector: the counted self entries have no mean direction"
+        )
+    return prototype
+
+
+def count_self(
+    entries: Sequence[VoiceEntry], cut: float | None, measured: Collection[str]
+) -> tuple[list[VoiceEntry], list[tuple[VoiceEntry, str]]]:
+    """Return the self entries of `entries` that count and, per held one, its reason.
+
+    `cut` is T, None with no calibration; `measured` are the hosts whose entries a
+    calibration measured against the seed host's. The seed host is the host of the earliest
+    self entry, by enrolled_at then recording; its entries are the home entries.
+
+    Raises:
+        InputValidationError: A score it compares with `cut` is not a finite number, or
+            the counted entries' mean has no direction.
+    """
+    selves = sorted((entry for entry in entries if not is_named(entry)), key=_self_order)
+    if cut is None:
+        return [], [(entry, "uncalibrated") for entry in selves]
+    if not selves:
+        return [], []
+    seed = selves[0].host
+    home = [entry for entry in selves if entry.host == seed]
+    if len(home) < SELF_SEEDS:
+        return [], [(entry, f"seeding: {len(home)} of {SELF_SEEDS}") for entry in selves]
+    first = home[:SELF_SEEDS]
+    agreement = [
+        math.sumprod(one.vector, other.vector)
+        for at, one in enumerate(first)
+        for other in first[at + 1 :]
+    ]
+    # A nan is never below the cut, and min() keeps the one it meets first.
+    require_finite(agreement)
+    lowest = min(agreement)
+    if lowest < cut:
+        why = f"the first {SELF_SEEDS} disagree (lowest pair {lowest:.2f})"
+        return [], [(entry, why) for entry in selves]
+    counted = list(first)
+    held: list[tuple[VoiceEntry, str]] = []
+    for entry in selves:
+        if any(entry is one for one in first):
+            continue
+        if entry.host != seed and entry.host not in measured:
+            held.append((entry, f"made on {entry.host}, no cross-host measurement yet"))
+            continue
+        score = math.sumprod(self_prototype(counted), entry.vector)
+        require_finite([score])
+        if score >= cut:
+            counted.append(entry)
+        else:
+            held.append((entry, f"below T against the self prototype ({score:.2f})"))
+    return counted, held
+
+
+def counted_self(
+    entries: Sequence[VoiceEntry], calibration: Calibration | None
+) -> tuple[list[VoiceEntry], list[tuple[VoiceEntry, str]]]:
+    """Return the self entries that count under `calibration` and, per held one, its reason.
+
+    cross_host_self holds no score of the seed host it measured against: when the seed host
+    is one of its hosts now, every score is against another prototype, and none is taken.
+    """
+    if calibration is None:
+        return count_self(entries, None, ())
+    measured = calibration.cross_host_self
+    earliest = min(
+        (entry for entry in entries if not is_named(entry)), key=_self_order, default=None
+    )
+    if earliest is not None and earliest.host in measured:
+        measured = {}
+    return count_self(entries, calibration.T, measured)
+
+
+def cross_host_scores(
+    entries: Sequence[VoiceEntry], counted: Sequence[VoiceEntry]
+) -> dict[str, Stats]:
+    """Return, per other host, the stats of its self entries' scores against `counted`'s mean.
+
+    Raises:
+        InputValidationError: `counted`'s mean has no direction.
+    """
+    if not counted:
+        return {}
+    prototype = self_prototype(counted)
+    seed = counted[0].host
+    scores: dict[str, list[float]] = {}
+    for entry in entries:
+        if is_named(entry) or entry.host == seed:
+            continue
+        scores.setdefault(entry.host, []).append(math.sumprod(prototype, entry.vector))
+    return {host: stats(found) for host, found in scores.items()}
