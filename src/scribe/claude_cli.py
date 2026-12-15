@@ -291,9 +291,16 @@ class ClaudeCliBackend:
             or payload.get("is_error") is True
             or not isinstance(result, str)
         ):
+            # An error reply's `result` is the CLI's own text ("Not logged in"),
+            # often with an empty stderr. Any other reply's is model output,
+            # which can echo the transcript, so it never reaches a message.
+            cause = ""
+            if payload.get("is_error") is True and isinstance(result, str):
+                cause = " ".join(result[:_STDERR_EXCERPT_CHARS].split())
+            detail = " ".join(part for part in (cause, excerpt) if part)
             raise ExternalServiceError(
                 f"claude -p exited {completed.returncode} with subtype "
-                f"{payload.get('subtype')!r}: {excerpt}"
+                f"{payload.get('subtype')!r}: {detail}"
             )
         stop_reason = payload.get("stop_reason")
         return Completion(
