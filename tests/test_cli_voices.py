@@ -3887,3 +3887,26 @@ def test_readme_says_what_apply_decides_and_leaves_with_no_calibration() -> None
         "a label keeps its own while another label of the turns already reads as its name",
     ):
         assert text in flat
+
+
+def test_apply_rescans_a_voices_file_its_turns_changed_since(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    assert runner.invoke(app, ["voices", "name", str(first), "Speaker 1", "Bob"]).exit_code == 0
+    assert runner.invoke(app, ["voices", "calibrate", str(calls)]).exit_code == 0
+    target = scanned(calls, "call4", [axis(9), axis(8)], monkeypatch)
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(target.read_bytes()))
+    data["turns"][0]["end"] = cast("float", data["turns"][0]["end"]) - 0.01
+    target.write_text(json.dumps(data), encoding="utf-8")
+    # The voices file holds the old voices; only a rescan hears Bob as Speaker 1.
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
+    assert (match["decision"], match["name"]) == ("named", "Bob")
+    assert runner.invoke(app, ["voices", "show", str(target)]).exit_code == 0
