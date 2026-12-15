@@ -3523,23 +3523,25 @@ def _calibration_in_use(library: Path, *, strict: bool = False) -> Calibration |
     return None if found is None else found[1]
 
 
-# A forgotten name's unit mean and vectors per model key and vector length.
-type _Cuts = Mapping[tuple[str, int], tuple[Sequence[float] | None, Sequence[list[float]]]]
+# A forgotten name's unit means and vectors per model key and vector length: the mean of all
+# its entries and, of a self name, the mean of its counted self entries too.
+type _Cuts = Mapping[tuple[str, int], tuple[Sequence[Sequence[float]], Sequence[list[float]]]]
 
 
 def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None, cut: float) -> bool:
     """Whether a stored centroid is cleared: any one when `cuts` is None, else one at `cut`.
 
-    A copy of one of the vectors is cleared too: the mean of several can score it lower.
+    A copy of one of the vectors is cleared too: the mean of several can score it lower, and
+    held self entries can pull the mean of all away from the counted ones.
     """
     if centroid is None:
         return False
     if cuts is None:
         return True
-    prototype, vectors = cuts.get((model, len(centroid)), (None, ()))
+    means, vectors = cuts.get((model, len(centroid)), ((), ()))
     if centroid in vectors:
         return True
-    return prototype is not None and math.sumprod(prototype, centroid) >= cut
+    return any(math.sumprod(mean, centroid) >= cut for mean in means)
 
 
 def _clear_centroids(
@@ -3660,12 +3662,28 @@ def voices_forget(
                 every.append(entry.vector)
                 # An entry and its conflict copies of one length are one enrollment in the mean.
                 averaged.setdefault(entry.source.audio_sha256, entry.vector)
-            cuts = {
-                key: (unit_mean(list(averaged.values())), every)
-                for key, (averaged, every) in grouped.items()
-            }
             # A skipped file could hold a lower T, and a rerun lacks the entries deleted here.
             calibration = _calibration_in_use(library, strict=True)
+            means = {
+                key: [mean] if (mean := unit_mean(list(averaged.values()))) is not None else []
+                for key, (averaged, _) in grouped.items()
+            }
+            # `found` holds no kind: the name's self entries come from a second, silent read.
+            current = current_entries(read_entries(library, lambda _: None))
+            if any(entry.kind == "self" and fold(entry.name) == folded for entry in current):
+                by_key: dict[tuple[str, int], list[VoiceEntry]] = {}
+                try:
+                    for entry in counted_self(current, calibration)[0]:
+                        if fold(entry.name) == folded:
+                            by_key.setdefault((entry.model, len(entry.vector)), []).append(entry)
+                    selves = {key: self_prototype(mine) for key, mine in by_key.items()}
+                # Self entries that cannot be counted leave the mean of all, as none counted would.
+                except InputValidationError:
+                    selves = {}
+                for key, prototype in selves.items():
+                    if key in means:
+                        means[key].append(prototype)
+            cuts = {key: (means[key], every) for key, (_, every) in grouped.items()}
             cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
             for path in paths:
                 path.unlink()

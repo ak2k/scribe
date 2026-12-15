@@ -3133,6 +3133,36 @@ def test_forget_of_a_self_name_clears_a_centroid_at_the_cut_against_the_counted_
     assert speakers["Speaker 2"]["reason"] is None
 
 
+def test_forget_of_a_self_name_deletes_its_entries_when_a_seed_pair_score_is_not_a_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        calibration_name,
+        entry_file_name,
+        model_key,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    # The first pair scores nan, so no self entry can be counted.
+    vectors = [[1e200, 1e200] + [0.0] * 254, [1e200, -1e200] + [0.0] * 254, axis(2)]
+    for entry, vector in zip(_seeds(), vectors, strict=True):
+        name = entry_file_name(entry.name, entry.source.audio_sha256, entry.model, "self")
+        (voices / name).write_text(entry.model_copy(update={"vector": vector}).model_dump_json())
+    low = _calibration(0.6).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
+    turns = scanned(calls, "a", [axis(2), axis(9)], monkeypatch)
+
+    result = runner.invoke(app, ["voices", "forget", "Me", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert not list(voices.glob("*.voice.json"))
+    speakers = speakers_of(turns)
+    assert speakers["Speaker 1"]["reason"] == "forgotten"
+    assert speakers["Speaker 2"]["reason"] is None
+
+
 def test_list_warns_of_a_calibration_or_entry_it_skips_without_quoting_their_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
