@@ -426,7 +426,8 @@ done), 2 before
 any step when a transcript or merged path it would write is a directory, a
 recording or the other's path, and otherwise with the exit code of the step
 that failed. A publish that fails for another reason
-is logged, and the steps go on with the files where they are.
+is logged, and the steps go on with the files where they are. A redo renders again the
+`.merged.srt` and `.merged.vtt` files that already exist.
 Point the Recorders at a local folder and name the synced one (Google Drive,
 say) in the script's `PUBLISH_TO`: a sync client watching the folder a
 recording grows in uploads partial copies of it over and over during the call.
@@ -492,8 +493,8 @@ transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless
 pair whose publish failed is still tried again at every sweep. Before it
 writes that line, `call-finish` removes an earlier recording's `.merged.json` and
-the `turns` files it wrote from it; an `.srt` or `.vtt` file, which it never
-writes, stays. When the mic file changes while `call-finish` transcribes it, `call-finish`
+the `turns` files it wrote from it; an `.srt` or `.vtt` file, which a call with
+no words never renders, stays. When the mic file changes while `call-finish` transcribes it, `call-finish`
 merges nothing and exits 1, so the next sweep finds the call due and runs it again. Once a pair
 whose publish failed has
 published and its `call-finish` has succeeded, the `.transcript.json`,

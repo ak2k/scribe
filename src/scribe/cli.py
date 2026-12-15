@@ -4041,6 +4041,7 @@ def call_finish_command(
     call-sweep reads that file as a published call finished, and still retries a
     wordless pair whose publish failed. Before that line is written, an earlier
     recording's merged.json and the turns files call-finish wrote from it are removed.
+    A redo renders again the ".merged.srt" and ".merged.vtt" files that already exist.
     When the mic stem's inode, size or mtime differs after the app transcribe from what it
     was before the mic transcribe, or the mic stem cannot be looked at, nothing is merged,
     one line says so, and the command exits 1: call-sweep then finds the call due again.
@@ -4099,7 +4100,18 @@ def call_finish_command(
     if note is not None:
         _mark_wordless_call(note, mic_path, app_path)
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
-    _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
+    merged = mic_path.with_suffix(".merged.json")
+    # A caption an earlier `turns --format srt` or `--format vtt` wrote from an old merge holds
+    # its words, so a redo renders it again; one that is absent is not created.
+    formats = [
+        *_DEFAULT_FORMATS,
+        *(
+            fmt
+            for fmt in (Format.srt, Format.vtt)
+            if merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}").is_file()
+        ),
+    ]
+    _call_with_defaults(turns, input_path=merged, formats=formats)
 
 
 _WORDLESS_NOTE = b"Neither side of this call has words, so there is nothing to merge.\n"
@@ -4133,8 +4145,8 @@ def _mark_wordless_call(note: Path, mic_path: Path, app_path: Path) -> None:
     A call with no words never gets a merged.json or turns, so without this file call-sweep
     would finish it again at every stop for the length of a receipt. The merged.json and the
     files call-finish's turns wrote from it go first: an earlier recording's words are in them.
-    A caption file stays, since call-finish never writes one. Either transcript unreadable, or
-    one of those files that cannot go, leaves it to merge to report.
+    A caption file stays, since a call with no words never renders one. Either transcript
+    unreadable, or one of those files that cannot go, leaves it to merge to report.
     """
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
