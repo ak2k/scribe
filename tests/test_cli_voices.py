@@ -4069,3 +4069,37 @@ def test_forget_leaves_a_voices_file_stale_for_turns_changed_since_its_scan(
 
     assert shown.exit_code == 2
     assert f"scribe: {target} changed since its scan" in shown.output
+
+
+@pytest.mark.parametrize("changed", ["turns", "voices"])
+def test_apply_refuses_turns_or_a_voices_file_changed_while_it_read_the_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    from scribe.voices import read_entries  # noqa: PLC0415 - see above
+
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = scanned(calls, "call4", [axis(0), axis(9)], monkeypatch)
+    edited = target if changed == "turns" else voices_path(target)
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(edited.read_bytes()))
+    if changed == "turns":
+        for turn in data["turns"]:
+            if turn["speaker"] == "Speaker 2":
+                turn["speaker"] = "Carol"
+    else:
+        for record in data["speakers"]:
+            record.update({"centroid": None, "reason": "purged"})
+    text = json.dumps(data, indent=2) + "\n"
+
+    def racing(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
+        edited.write_text(text, encoding="utf-8")
+        return read_entries(folder, warn)
+
+    monkeypatch.setattr("scribe.cli.read_entries", racing)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert edited.read_text(encoding="utf-8") == text
+    assert result.exit_code == 2
+    assert "changed while apply read it; run it again" in result.output

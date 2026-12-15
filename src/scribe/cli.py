@@ -3340,9 +3340,14 @@ def voices_apply(
         calibration = calibration_in_use(folder, _warn)
         speakers = decide(stored, current_entries(held), calibration, labels, mine=mine)
         decided = stored.model_copy(update={"speakers": speakers})
-        _rewrite_voices(target, decided)
         # Shadow mode: with no calibration the turns keep their labels, an enrolled name's too.
         rendered = None if calibration is None else render(transcript, decided)
+        # A relabel, or a name or forget, while the library was read: these writes would undo it.
+        if Transcript.load(turns_path) != transcript:
+            raise InputValidationError(f"{turns_path} changed while apply read it; run it again")
+        if _read_voices(target) != stored:
+            raise InputValidationError(f"{target} changed while apply read it; run it again")
+        _rewrite_voices(target, decided)
         if rendered is not None and rendered != transcript:
             # The markdown first: a rerun renders only while turns.json is not yet rendered.
             _write_artifact(companion(turns_path, ".md"), to_markdown(rendered))
