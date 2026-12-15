@@ -3793,3 +3793,51 @@ def test_apply_with_no_calibration_writes_no_enrolled_name_into_turns_or_md(
     assert (first.read_bytes(), first.with_name("call1.md").read_bytes()) == before
     match = cast("dict[str, object]", speakers_of(first)["Speaker 1"]["match"])
     assert (match["decision"], match["calibration"]) == ("enrolled", None)
+
+
+def test_apply_renders_no_name_that_another_speakers_turns_already_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    assert runner.invoke(app, ["voices", "name", str(first), "Speaker 1", "Carol"]).exit_code == 0
+    assert runner.invoke(app, ["voices", "calibrate", str(calls)]).exit_code == 0
+    target = stage(calls, "call5", 3)
+    data = cast("dict[str, list[dict[str, str]]]", json.loads(target.read_bytes()))
+    for turn in data["turns"]:
+        turn["speaker"] = {"Speaker 3": "Bob"}.get(turn["speaker"], turn["speaker"])
+    target.write_text(json.dumps(data), encoding="utf-8")
+    # Speaker 2 is Carol's voice; Speaker 1 is enrolled as Bob, already Speaker 3's label.
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(7)]))
+    assert runner.invoke(app, ["voices", "scan", str(target)]).exit_code == 0
+    named = runner.invoke(app, ["voices", "name", str(target), "Speaker 1", "Bob"])
+    assert named.exit_code == 0, named.output
+    bob = [turn["start"] for turn in data["turns"] if turn["speaker"] == "Bob"]
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    turns = cast("dict[str, list[dict[str, object]]]", json.loads(target.read_bytes()))["turns"]
+    assert {turn["speaker"] for turn in turns} == {"Bob", "Speaker 1", "Carol"}
+    assert [turn["start"] for turn in turns if turn["speaker"] == "Bob"] == bob
+    kept = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
+    assert (kept["decision"], kept["name"]) == ("enrolled", "Bob")
+    shown = runner.invoke(app, ["voices", "show", str(target)])
+    assert shown.exit_code == 0, shown.output
+
+
+def test_render_gives_neither_label_a_name_two_records_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import VoicesFile, VoicesNamed, render  # noqa: PLC0415 - see above
+
+    library(tmp_path, monkeypatch)
+    target = scanned(tmp_path / "Calls", "call1", [axis(0), axis(2)], monkeypatch)
+    stored = VoicesFile.model_validate_json(voices_path(target).read_text(encoding="utf-8"))
+    bob = VoicesNamed(name="Bob", by="enrolled", entry="b.json")
+    both = [each.model_copy(update={"named": bob}) for each in stored.speakers]
+
+    rendered = render(Transcript.load(target), stored.model_copy(update={"speakers": both}))
+
+    assert rendered is None

@@ -208,9 +208,17 @@ def is_conflict_copy(name: str) -> bool:
     return _CONFLICT.search(name.removesuffix(_TURNS_SUFFIX)) is not None
 
 
-def rendered_labels(stored: VoicesFile) -> dict[str, str]:
-    """Return each named record's name mapped to its label: the label a render replaced."""
-    return {each.named.name: each.label for each in stored.speakers if each.named is not None}
+def rendered_labels(stored: VoicesFile, turns: Sequence[Turn]) -> dict[str, str]:
+    """Return each named record's name mapped to its label, where no turn holds that label.
+
+    Only such a label was replaced by a render: one a turn still holds kept its own.
+    """
+    present = {turn.speaker for turn in turns}
+    return {
+        each.named.name: each.label
+        for each in stored.speakers
+        if each.named is not None and each.label not in present
+    }
 
 
 def turns_fingerprint(turns: Sequence[Turn], renamed: Mapping[str, str] | None = None) -> str:
@@ -331,14 +339,8 @@ def fits(stored: VoicesFile, turns: Sequence[Turn]) -> bool:
 
 
 def same_turns(stored: VoicesFile, turns: Sequence[Turn]) -> bool:
-    """Whether `turns` are the turns `stored` was scanned from, unchanged or rendered.
-
-    Unchanged too: a name that was already a turn label at the scan is no rendered label.
-    """
-    return stored.turns_fingerprint in {
-        turns_fingerprint(turns),
-        turns_fingerprint(turns, rendered_labels(stored)),
-    }
+    """Whether `turns` are the turns `stored` was scanned from, unchanged or rendered."""
+    return stored.turns_fingerprint == turns_fingerprint(turns, rendered_labels(stored, turns))
 
 
 # A name that is not one of these is no entry: sync conflict copies and temporaries.
@@ -1112,10 +1114,20 @@ def decide(
 def render(transcript: Transcript, record: VoicesFile) -> Transcript | None:
     """Return `transcript` with each named record's label replaced by its name; None if none is.
 
-    The engine params gain voices, the record's model key, and voices_named, the count of
-    names. A rendered transcript renders to itself.
+    A label keeps its own while another label of the turns reads, or would read, as its
+    name, so no name lands on two speakers. The engine params gain voices, the record's
+    model key, and voices_named, the count of names. A rendered transcript renders to itself.
     """
-    names = {each.label: each.named.name for each in record.speakers if each.named is not None}
+    named = {each.label: each.named.name for each in record.speakers if each.named is not None}
+    present = {turn.speaker for turn in transcript.turns}
+    readers: dict[str, set[str]] = {}
+    for label in present:
+        readers.setdefault(fold(named.get(label, label)), set()).add(label)
+    names = {
+        label: name
+        for label, name in named.items()
+        if label not in present or readers[fold(name)] == {label}
+    }
     if not names:
         return None
     turns = [
