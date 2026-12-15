@@ -3079,3 +3079,39 @@ def test_forget_deletes_no_entry_while_a_calibration_file_does_not_parse(
     assert f"cannot read {damaged}: " in result.output
     assert len(list(voices.glob("bob.*.voice.json"))) == 1
     assert speakers_of(second)["Speaker 1"]["reason"] is None
+
+
+def test_calibrate_and_list_refuse_seeds_whose_pair_score_is_not_a_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import entry_file_name, model_key  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    calls.mkdir()
+    # The first pair scores nan, which min() keeps; under two labels it is no genuine pair.
+    vectors = [[1e200, 1e200] + [0.0] * 254, [1e200, -1e200] + [0.0] * 254, axis(2)]
+    seeds = [entry.model_copy(update={"vector": vector}) for entry, vector in zip(_seeds(), vectors)]
+    seeds[1] = seeds[1].model_copy(update={"name": "Alex"})
+    for entry in seeds:
+        name = entry_file_name(entry.name, entry.source.audio_sha256, entry.model, "self")
+        (voices / name).write_text(entry.model_dump_json(), encoding="utf-8")
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: cannot calibrate from a stored vector: " in result.output
+    assert not list(voices.glob("calibration.*"))
+    low = _calibration(0.6).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / "calibration.20260101T000000Z.0000abcd.json").write_text(text, encoding="utf-8")
+    assert runner.invoke(app, ["voices", "list"]).exit_code == 2
+
+
+def test_count_self_refuses_a_later_entry_whose_score_against_the_seeds_overflows() -> None:
+    from scribe.voices import count_self  # noqa: PLC0415 - see above
+
+    fourth = _self_entry([1.7e308] * 3 + [0.0] * 253, "mac", "2026-01-04T00:00:00Z", "4")
+
+    with pytest.raises(InputValidationError, match="a score is not a finite number"):
+        count_self([*_seeds(), fourth], 0.60, ())

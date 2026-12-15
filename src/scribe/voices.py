@@ -806,6 +806,9 @@ def count_self(
     `cut` is T, None with no calibration; `measured` are the hosts whose entries a
     calibration measured against the seed host's. The seed host is the host of the earliest
     self entry, by enrolled_at then recording; its entries are the home entries.
+
+    Raises:
+        InputValidationError: A score it compares with `cut` is not a finite number.
     """
     selves = sorted(
         (entry for entry in entries if not is_named(entry)),
@@ -820,11 +823,14 @@ def count_self(
     if len(home) < SELF_SEEDS:
         return [], [(entry, f"seeding: {len(home)} of {SELF_SEEDS}") for entry in selves]
     first = home[:SELF_SEEDS]
-    lowest = min(
+    agreement = [
         math.sumprod(one.vector, other.vector)
         for at, one in enumerate(first)
         for other in first[at + 1 :]
-    )
+    ]
+    # A nan is never below the cut, and min() keeps the one it meets first.
+    require_finite(agreement)
+    lowest = min(agreement)
     if lowest < cut:
         why = f"the first {SELF_SEEDS} disagree (lowest pair {lowest:.2f})"
         return [], [(entry, why) for entry in selves]
@@ -839,6 +845,7 @@ def count_self(
         # Only a cut below -0.5 lets agreeing entries cancel out to a mean with no direction.
         prototype = unit_mean([seen.vector for seen in counted])
         score = 0.0 if prototype is None else math.sumprod(prototype, entry.vector)
+        require_finite([score])
         if score >= cut:
             counted.append(entry)
         else:
