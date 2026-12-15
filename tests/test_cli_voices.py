@@ -2871,6 +2871,26 @@ def test_calibrate_counts_the_self_entries_with_the_new_t(
     )
 
 
+def test_calibrate_leaves_a_voices_file_with_no_mic_record_out_of_the_echo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    mine = blend((0, 0.5), (5, math.sqrt(0.75)))
+    _clock(monkeypatch, "mac")
+    for name in ("c1", "c2", "c3"):
+        _enroll_me(calls, name, mine, monkeypatch)
+    # The operator's own voice in a recording with no mic side is no echo.
+    scanned(calls, "plain", [mine, axis(8)], monkeypatch)
+
+    result = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    echo = cast("dict[str, dict[str, object]]", _calibrated(voices)["kinds"])["echo"]
+    assert echo["count"] == 6
+    assert close(echo["max"], 0.5)
+
+
 def test_forget_cut_is_the_floor_or_a_lower_t() -> None:
     from scribe.voices import forget_cut  # noqa: PLC0415 - see above
 
