@@ -3943,3 +3943,36 @@ def test_apply_refuses_a_markdown_that_links_to_a_recording_and_leaves_the_recor
     assert audio.read_bytes() == recording
     assert result.exit_code == 2
     assert f"scribe: the markdown {md} is the recording {audio}" in result.output
+
+
+def test_apply_on_a_merged_call_scores_no_self_entry_of_its_mic_side_after_a_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        calibration_name,
+        entry_file_name,
+        model_key,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _clock(monkeypatch, "mac")
+    for entry in _seeds():
+        name = entry_file_name("Me", entry.source.audio_sha256, entry.model, "self")
+        (voices / name).write_text(entry.model_dump_json(), encoding="utf-8")
+    low = _calibration(0.60).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
+    first = scanned(calls, "call1", [axis(4), axis(9)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    target = stage_call(calls, "call", 1)
+    swap(monkeypatch, hearing([blend((0, 0.8), (4, 0.6)), blend((4, 1.0), (0, 0.85))]))
+    assert runner.invoke(app, ["voices", "scan", str(target)]).exit_code == 0
+    made = voices / mic_entry_name(calls, "self")
+    made.rename(voices / f"operator{made.name.removeprefix('me')}")
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
+    assert (match["decision"], match["name"]) == ("named", "Bob")

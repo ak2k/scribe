@@ -1061,7 +1061,7 @@ def decide(
     """Return `stored`'s speakers, each with the match `apply` decided and the name it takes.
 
     `entries` are the library's current-model entries; none of this recording is scored:
-    neither of `stored`'s audio nor of `mine`, the sha256 of a merged call's mic track.
+    neither of `stored`'s audio nor of `mine`, the sha256 of each track of a merged call.
     They still count toward the self entries that count. A name a record here holds, a name
     already a turn label in `labels`, and on a merged call every self name are scored and
     never assigned. Candidates take their best name by descending score then label, each
