@@ -1542,6 +1542,62 @@ def test_calibrate_run_while_name_or_forget_holds_the_library_exits_2_and_writes
     assert not list(voices.glob("calibration.*"))
 
 
+def test_name_and_forget_run_from_calibrate_read_to_its_write_exit_2_and_change_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # This module loads without scribe.voices, as its red run at the base needs.
+    from scribe.voices import read_entries, write_once  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    second = scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    reached: list[str] = []
+    during: list[tuple[str, int, str, int, str, bool]] = []
+
+    def contents() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    def race(at: str) -> None:
+        if at in reached:
+            return
+        reached.append(at)
+        before = contents()
+        named = _name(second, "Speaker 2", "Carol")
+        forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+        unchanged = contents() == before
+        during.append(
+            (at, named.exit_code, named.output, forgot.exit_code, forgot.output, unchanged)
+        )
+
+    def reading(folder: Path, warn: Callable[[str], None]) -> list[tuple[str, VoiceEntry]]:
+        held = read_entries(folder, warn)
+        # Calibrate has read the entries and has measured nothing.
+        race("read")
+        return held
+
+    def writing(folder: Path, name: str, text: str) -> bool:
+        # Calibrate has measured and has not written its file.
+        race("write")
+        return write_once(folder, name, text)
+
+    monkeypatch.setattr("scribe.cli.read_entries", reading)
+    monkeypatch.setattr("scribe.cli.write_once", writing)
+    calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    refused = (
+        f"scribe: another voices name, forget or calibrate is using {voices}; "
+        "run this again after it\n"
+    )
+    assert calibrated.exit_code == 0, calibrated.output
+    assert during == [
+        ("read", 2, refused, 2, refused, True),
+        ("write", 2, refused, 2, refused, True),
+    ], during
+    assert len(list(voices.glob("calibration.*.json"))) == 1
+
+
 def test_forget_deletes_the_temporaries_killed_writes_left_holding_a_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
