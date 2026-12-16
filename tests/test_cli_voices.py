@@ -4284,3 +4284,34 @@ def test_apply_refuses_a_speaker_whose_enrollment_stopped_before_its_voices_file
     assert voices_path(target).read_bytes() == before
     finished = _name(target, "Speaker 1", "Carol")
     assert finished.exit_code == 0, finished.output
+
+
+def test_apply_names_no_speaker_a_self_name_that_holds_a_line_break(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        calibration_name,
+        entry_file_name,
+        model_key,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _clock(monkeypatch, "mac")
+    # Self entries whose name holds a line break.
+    for entry in _seeds():
+        held = entry.model_copy(update={"name": "Bob\nLee"})
+        name = entry_file_name(held.name, held.source.audio_sha256, held.model, "self")
+        (voices / name).write_text(held.model_dump_json(), encoding="utf-8")
+    low = _calibration(0.60).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
+    target = scanned(calls, "call4", [axis(0), axis(9)], monkeypatch)
+    before = target.read_bytes()
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert target.read_bytes() == before
+    match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
+    assert (match["decision"], match["name"]) == ("excluded", None)
