@@ -1199,6 +1199,7 @@ def turns(
                 }
             )
         )
+        built = _rendered_by_voices(built, directory, input_path.stem)
 
         if plan is None:
             typer.echo(to_markdown(built), nl=False)
@@ -1370,9 +1371,41 @@ def _without_naming(engine: Engine) -> Engine:
     params = {
         key: value
         for key, value in engine.params.items()
-        if key not in {"diarizer", "speaker_names"} and not key.startswith("diarizer_")
+        if key not in {"diarizer", "speaker_names"} and not key.startswith(("diarizer_", "voices"))
     }
     return engine.model_copy(update={"params": params})
+
+
+# Set while call-finish or call-sweep runs turns, whose voices step reads the same library
+# setting: turns adds the refusal it printed, and the step, which would print it again, is skipped.
+_REFUSALS_SAID: ContextVar[list[AppError] | None] = ContextVar("refusals_said", default=None)
+
+
+def _rendered_by_voices(built: Transcript, directory: Path, stem: str) -> Transcript:
+    """Return `built` with the names its current voices file holds; else `built` itself.
+
+    Off unless the voice library is set. A setting that is refused is one warning. No worker
+    runs, and the voices file is read, never written.
+    """
+    try:
+        library = configured(os.environ)
+    except AppError as exc:
+        # A stderr nobody reads any more must not fail the turns this run writes.
+        with suppress(OSError, ValueError):
+            _warn("voices: " + str(exc))
+        _drop_unwritable_stderr()
+        said = _REFUSALS_SAID.get()
+        if said is not None:
+            said.append(exc)
+        return built
+    if library is None:
+        return built
+    scope = _pass_scope(built)
+    audio = None if scope is None else scope.source.sha256
+    stored = _fitting(directory / (stem + ".voices.json"), built, audio)
+    if stored is None:
+        return built
+    return render(built, stored) or built
 
 
 def _diarizer_engine(engine: Engine, naming: Naming, diarization: Diarization) -> Engine:
@@ -4394,8 +4427,19 @@ def call_finish_command(
     # A caption an earlier `turns --format srt` or `--format vtt` wrote from an old merge holds
     # its words, so a redo renders it again; one that is absent is not created.
     formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
-    _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"), formats=formats)
-    _voices_after_turns(mic_path.with_suffix(".merged.turns.json"))
+    _turns_and_voices(mic_path, formats=formats)
+
+
+def _turns_and_voices(mic_path: Path, **given: object) -> None:
+    """Run turns on the call's merged file, then the voices step on the turns it wrote."""
+    said: list[AppError] = []
+    token = _REFUSALS_SAID.set(said)
+    try:
+        _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"), **given)
+    finally:
+        _REFUSALS_SAID.reset(token)
+    if not said:
+        _voices_after_turns(mic_path.with_suffix(".merged.turns.json"))
 
 
 def _voices_after_turns(turns_path: Path) -> None:
@@ -4729,8 +4773,7 @@ def call_sweep_command(
             )
             # call-finish skips a call whose merge is done, so turns it left undone are run here.
             if call_sweep.unrendered(job):
-                _call_with_defaults(turns, input_path=job.mic.with_suffix(".merged.json"))
-                _voices_after_turns(job.mic.with_suffix(".merged.turns.json"))
+                _turns_and_voices(job.mic)
         # A call-finish that fails after its publish leaves the in-place outputs the only
         # transcript of the call, so they are kept.
         except typer.Exit as exc:
