@@ -3161,6 +3161,45 @@ def test_call_sweep_renders_the_redone_merge_of_a_replaced_mic_whose_turns_faile
     assert len(transcribed) == 4
 
 
+@pytest.mark.parametrize("writer", [False, True])
+def test_call_sweep_waits_on_no_fifo_at_the_merged_json_of_a_replaced_mic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: bool
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    merged = mic.with_suffix(".merged.json")
+    merged.unlink()
+    os.mkfifo(merged)
+    held: list[int] = []
+    if writer:
+        # With a writer the open does not wait, and a read waits for its words.
+        reader = os.open(merged, os.O_RDONLY | os.O_NONBLOCK)
+        held.append(os.open(merged, os.O_WRONLY | os.O_NONBLOCK))
+        os.close(reader)
+    results: list[tuple[int, str]] = []
+
+    def sweep() -> None:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+        results.append((result.exit_code, result.output))
+
+    worker = threading.Thread(target=sweep, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    stuck = worker.is_alive()
+    for descriptor in held:
+        os.close(descriptor)
+    # A writer that comes and goes lets each read waiting on the FIFO go, so no thread
+    # outlives the test.
+    deadline = time.monotonic() + 60
+    while worker.is_alive() and time.monotonic() < deadline:
+        with contextlib.suppress(OSError):
+            os.close(os.open(merged, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(timeout=0.1)
+
+    assert not stuck, "call-sweep waited on a FIFO at a merged.json"
+    assert results[0][0] == 0, results[0][1]
+
+
 def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import os
 import re
 import stat
 from dataclasses import dataclass
@@ -186,12 +188,27 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
 def _built_from(mic: Path) -> str | None:
     """Return the sha256 of the mic bytes `mic`'s `.merged.json` was built from, if it says."""
     try:
-        merged = Transcript.model_validate_json(mic.with_suffix(".merged.json").read_bytes())
+        merged = Transcript.model_validate_json(_read_file(mic.with_suffix(".merged.json")))
     # A pydantic ValidationError is a ValueError, as is a path with a NUL.
     except (OSError, ValueError):
         return None
     tracks = [track for track in merged.tracks or [] if track.role == "mic"]
     return tracks[0].source.sha256 if len(tracks) == 1 else None
+
+
+def _read_file(path: Path) -> bytes:
+    # A FIFO under the name would wait for a writer forever, so the open does not wait, and
+    # only a file is read: a FIFO with a writer or a device may never end.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        # Checked before fdopen, which refuses a folder without closing the descriptor.
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        os.set_blocking(descriptor, True)
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(descriptor)
 
 
 def _sha256(path: Path) -> str:
