@@ -4337,6 +4337,26 @@ def test_apply_refuses_turns_that_are_a_pipe_rather_than_wait_on_it_holding_the_
     assert f"scribe: cannot read the transcript {target}: not a regular file" in result.output
 
 
+def test_apply_refuses_a_markdown_that_is_a_pipe_before_it_writes_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = scanned(calls, "call4", [axis(0), axis(9)], monkeypatch)
+    md = target.with_name("call4.md")
+    md.unlink()
+    # Nobody reads it: a write to it waits.
+    os.mkfifo(md)
+    before = (voices_path(target).read_bytes(), target.read_bytes())
+
+    result = _apply_unblocked(target)
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: cannot write the markdown {md}: not a regular file" in result.output
+    assert (voices_path(target).read_bytes(), target.read_bytes()) == before
+
+
 def test_readme_says_apply_holds_the_library_lock() -> None:
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())

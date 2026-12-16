@@ -3410,11 +3410,20 @@ def voices_apply(
             # names.
             library = {f"the library file {path}": path for path in library_files(folder)}
             plan_outputs(outputs, {**recordings, **library})
+            # The markdown first: a rerun renders only while turns.json is not yet rendered.
+            writes = (
+                {}
+                if rendered is None or rendered == transcript
+                else {
+                    "the markdown": to_markdown(rendered),
+                    "turns.json": rendered.model_dump_json(indent=2) + "\n",
+                }
+            )
+            for label in writes:
+                _refuse_special(label, outputs[label])
             _rewrite_voices(target, decided)
-            if rendered is not None and rendered != transcript:
-                # The markdown first: a rerun renders only while turns.json is not yet rendered.
-                _write_artifact(companion(turns_path, ".md"), to_markdown(rendered))
-                _write_artifact(turns_path, rendered.model_dump_json(indent=2) + "\n")
+            for label, text in writes.items():
+                _write_artifact(outputs[label], text)
     # ValueError too: a score that overflows to infinity fails the Match.
     except (AppError, OSError, ValueError) as exc:
         _fail(AppError(str(exc)))
@@ -3470,6 +3479,16 @@ def voices_scan(
 def _read_turns(path: Path) -> Transcript:
     """Return the transcript at `path`, refusing a pipe: a read under the lock would wait on it."""
     return Transcript.parse(read_regular_bytes(path, "the transcript"), path)
+
+
+def _refuse_special(label: str, path: Path) -> None:
+    """Refuse an existing `path` that is not a regular file: a write to a pipe can wait."""
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise InputValidationError(f"cannot write {label} {path}: not a regular file")
 
 
 def _read_voices(path: Path) -> VoicesFile:
