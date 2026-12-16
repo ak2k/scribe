@@ -459,7 +459,8 @@ is logged, and the steps go on with the files where they are. A redo renders aga
 `.merged.srt` and `.merged.vtt` files that already exist. A caption that is a symlink or
 has a second hard link is rendered only when the file it names already begins as a caption
 of its format. One that it cannot write, or that is a recording, a transcript or another
-file the call writes, is left as it is.
+file the call writes, is left as it is. A sweep that runs `turns` on a merge `call-finish` left undone
+renders those captions again the same way.
 Point the Recorders at a local folder and name the synced one (Google Drive,
 say) in the script's `PUBLISH_TO`: a sync client watching the folder a
 recording grows in uploads partial copies of it over and over during the call.

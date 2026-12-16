@@ -4557,7 +4557,8 @@ def call_sweep_command(
     markdown of a merged.turns.json that names this sha256 or is not older than the merged.json;
     or, when that file has none, its md5 is the receipt's). When the
     mic stem call-finish leaves has a done
-    merged.json and no done merged.md, turns runs on that merged.json, then voices apply on its
+    merged.json and no done merged.md, turns runs on that merged.json, and renders again the
+    srt and vtt captions that are beside it, then voices apply on its
     turns when SCRIBE_VOICES_DIR is set. A call whose merged.json
     or merged.md is the same file as its mic or app stem runs no step: one stderr line says
     "<output> is MIC" (or "is APP"). After a
@@ -4631,7 +4632,11 @@ def call_sweep_command(
             )
             # call-finish skips a call whose merge is done, so turns it left undone are run here.
             if call_sweep.unrendered(job):
-                _call_with_defaults(turns, input_path=job.mic.with_suffix(".merged.json"))
+                _call_with_defaults(
+                    turns,
+                    input_path=job.mic.with_suffix(".merged.json"),
+                    formats=[*_DEFAULT_FORMATS, *_captions_to_render(job.mic, job.app)],
+                )
                 _voices_after_turns(job.mic.with_suffix(".merged.turns.json"))
         # A call-finish that fails after its publish leaves the in-place outputs the only
         # transcript of the call, so they are kept.
