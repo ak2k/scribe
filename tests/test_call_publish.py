@@ -1115,6 +1115,11 @@ def test_call_finish_runs_no_voices_step_while_the_library_is_unset(
     assert [name for name, _args in calls] == ["transcribe", "transcribe", "merge", "turns"]
 
 
+def _voices_lines(stderr: str) -> list[str]:
+    """The lines the voices step writes; another line may hold a path that says voices."""
+    return [line for line in stderr.splitlines() if line.startswith("scribe: voices:")]
+
+
 def test_call_finish_exits_0_with_one_stderr_line_when_the_voices_step_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1133,9 +1138,7 @@ def test_call_finish_exits_0_with_one_stderr_line_when_the_voices_step_raises(
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
 
     assert result.exit_code == 0, result.output
-    assert [line for line in result.stderr.splitlines() if "voices" in line] == [
-        "scribe: voices: boom"
-    ]
+    assert _voices_lines(result.stderr) == ["scribe: voices: boom"]
 
 
 class _GoneStderr(io.TextIOBase):
@@ -1224,7 +1227,7 @@ def test_call_finish_adds_no_line_when_the_voices_step_exits_nonzero(
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
 
     assert result.exit_code == 0, result.output
-    assert "voices" not in result.stderr
+    assert _voices_lines(result.stderr) == []
 
 
 def test_call_finish_runs_no_voices_step_for_a_relative_library_setting(
@@ -1239,7 +1242,7 @@ def test_call_finish_runs_no_voices_step_for_a_relative_library_setting(
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
 
     assert result.exit_code == 0, result.output
-    assert [line for line in result.stderr.splitlines() if "voices" in line] == [
+    assert _voices_lines(result.stderr) == [
         "scribe: voices: SCRIBE_VOICES_DIR must be an absolute path, not library"
     ]
     assert [name for name, _args in calls][-1] == "turns"
