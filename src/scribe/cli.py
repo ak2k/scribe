@@ -11,6 +11,7 @@ import io
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -133,6 +134,7 @@ from scribe.voices import (
     counted_self,
     cross_host_scores,
     current_entries,
+    decide,
     display_names,
     entry_file_name,
     fits,
@@ -149,6 +151,7 @@ from scribe.voices import (
     is_temporary,
     is_turns_name,
     library_dir,
+    library_files,
     margin,
     model_key,
     now,
@@ -157,7 +160,10 @@ from scribe.voices import (
     proxy_cut,
     proxy_impostor_pairs,
     read_entries,
+    render,
+    rendered_labels,
     require_finite,
+    same_turns,
     self_prototype,
     speaker_number,
     speaker_record,
@@ -186,7 +192,7 @@ from scribe.xai_stt import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 
     from scribe.attendees import SpeakerNames
     from scribe.attribution import Naming
@@ -3283,6 +3289,131 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     _publish(voices, text)
 
 
+def _recordings(turns_path: Path, transcript: Transcript) -> dict[str, Path]:
+    """Each recording file of `transcript` and of its tracks, where a scan looks for it."""
+    found: dict[str, Path] = {}
+    for source in (transcript.source, *(track.source for track in transcript.tracks or ())):
+        if source.kind != "audio":
+            continue
+        named = Path(source.ref)
+        for path in (named, turns_path.parent / named.name):
+            # A path under a directory this user cannot search raises; nothing writes there.
+            with suppress(OSError):
+                if path.exists():
+                    found[f"the recording {path}"] = path
+    return found
+
+
+def _refuse_respelled_numbers(turns_path: Path, labels: Collection[str]) -> None:
+    """Refuse a label `speaker_number` reads as Speaker N that is not spelled "Speaker N".
+
+    The scan's record of it is "Speaker N", so a name decided for it would land on no turn.
+    """
+    for label in sorted(labels):
+        number = speaker_number(label)
+        if number is not None and label != f"Speaker {number}":
+            raise InputValidationError(
+                f"{turns_path} labels a speaker {label}, not Speaker {number}"
+            )
+
+
+def _refuse_unfinished(
+    stored: VoicesFile, held: Sequence[tuple[str, VoiceEntry]], target: Path
+) -> None:
+    """Refuse a record whose stored voice is in a named entry of it: its `voices name` stopped.
+
+    That run's rerun finishes the voices file; a match would clear the voice it looks for.
+    """
+    for each in stored.speakers:
+        for file_name, entry in held:
+            source = (entry.source.audio_sha256, entry.source.label, entry.model, entry.vector)
+            mine = (stored.audio.sha256, each.label, stored.model, each.centroid)
+            if is_named(entry) and source == mine:
+                raise InputValidationError(
+                    f"{each.label} of {target} is enrolled as {entry.name} in {file_name}; "
+                    f"run scribe voices name again to finish"
+                )
+
+
+def _fitting(path: Path, transcript: Transcript, audio: str | None) -> VoicesFile | None:
+    """The voices file at `path`, read once, if it `fits` the turns and is of `audio`; else None.
+
+    Another recording's voices file can hold the same turns, and a check of one read says
+    nothing of the next.
+    """
+    try:
+        stored = _read_voices(path)
+    except AppError:
+        return None
+    return stored if fits(stored, transcript.turns) and stored.audio.sha256 == audio else None
+
+
+@voices_app.command(name="apply")
+def voices_apply(
+    turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
+) -> None:
+    """Name each speaker of TURNS.json the library's voices match, and write why for each.
+
+    Scans first when the voices file is missing or stale. A label is named only when
+    its best name scores at or above T and leads the runner-up by M, each name once;
+    with no calibration nobody is named. The voices file is always rewritten;
+    turns.json and the markdown only when the names change them.
+    """
+    try:
+        if not is_turns_name(turns_path.name):
+            raise InputValidationError(f"{turns_path} is not a .turns.json file")
+        folder = library_dir(os.environ)
+        transcript = Transcript.load(turns_path)
+        labels = {turn.speaker for turn in transcript.turns}
+        _refuse_respelled_numbers(turns_path, labels)
+        target = _voices_target(turns_path)
+        # The markdown and turns.json are written through a link: neither may be a recording.
+        outputs = {
+            "the voices file": target,
+            "turns.json": turns_path,
+            "the markdown": companion(turns_path, ".md"),
+        }
+        recordings = _recordings(turns_path, transcript)
+        plan_outputs(outputs, recordings)
+        scope = _pass_scope(transcript)
+        audio = None if scope is None else scope.source.sha256
+        stored = _fitting(target, transcript, audio)
+        if stored is None:
+            _scan_one(turns_path, transcript)
+            stored = _fitting(target, transcript, audio)
+        if stored is None:
+            raise InputValidationError(f"{target} changed while apply read it; run it again")
+        held = read_entries(folder, _warn)
+        _refuse_unfinished(stored, held, target)
+        # A merged call's tracks are this recording too, whatever its mic entry's file is named now.
+        tracks = transcript.tracks or ()
+        mine = {track.source.sha256 for track in tracks if track.source.sha256 is not None}
+        calibration = calibration_in_use(folder, _warn)
+        merged = transcript.tracks is not None
+        speakers = decide(
+            stored, current_entries(held), calibration, labels, mine=mine, merged=merged
+        )
+        decided = stored.model_copy(update={"speakers": speakers})
+        # Shadow mode: with no calibration the turns keep their labels, an enrolled name's too.
+        rendered = None if calibration is None else render(transcript, decided)
+        # A relabel, or a name or forget, while the library was read: these writes would undo it.
+        if Transcript.load(turns_path) != transcript:
+            raise InputValidationError(f"{turns_path} changed while apply read it; run it again")
+        if _read_voices(target) != stored:
+            raise InputValidationError(f"{target} changed while apply read it; run it again")
+        # Again with the library: the scan can write a self entry that a link at an output names.
+        library = {f"the library file {path}": path for path in library_files(folder)}
+        plan_outputs(outputs, {**recordings, **library})
+        _rewrite_voices(target, decided)
+        if rendered is not None and rendered != transcript:
+            # The markdown first: a rerun renders only while turns.json is not yet rendered.
+            _write_artifact(companion(turns_path, ".md"), to_markdown(rendered))
+            _write_artifact(turns_path, rendered.model_dump_json(indent=2) + "\n")
+    # ValueError too: a score that overflows to infinity fails the Match.
+    except (AppError, OSError, ValueError) as exc:
+        _fail(AppError(str(exc)))
+
+
 @voices_app.command(name="scan")
 def voices_scan(
     paths: list[Path] = typer.Argument(
@@ -3403,6 +3534,18 @@ def _library_entries(folder: Path) -> list[tuple[str, VoiceEntry]]:
     return found
 
 
+def _refuse_held_name(stored: VoicesFile, target: Path, who: str) -> None:
+    """Refuse `who` while a record of `stored` holds it.
+
+    A name apply matched has no entry, so the library checks of `voices name` cannot see it.
+    """
+    for each in stored.speakers:
+        if each.named is not None and fold(each.named.name) == fold(who):
+            raise InputValidationError(
+                f"{each.label} of {target} is already named {each.named.name}"
+            )
+
+
 @voices_app.command(name="name")
 def voices_name(
     transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
@@ -3432,6 +3575,7 @@ def voices_name(
             record = next((each for each in stored.speakers if each.label == label), None)
             if record is None or record.centroid is None:
                 raise InputValidationError(f"{label} has no stored voice in {target}")
+            _refuse_held_name(stored, target, who)
             found = _library_entries(folder)
             if any(held.kind == "self" and fold(held.name) == fold(who) for _, held in found):
                 raise InputValidationError(f"{who} is the name of a self entry")
@@ -3489,7 +3633,7 @@ def voices_name(
                     )
             named = VoicesNamed(name=who, by="enrolled", entry=file_name)
             cleared = record.model_copy(
-                update={"centroid": None, "reason": "named", "named": named}
+                update={"centroid": None, "reason": "named", "named": named, "match": None}
             )
             speakers = [cleared if each.label == label else each for each in stored.speakers]
             _rewrite_voices(target, stored.model_copy(update={"speakers": speakers}))
@@ -3548,6 +3692,24 @@ def _forgets(centroid: list[float] | None, model: str, cuts: _Cuts | None, cut: 
     return any(math.sumprod(mean, centroid) >= cut for mean in means)
 
 
+def _still_current(path: Path, stored: VoicesFile, cleared: VoicesFile) -> VoicesFile:
+    """Return `cleared`, current for the turns beside `path` where `stored` is current for them.
+
+    A name cleared no longer maps the label a render gave its turns back to the scanned one,
+    so the turns would read as changed, and the rescan that follows puts back every voice
+    the clear removed.
+    """
+    try:
+        turns_path = companion(path, ".turns.json")
+        turns = Transcript.parse(read_regular_bytes(turns_path, "the transcript"), turns_path)
+    except AppError:
+        return cleared
+    if not same_turns(stored, turns.turns):
+        return cleared
+    fingerprint = turns_fingerprint(turns.turns, rendered_labels(cleared, turns.turns))
+    return cleared.model_copy(update={"turns_fingerprint": fingerprint})
+
+
 def _clear_centroids(
     files: Sequence[Path],
     reason: Literal["forgotten", "purged"],
@@ -3582,7 +3744,9 @@ def _clear_centroids(
         mine = calibration is not None and calibration.model == stored.model
         cut = forget_cut(calibration if mine else None)
         speakers = [
-            speaker.model_copy(update={"centroid": None, "reason": reason, "named": None})
+            speaker.model_copy(
+                update={"centroid": None, "reason": reason, "named": None, "match": None}
+            )
             if _forgets(speaker.centroid, stored.model, cuts, cut)
             or (speaker.named is not None and fold(speaker.named.name) == folded)
             else speaker
@@ -3592,8 +3756,9 @@ def _clear_centroids(
             old for new, old in zip(speakers, stored.speakers, strict=True) if new is not old
         ]
         if changed:
+            kept = _still_current(path, stored, stored.model_copy(update={"speakers": speakers}))
             try:
-                _rewrite_voices(path, stored.model_copy(update={"speakers": speakers}))
+                _rewrite_voices(path, kept)
             except (AppError, OSError) as exc:
                 raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc
             cleared += sum(old.centroid is not None for old in changed)
@@ -3762,7 +3927,7 @@ def voices_show(
         stored = _read_voices(companion(transcript, ".voices.json"))
         loaded = companion(transcript, ".turns.json")
         turns = Transcript.load(loaded).turns
-        if stored.turns_fingerprint != turns_fingerprint(turns):
+        if not same_turns(stored, turns):
             raise InputValidationError(f"{loaded} changed since its scan; run scribe voices scan")
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
@@ -3775,6 +3940,8 @@ def voices_show(
     ]
     shown = display_names(others)
     means = prototypes(others)
+    # A render gave the turns of a named record's label its name.
+    spoken_as = {label: name for name, label in rendered_labels(stored, turns).items()}
     for record in stored.speakers:
         match record.reason:
             case None:
@@ -3793,7 +3960,8 @@ def voices_show(
         ]
         best = sorted(scores, key=lambda pair: (-pair[0], pair[1]))[:_TOP_NAMES]
         top = ", ".join(f"{shown[folded]} {score:.2f}" for score, folded in best) or "none"
-        mine = [turn for turn in turns if turn.speaker == record.label]
+        heard = spoken_as.get(record.label, record.label)
+        mine = [turn for turn in turns if turn.speaker == heard]
         longest = max(mine, key=lambda turn: turn.end - turn.start, default=None)
         words = " ".join(longest.text.split()[:_SHOWN_WORDS]) if longest else ""
         spoken = f"{record.seconds:.1f} s, {record.segments} segments"
@@ -4041,6 +4209,10 @@ def call_finish_command(
     call-sweep reads that file as a published call finished, and still retries a
     wordless pair whose publish failed. Before that line is written, an earlier
     recording's merged.json and the turns files call-finish wrote from it are removed.
+    A redo renders again the ".merged.srt" and ".merged.vtt" files that already exist.
+    A caption that is a symlink or has a second hard link is rendered only when the file it
+    names already begins as a caption of its format. One that it cannot write, or that is a
+    stem, a transcript or another file the call writes, is left as it is.
     When the mic stem's inode, size or mtime differs after the app transcribe from what it
     was before the mic transcribe, or the mic stem cannot be looked at, nothing is merged,
     one line says so, and the command exits 1: call-sweep then finds the call due again.
@@ -4099,7 +4271,59 @@ def call_finish_command(
     if note is not None:
         _mark_wordless_call(note, mic_path, app_path)
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
-    _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
+    # A caption an earlier `turns --format srt` or `--format vtt` wrote from an old merge holds
+    # its words, so a redo renders it again; one that is absent is not created.
+    formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
+    _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"), formats=formats)
+
+
+# How a caption file begins, as turns writes it, after any byte-order mark an editor adds.
+_CAPTION_STARTS = {
+    Format.srt: re.compile(rb"(?:\xef\xbb\xbf)?\d+\r?\n\d+:\d\d:\d\d,\d\d\d --> "),
+    Format.vtt: re.compile(rb"(?:\xef\xbb\xbf)?WEBVTT(?:\s|$)"),
+}
+
+
+def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
+    """The caption formats, srt then vtt, whose file beside the merge a redo renders again.
+
+    Through a link or a second name the write lands on a file other paths reach, a held
+    recording or a receipt among them, so such a caption counts only when that file already
+    begins as a caption of its format. A stem or a transcript at a caption's path would be
+    replaced by the caption, and one caption turns refuses fails its whole run: neither is
+    rendered.
+    """
+    merged = mic_path.with_suffix(".merged.json")
+    # No speakers sidecar: a link there is removed by a turns run that names no speakers.
+    others: dict[str, Path] = {
+        "MIC": mic_path,
+        "APP": app_path,
+        "the mic transcript": mic_path.with_suffix(".transcript.json"),
+        "the app transcript": app_path.with_suffix(".transcript.json"),
+        "the input": merged,
+        **{fmt: merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}") for fmt in _DEFAULT_FORMATS},
+    }
+    found: list[Format] = []
+    for fmt in (Format.srt, Format.vtt):
+        caption = merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}")
+        try:
+            info = caption.stat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if caption.is_symlink() or info.st_nlink > 1:
+                # Non-blocking: a FIFO put there since the stat would wait for a writer.
+                with os.fdopen(os.open(caption, os.O_RDONLY | os.O_NONBLOCK), "rb") as handle:
+                    if _CAPTION_STARTS[fmt].match(handle.read(64)) is None:
+                        continue
+            # Checked alone: a clash among the other paths, such as the markdown linked to the
+            # merge, is not the caption's, and only the caption is opened to prove it writable.
+            prove_writable(plan_outputs({fmt: caption}, others))
+            found.append(fmt)
+        # OSError: no caption, a link loop, or a link into a directory that cannot be searched.
+        # RuntimeError: a link loop met while resolving.
+        except (AppError, OSError, RuntimeError):
+            continue
+    return found
 
 
 _WORDLESS_NOTE = b"Neither side of this call has words, so there is nothing to merge.\n"
@@ -4133,8 +4357,8 @@ def _mark_wordless_call(note: Path, mic_path: Path, app_path: Path) -> None:
     A call with no words never gets a merged.json or turns, so without this file call-sweep
     would finish it again at every stop for the length of a receipt. The merged.json and the
     files call-finish's turns wrote from it go first: an earlier recording's words are in them.
-    A caption file stays, since call-finish never writes one. Either transcript unreadable, or
-    one of those files that cannot go, leaves it to merge to report.
+    A caption file stays, since a call with no words never renders one. Either transcript
+    unreadable, or one of those files that cannot go, leaves it to merge to report.
     """
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
