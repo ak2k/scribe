@@ -1578,6 +1578,26 @@ def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
     assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
 
 
+@pytest.mark.parametrize("suffix", [".merged.md", ".merged.turns.json"])
+def test_call_finish_refuses_an_app_stem_at_a_turns_output_path_of_a_call_already_merged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    alias = mic.with_suffix(suffix)
+    os.link(far, alias)
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    os.utime(merged, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is APP" in result.output
+    assert calls == []
+
+
 def test_call_finish_after_a_move_skips_on_the_published_mic_stems_merged_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

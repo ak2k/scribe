@@ -4317,8 +4317,9 @@ def call_finish_command(
     one the file was built from: its sha256 is the one in the file's mic track, or, when
     the file has none, its md5 is the receipt's). Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
-    step when a transcript, the merged file, or the merged markdown and turns file
-    it would write is a directory, a stem, or another's path. A publish that fails
+    step, a call that would exit 0 at once included, when a transcript, the merged
+    file, or the merged markdown and turns file it would write is a directory, a
+    stem, or another's path. A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
     With SCRIBE_VOICES_DIR set, voices apply then runs on the turns, and its failure does not
@@ -4350,19 +4351,10 @@ def call_finish_command(
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
-    try:
-        # Only a file is a merge's output; anything else there is refused below.
-        skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
-    # A stem with no name, or a missing file, is not merged: the mic transcribe
-    # reports what is wrong with it.
-    except (OSError, ValueError):
-        skip = False
-    if skip:
-        typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
-        return
-    # Planned before the transcribes, which are paid for. A mic with no name has
-    # no outputs: its transcribe reports it before any upload. An app with no name
-    # has no transcript, but the mic's outputs are still checked.
+    # Planned before the transcribes, which are paid for, and before the skip, so a
+    # stem at an output path is refused on a call already merged too. A mic with no
+    # name has no outputs: its transcribe reports it before any upload. An app with
+    # no name has no transcript, but the mic's outputs are still checked.
     if mic_path.name:
         outputs = {"the mic transcript": mic_path.with_suffix(".transcript.json")}
         if app_path.name:
@@ -4376,6 +4368,16 @@ def call_finish_command(
             plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})
         except AppError as exc:
             _fail(exc)
+    try:
+        # Only a file is a merge's output; anything else there was refused above.
+        skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
+    # A stem with no name, or a missing file, is not merged: the mic transcribe
+    # reports what is wrong with it.
+    except (OSError, ValueError):
+        skip = False
+    if skip:
+        typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
+        return
     note = _wordless_note(mic_path, app_path)
     # Only this run's transcripts can say the call has no words: a note an earlier run left
     # would end call-sweep's retries even when this run fails or hears a word.
