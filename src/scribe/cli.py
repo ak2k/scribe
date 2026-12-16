@@ -4117,16 +4117,14 @@ def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
     refuses fails its whole run: neither is rendered.
     """
     merged = mic_path.with_suffix(".merged.json")
-    inputs = {
+    others: dict[str, Path] = {
         "MIC": mic_path,
         "APP": app_path,
         "the mic transcript": mic_path.with_suffix(".transcript.json"),
         "the app transcript": app_path.with_suffix(".transcript.json"),
         "the input": merged,
         "the speakers sidecar": merged.with_name(f"{merged.stem}.speakers.json"),
-    }
-    outputs: dict[str, Path] = {
-        fmt: merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}") for fmt in _DEFAULT_FORMATS
+        **{fmt: merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}") for fmt in _DEFAULT_FORMATS},
     }
     found: list[Format] = []
     for fmt in (Format.srt, Format.vtt):
@@ -4134,10 +4132,9 @@ def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
         try:
             info = caption.lstat()
             if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                plan_outputs({**outputs, fmt: caption}, inputs)
-                # The caption alone: a FIFO among the other outputs reads a close as end of file.
-                prove_writable(OutputPlan({fmt: caption}))
-                outputs[fmt] = caption
+                # Checked alone: a clash among the other paths, such as a stale sidecar link,
+                # is not the caption's, and only the caption is opened to prove it writable.
+                prove_writable(plan_outputs({fmt: caption}, others))
                 found.append(fmt)
         # OSError: a link into a directory that cannot be searched. RuntimeError: a link loop.
         except (AppError, OSError, RuntimeError):

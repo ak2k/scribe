@@ -2451,6 +2451,26 @@ def test_call_finish_renders_its_turns_past_a_caption_turns_would_refuse(
     assert "CORRECTED" in md.read_text()
 
 
+def test_call_finish_renders_the_captions_past_a_speakers_sidecar_linked_to_its_markdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    md = mic.with_suffix(".merged.md")
+    md.write_text("ORIGINAL")
+    mic.with_suffix(".merged.speakers.json").symlink_to(md.name)
+    captions = [mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")]
+    for caption in captions:
+        caption.write_text("ORIGINAL")
+    _transcribes(monkeypatch, {mic.name: "CORRECTED", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert ["CORRECTED" in caption.read_text() for caption in captions] == [True, True]
+
+
 def test_call_finish_says_in_its_help_and_the_readme_that_a_redo_renders_again_the_captions() -> (
     None
 ):
