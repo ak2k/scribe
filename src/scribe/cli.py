@@ -11,6 +11,7 @@ import io
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -4197,8 +4198,9 @@ def call_finish_command(
     and runs turns on the merged file. Exits 0 when every step succeeds, or at
     once when "<mic stem>.merged.json" is a file newer than the call's
     "*.published.json" receipt, which call-sweep passes, or, with no receipt, newer
-    than the mic stem (when the mic stem is newer than that file, its md5 must still
-    be the receipt's). Exits 3,
+    than the mic stem (when the mic stem is newer than that file, it must still be the
+    one the file was built from: its sha256 is the one in the file's mic track, or, when
+    the file has none, its md5 is the receipt's). Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
     step when a transcript or the merged file it would write is a directory, a
     stem, or the other's path. A publish that fails
@@ -4212,6 +4214,10 @@ def call_finish_command(
     call-sweep reads that file as a published call finished, and still retries a
     wordless pair whose publish failed. Before that line is written, an earlier
     recording's merged.json and the turns files call-finish wrote from it are removed.
+    A redo renders again the ".merged.srt" and ".merged.vtt" files that already exist.
+    A caption that is a symlink or has a second hard link is rendered only when the file it
+    names already begins as a caption of its format. One that it cannot write, or that is a
+    stem, a transcript or another file the call writes, is left as it is.
     When the mic stem's inode, size or mtime differs after the app transcribe from what it
     was before the mic transcribe, or the mic stem cannot be looked at, nothing is merged,
     one line says so, and the command exits 1: call-sweep then finds the call due again.
@@ -4270,7 +4276,10 @@ def call_finish_command(
     if note is not None:
         _mark_wordless_call(note, mic_path, app_path)
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
-    _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"))
+    # A caption an earlier `turns --format srt` or `--format vtt` wrote from an old merge holds
+    # its words, so a redo renders it again; one that is absent is not created.
+    formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
+    _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"), formats=formats)
     _voices_after_turns(mic_path.with_suffix(".merged.turns.json"))
 
 
@@ -4330,6 +4339,55 @@ def _turns_to_apply(path: Path) -> Path:
     return path
 
 
+# How a caption file begins, as turns writes it, after any byte-order mark an editor adds.
+_CAPTION_STARTS = {
+    Format.srt: re.compile(rb"(?:\xef\xbb\xbf)?\d+\r?\n\d+:\d\d:\d\d,\d\d\d --> "),
+    Format.vtt: re.compile(rb"(?:\xef\xbb\xbf)?WEBVTT(?:\s|$)"),
+}
+
+
+def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
+    """The caption formats, srt then vtt, whose file beside the merge a redo renders again.
+
+    Through a link or a second name the write lands on a file other paths reach, a held
+    recording or a receipt among them, so such a caption counts only when that file already
+    begins as a caption of its format. A stem or a transcript at a caption's path would be
+    replaced by the caption, and one caption turns refuses fails its whole run: neither is
+    rendered.
+    """
+    merged = mic_path.with_suffix(".merged.json")
+    # No speakers sidecar: a link there is removed by a turns run that names no speakers.
+    others: dict[str, Path] = {
+        "MIC": mic_path,
+        "APP": app_path,
+        "the mic transcript": mic_path.with_suffix(".transcript.json"),
+        "the app transcript": app_path.with_suffix(".transcript.json"),
+        "the input": merged,
+        **{fmt: merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}") for fmt in _DEFAULT_FORMATS},
+    }
+    found: list[Format] = []
+    for fmt in (Format.srt, Format.vtt):
+        caption = merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}")
+        try:
+            info = caption.stat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if caption.is_symlink() or info.st_nlink > 1:
+                # Non-blocking: a FIFO put there since the stat would wait for a writer.
+                with os.fdopen(os.open(caption, os.O_RDONLY | os.O_NONBLOCK), "rb") as handle:
+                    if _CAPTION_STARTS[fmt].match(handle.read(64)) is None:
+                        continue
+            # Checked alone: a clash among the other paths, such as the markdown linked to the
+            # merge, is not the caption's, and only the caption is opened to prove it writable.
+            prove_writable(plan_outputs({fmt: caption}, others))
+            found.append(fmt)
+        # OSError: no caption, a link loop, or a link into a directory that cannot be searched.
+        # RuntimeError: a link loop met while resolving.
+        except (AppError, OSError, RuntimeError):
+            continue
+    return found
+
+
 _WORDLESS_NOTE = b"Neither side of this call has words, so there is nothing to merge.\n"
 
 
@@ -4361,8 +4419,8 @@ def _mark_wordless_call(note: Path, mic_path: Path, app_path: Path) -> None:
     A call with no words never gets a merged.json or turns, so without this file call-sweep
     would finish it again at every stop for the length of a receipt. The merged.json and the
     files call-finish's turns wrote from it go first: an earlier recording's words are in them.
-    A caption file stays, since call-finish never writes one. Either transcript unreadable, or
-    one of those files that cannot go, leaves it to merge to report.
+    A caption file stays, since a call with no words never renders one. Either transcript
+    unreadable, or one of those files that cannot go, leaves it to merge to report.
     """
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
@@ -4478,11 +4536,16 @@ def call_sweep_command(
     --session says its recording is on. A "*.published.json" receipt at most 7 days
     old whose published mic stem has no done "<mic stem>.merged.md", or has a merged.json that is
     not done, is finished with its published paths: an output counts as done when it is newer than
-    the receipt and, when the mic stem is newer than the output, the mic stem's md5 is still the
-    receipt's. When the mic stem call-finish leaves has a done merged.json and no done merged.md,
-    turns runs on that merged.json, then voices apply on its turns when SCRIBE_VOICES_DIR is
-    set. A call whose merged.json or merged.md is the same file as its
-    mic or app stem runs no step: one stderr line says "<output> is MIC" (or "is APP"). After a
+    the receipt and, when the mic stem is newer than the output, the mic stem is still the one
+    the merged.json was built from (its sha256 is the one in that file's mic track, the
+    merged.turns.json beside a merged.md names no other mic sha256, and the output is the
+    markdown of a merged.turns.json that names this sha256 or is not older than the merged.json;
+    or, when that file has none, its md5 is the receipt's). When the
+    mic stem call-finish leaves has a done
+    merged.json and no done merged.md, turns runs on that merged.json, then voices apply on its
+    turns when SCRIBE_VOICES_DIR is set. A call whose merged.json
+    or merged.md is the same file as its mic or app stem runs no step: one stderr line says
+    "<output> is MIC" (or "is APP"). After a
     stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
     a failed publish left beside it are removed. One call's failure is logged, keeps those files,
     and the sweep goes on. A published stem missing from its folder is copied back from its held

@@ -260,8 +260,9 @@ It writes `SLUG.ID.voice.json` into the library folder, never rewriting a file,
 then rewrites the voices file with that record's `centroid` null,
 `reason: "named"` and `named`. A rerun after a failure between the two writes
 finishes the voices file. PERSON may not be empty, hold a line break, `,`, `|`,
-`<` or `>`, read like a speaker label, differ from a library name only in case,
-or already have an entry from another label of the recording; LABEL must
+`<` or `>`, read like a speaker label (`Speaker 2:` and `**Speaker 2**` too),
+differ from a library name only in case, or already have an entry from another
+label of the recording; LABEL must
 hold a stored centroid no other name's entry or its sync conflict copy holds;
 every library file must be readable; and the voices file must be of the
 transcript's audio and current with its turns (rescan it after a relabel): else
@@ -444,13 +445,19 @@ and merges them, and writes its turns, then runs voices apply on them when
 `SCRIBE_VOICES_DIR` is set. It exits 0 when every step succeeds or
 the pair is already merged (its mic file's `.merged.json` is a file newer than
 the call's receipt, which `call-sweep` passes, or, with no receipt, newer than
-the mic file; when the mic file is newer than that `.merged.json`, its md5
-must still be the receipt's), 3 when another publish holds the lock (nothing
+the mic file; when the mic file is newer than that `.merged.json`, it must
+still be the one the `.merged.json` was built from: its sha256 is the one in
+that file's mic track, or, when the file has none, its md5 is the receipt's),
+3 when another publish holds the lock (nothing
 done), 2 before
 any step when a transcript or merged path it would write is a directory, a
 recording or the other's path, and otherwise with the exit code of the step
 that failed. A publish that fails for another reason
-is logged, and the steps go on with the files where they are.
+is logged, and the steps go on with the files where they are. A redo renders again the
+`.merged.srt` and `.merged.vtt` files that already exist. A caption that is a symlink or
+has a second hard link is rendered only when the file it names already begins as a caption
+of its format. One that it cannot write, or that is a recording, a transcript or another
+file the call writes, is left as it is.
 Point the Recorders at a local folder and name the synced one (Google Drive,
 say) in the script's `PUBLISH_TO`: a sync client watching the folder a
 recording grows in uploads partial copies of it over and over during the call.
@@ -501,9 +508,11 @@ ran ahead dates the mic file past
 every output, and a call published again after its outputs has a receipt newer
 than they are, so with a receipt an output counts as done only when it is newer
 than the receipt. When the published mic file is newer than that output, the
-output counts as done only when the mic file's md5 is still the receipt's: a
-mic file replaced after its outputs (new bytes) is finished again, and one
-whose clock ran ahead (same bytes) is not. `call-finish` skips a call whose
+output counts as done only when the mic file is still the one the `.merged.json`
+was built from: its sha256 is the one in that file's mic track, or, when the file
+has none, its md5 is the receipt's. A mic file replaced after its outputs (new
+bytes, even the receipt's) is finished again, and one whose clock ran ahead or
+that a redo built the outputs from (same bytes) is not. `call-finish` skips a call whose
 `.merged.json` counts as done by that rule (with no receipt, when it is newer
 than its mic file), so when the mic file it leaves has such a `.merged.json`
 and no `.merged.md` that counts as done, the sweep runs `turns` on that
@@ -517,8 +526,8 @@ transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless
 pair whose publish failed is still tried again at every sweep. Before it
 writes that line, `call-finish` removes an earlier recording's `.merged.json` and
-the `turns` files it wrote from it; an `.srt` or `.vtt` file, which it never
-writes, stays. When the mic file changes while `call-finish` transcribes it, `call-finish`
+the `turns` files it wrote from it; an `.srt` or `.vtt` file, which a call with
+no words never renders, stays. When the mic file changes while `call-finish` transcribes it, `call-finish`
 merges nothing and exits 1, so the next sweep finds the call due and runs it again. Once a pair
 whose publish failed has
 published and its `call-finish` has succeeded, the `.transcript.json`,

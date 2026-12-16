@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import os
 import re
 import stat
 from dataclasses import dataclass
@@ -11,6 +13,8 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from scribe.call_publish import STEM, Receipt
+from scribe.schema import Transcript
+from scribe.writers import to_markdown
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -155,9 +159,16 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
     It is newer than `receipt` when the call has one, else newer than `mic`: a mic stem whose
     recorder clock ran ahead keeps that mtime through publish, and a call published again
     after its outputs has a receipt newer than they are. With a receipt, a `mic` newer than
-    `output` counts only when its md5 is still the receipt's: a mic replaced after the outputs
-    has new bytes, a mic whose clock ran ahead has the same. An unreadable receipt or mic is
-    not finished.
+    `output` counts only when the mic is still the one the call was built from: a mic replaced
+    after the outputs has new bytes, a mic whose clock ran ahead has the same. The sha256 of
+    the mic track's source in the mic's `.merged.json` says what it was built from, so a mic a
+    redo built from counts and the receipt's bytes put back after that redo do not; a markdown
+    whose `.merged.turns.json` was built from other mic bytes was not rendered from it and does
+    not count, one that is the markdown of a `.merged.turns.json` built from the mic counts
+    whatever its mtime, and no other output older than that `.merged.json` counts. With no such
+    sha256 (no `.merged.json`, an unreadable one, not exactly one mic track, or a mic track with
+    no sha256) the mic's md5 must still be the receipt's. An output whose mic cannot be read is
+    not finished, and neither is one whose receipt cannot be read when the receipt's md5 decides.
     """
     if receipt is None:
         return _newer(output, mic)
@@ -166,11 +177,75 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
     try:
         if mic.stat().st_mtime_ns <= output.stat().st_mtime_ns:
             return True
+        merged = mic.with_suffix(".merged.json")
+        built = _built_from(_transcript(merged))
+        if built is not None:
+            return _rendered_from(output, merged, built) and _sha256(mic) == built
         ticket = Receipt.model_validate_json(receipt.read_bytes())
         return _md5(mic) == ticket.mic.md5
     # A pydantic ValidationError is a ValueError, as is a path with a NUL.
     except (OSError, ValueError):
         return False
+
+
+def _rendered_from(output: Path, merged: Path, built: str) -> bool:
+    """Say whether `output` was rendered from `merged`, whose mic track's sha256 is `built`.
+
+    The `.merged.turns.json` a render writes with its markdown keeps the merge's tracks, so a
+    markdown beside one of another merge does not count, and the rendering of one of `merged`
+    does whatever the clock dated either file: turns writes the markdown after that file and
+    voices apply before it. Another output counts when it is not older than `merged`: a turns
+    JSON of the same bytes that it does not render may be older than a markdown of another merge.
+    """
+    if output == merged:
+        return True
+    turns = _transcript(merged.with_suffix(".turns.json"))
+    rendered = _built_from(turns)
+    if turns is not None and rendered is not None:
+        if rendered != built:
+            return False
+        if _read_file(output) == to_markdown(turns).encode():
+            return True
+    return not _newer(merged, output)
+
+
+def _transcript(path: Path) -> Transcript | None:
+    try:
+        return Transcript.model_validate_json(_read_file(path))
+    # A pydantic ValidationError is a ValueError, as is a path with a NUL.
+    except (OSError, ValueError):
+        return None
+
+
+def _built_from(transcript: Transcript | None) -> str | None:
+    """Return the sha256 of the mic bytes `transcript` was built from, if it says."""
+    if transcript is None:
+        return None
+    tracks = [track for track in transcript.tracks or [] if track.role == "mic"]
+    return tracks[0].source.sha256 if len(tracks) == 1 else None
+
+
+def _read_file(path: Path) -> bytes:
+    # A FIFO under the name would wait for a writer forever, so the open does not wait, and
+    # only a file is read: a FIFO with a writer or a device may never end.
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        # Checked before fdopen, which refuses a folder without closing the descriptor.
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        os.set_blocking(descriptor, True)
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(descriptor)
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while block := handle.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _md5(path: Path) -> str:

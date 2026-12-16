@@ -587,7 +587,8 @@ def person_name(text: str) -> str:
 
     Raises:
         InputValidationError: It is empty, holds a line break, `,`, `|`, `<` or `>`,
-            reads like a speaker label, or is not UTF-8 text.
+            reads like a speaker label (once `*` and `:` around it go), or is not UTF-8
+            text.
     """
     name = unicodedata.normalize("NFC", text.strip())
     if not name:
@@ -596,7 +597,7 @@ def person_name(text: str) -> str:
         raise InputValidationError(
             f"PERSON {name!r} may not hold a line break, ',', '|', '<' or '>'"
         )
-    if looks_like_label(name):
+    if looks_like_label(name.strip(" \t*:")):
         raise InputValidationError(f"PERSON {name!r} reads like a speaker label")
     try:
         name.encode("utf-8")
