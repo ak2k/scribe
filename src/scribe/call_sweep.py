@@ -164,8 +164,9 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
     redo built from counts and the receipt's bytes put back after that redo do not; an output
     older than that `.merged.json` was not rendered from it and does not count. With no
     such sha256 (no `.merged.json`, an unreadable one, not exactly one mic track, or a mic
-    track with no sha256) the mic's md5 must still be the receipt's. An unreadable receipt or
-    mic is not finished.
+    track with no sha256) the mic's md5 must still be the receipt's. An output whose mic cannot
+    be read is not finished, and neither is one whose receipt cannot be read when the receipt's
+    md5 decides.
     """
     if receipt is None:
         return _newer(output, mic)

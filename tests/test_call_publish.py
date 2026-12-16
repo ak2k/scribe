@@ -25,7 +25,7 @@ from structlog.testing import capture_logs
 from typer.models import ParameterInfo
 from typer.testing import CliRunner
 
-from scribe import call_publish
+from scribe import call_publish, call_sweep
 from scribe import cli as scribe_cli
 from scribe.call_publish import pair_name, publish
 from scribe.call_watch import marker_path
@@ -3198,6 +3198,30 @@ def test_call_sweep_waits_on_no_fifo_at_the_merged_json_of_a_replaced_mic(
 
     assert not stuck, "call-sweep waited on a FIFO at a merged.json"
     assert results[0][0] == 0, results[0][1]
+
+
+def test_finished_reads_no_receipt_when_the_merge_says_what_a_newer_mic_was_built_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert swept.exit_code == 0, swept.output
+    receipt, merged = rec / RECEIPT, mic.with_suffix(".merged.json")
+    kept = receipt.stat().st_mtime_ns
+    receipt.write_text("not json")
+    os.utime(receipt, ns=(kept, kept))
+    ahead = merged.stat().st_mtime_ns + 5 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+    doc = " ".join((inspect.getdoc(call_sweep.finished) or "").split())
+
+    assert call_sweep.finished(merged, mic, receipt)
+    assert "An unreadable receipt or mic is not finished" not in doc
+    assert (
+        "An output whose mic cannot be read is not finished, and neither is one whose receipt "
+        "cannot be read when the receipt's md5 decides."
+    ) in doc
 
 
 def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(
