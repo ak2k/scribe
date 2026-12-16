@@ -4100,18 +4100,36 @@ def call_finish_command(
     if note is not None:
         _mark_wordless_call(note, mic_path, app_path)
     _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
-    merged = mic_path.with_suffix(".merged.json")
     # A caption an earlier `turns --format srt` or `--format vtt` wrote from an old merge holds
     # its words, so a redo renders it again; one that is absent is not created.
-    formats = [
-        *_DEFAULT_FORMATS,
-        *(
-            fmt
-            for fmt in (Format.srt, Format.vtt)
-            if merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}").is_file()
-        ),
-    ]
-    _call_with_defaults(turns, input_path=merged, formats=formats)
+    formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
+    _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"), formats=formats)
+
+
+def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
+    """The caption formats whose file is beside the merge, in the order turns writes them.
+
+    Only a file counts. A stem or a transcript at a caption's path, or linked from it, would be
+    replaced by the caption, so that caption is not rendered.
+    """
+    merged = mic_path.with_suffix(".merged.json")
+    inputs = {
+        "MIC": mic_path,
+        "APP": app_path,
+        "the mic transcript": mic_path.with_suffix(".transcript.json"),
+        "the app transcript": app_path.with_suffix(".transcript.json"),
+    }
+    found: list[Format] = []
+    for fmt in (Format.srt, Format.vtt):
+        caption = merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}")
+        try:
+            if caption.is_file():
+                plan_outputs({fmt: caption}, inputs)
+                found.append(fmt)
+        # OSError: a link into a directory that cannot be searched. RuntimeError: a link loop.
+        except (AppError, OSError, RuntimeError):
+            continue
+    return found
 
 
 _WORDLESS_NOTE = b"Neither side of this call has words, so there is nothing to merge.\n"

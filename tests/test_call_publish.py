@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, assert_never, cast
 
@@ -2384,6 +2385,37 @@ def test_call_finish_asks_turns_for_a_caption_only_when_it_is_a_file(
     asked = [args["formats"] for name, args in calls if name == "turns"]
     assert asked == [["json", "md"], ["json", "md", "vtt"]]
     assert mic.with_suffix(".merged.srt").is_dir()
+
+
+def _real_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the real turns, with its speaker passes off: they would call a model."""
+    monkeypatch.setattr(
+        scribe_cli, "turns", partial(scribe_cli.turns, llm_speakers=False, audio_speakers=False)
+    )
+
+
+@pytest.mark.parametrize("taken", ["mic-linked", "app-named"])
+def test_call_finish_renders_no_caption_that_is_a_stem_or_a_link_to_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: Literal["mic-linked", "app-named"]
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    match taken:
+        case "mic-linked":
+            mic, far = recorded(tmp_path / "rec")
+            mic.with_suffix(".merged.vtt").symlink_to(mic.name)
+        case "app-named":
+            mic, far = recorded(tmp_path / "rec", far=MIC.replace(".mp4", ".merged.srt"))
+        case _:
+            assert_never(taken)
+    kept = {path: path.read_bytes() for path in (mic, far)}
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert {path: path.read_bytes() for path in (mic, far)} == kept
+    assert "hello there" in mic.with_suffix(".merged.md").read_text()
 
 
 def test_call_finish_says_in_its_help_and_the_readme_that_a_redo_renders_again_the_captions() -> (
