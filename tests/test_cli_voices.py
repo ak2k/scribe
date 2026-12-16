@@ -4231,6 +4231,37 @@ def test_apply_holds_the_library_lock_so_a_forget_during_it_names_nobody_forgott
     assert (match["decision"], match["name"]) == ("named", "Bob")
 
 
+@pytest.mark.parametrize(
+    "step", ["_refuse_respelled_numbers", "_rewrite_voices", "_write_artifact"]
+)
+def test_apply_refuses_a_forget_run_at_each_step_from_its_first_read_to_its_last_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = scanned(calls, "call4", [axis(0), axis(9)], monkeypatch)
+    real = cast("Callable[..., object]", getattr(sys.modules["scribe.cli"], step))
+    during: list[int] = []
+    busy: list[bool] = []
+
+    def racing(*args: object, **kwargs: object) -> object:
+        # Set before the forget runs: a forget that takes the lock calls these steps too.
+        if not busy:
+            busy.append(True)
+            forget = ["voices", "forget", "Bob", "--in", str(calls)]
+            during.append(runner.invoke(app, forget).exit_code)
+            busy.clear()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(f"scribe.cli.{step}", racing)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert (result.exit_code, set(during)) == (0, {2}), result.output
+    assert "Bob" in [entry["name"] for entry in entries(voices)]
+
+
 def test_readme_says_apply_holds_the_library_lock() -> None:
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())
