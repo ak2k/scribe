@@ -1515,6 +1515,102 @@ def test_forget_run_while_name_runs_is_refused_so_name_writes_back_no_forgotten_
     assert [path for path in tmp_path.rglob("*.json") if holds(path, axis(0))] == []
 
 
+def test_forget_run_while_scan_embeds_is_refused_so_scan_writes_back_no_forgotten_self_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    run = fake.run
+    forget = ["voices", "forget", "Me", "--in", str(calls)]
+    during: list[int] = []
+
+    def racing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # The scan has read the transcript and has not written its entry.
+        if argv[0] != FFMPEG and not during:
+            during.append(runner.invoke(app, forget).exit_code)
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", racing)
+    swap(monkeypatch, fake)
+    scan = runner.invoke(app, ["voices", "scan", str(turns)])
+    result = runner.invoke(app, forget)
+
+    assert (scan.exit_code, during, result.exit_code) == (0, [2], 0), scan.output
+    assert entries(voices) == []
+
+
+def test_readme_says_a_scan_holds_the_library_with_name_and_forget() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    flat = " ".join(readme.split())
+
+    assert "While a `name`, `forget` or `scan` holds the library, `calibrate` exits 2" in flat
+    assert "A real scan holds the library's lock while it scans each transcript" in flat
+
+
+def _scan_while_forget_holds_the_library(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, *flags: str
+) -> Result:
+    """Run `voices scan [FLAGS] CALLS` while a forget of a name with no entries holds the lock."""
+    # This module loads without scribe.voices, as its red run at the base needs.
+    from scribe.voices import calibration_in_use  # noqa: PLC0415 - see above
+
+    during: list[Result] = []
+
+    def racing(folder: Path, warn: Callable[[str], None] | None) -> tuple[str, Calibration] | None:
+        if not during:
+            during.append(runner.invoke(app, ["voices", "scan", *flags, str(calls)]))
+        return calibration_in_use(folder, warn)
+
+    monkeypatch.setattr("scribe.cli.calibration_in_use", racing)
+    forgot = runner.invoke(app, ["voices", "forget", "Nobody", "--in", str(calls)])
+    assert (forgot.exit_code, len(during)) == (0, 1), forgot.output
+    return during[0]
+
+
+def test_scan_dry_run_while_forget_holds_the_library_lists_each_transcript_and_takes_no_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = [stage(calls, name, 2) for name in ("a", "b")]
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    listed = _scan_while_forget_holds_the_library(calls, monkeypatch, "--dry-run")
+
+    assert listed.exit_code == 0, listed.output
+    assert listed.stdout.splitlines() == [str(path) for path in turns]
+    assert listed.stderr.splitlines() == ["scribe: voices scan: 2 to scan, 0.05 hours of audio"]
+    assert fake.calls == []
+
+
+def test_scan_while_forget_holds_the_library_fails_each_transcript_only_and_a_rerun_scans_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = [stage(calls, name, 2) for name in ("a", "b")]
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    held = _scan_while_forget_holds_the_library(calls, monkeypatch)
+    rerun = runner.invoke(app, ["voices", "scan", str(calls)])
+
+    using = f"another voices name, forget, calibrate or scan is using {voices}"
+    assert held.exit_code == 0, held.output
+    assert held.stderr.splitlines() == [
+        *(f"scribe: voices scan: {path}: {using}; run this again after it" for path in turns),
+        "scribe: voices scan: 0 scanned, 0 current, 2 failed",
+    ]
+    assert rerun.stderr.splitlines() == ["scribe: voices scan: 2 scanned, 0 current, 0 failed"]
+    # One embed per transcript, all of them the rerun's.
+    assert len(fake.requests) == len(turns)
+
+
 def test_calibrate_run_while_name_or_forget_holds_the_library_exits_2_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1539,7 +1635,7 @@ def test_calibrate_run_while_name_or_forget_holds_the_library_exits_2_and_writes
 
     assert named.exit_code == 0, named.output
     assert [code for code, _ in during] == [2], during
-    assert "another voices name, forget or calibrate is using" in during[0][1]
+    assert "another voices name, forget, calibrate or scan is using" in during[0][1]
     assert not list(voices.glob("calibration.*"))
 
 
@@ -1588,7 +1684,7 @@ def test_name_and_forget_run_from_calibrate_read_to_its_write_exit_2_and_change_
     calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
 
     refused = (
-        f"scribe: another voices name, forget or calibrate is using {voices}; "
+        f"scribe: another voices name, forget, calibrate or scan is using {voices}; "
         "run this again after it\n"
     )
     assert calibrated.exit_code == 0, calibrated.output
@@ -1625,7 +1721,7 @@ def test_calibrate_run_while_forget_holds_the_library_exits_2_and_writes_nothing
     forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
 
     refused = (
-        f"scribe: another voices name, forget or calibrate is using {voices}; "
+        f"scribe: another voices name, forget, calibrate or scan is using {voices}; "
         "run this again after it\n"
     )
     assert forgot.exit_code == 0, forgot.output
@@ -2165,7 +2261,8 @@ def test_scan_decodes_the_bytes_it_hashed_though_the_audio_is_replaced_and_put_b
 def test_scan_keeps_the_voices_file_of_turns_relabeled_while_it_embedded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    library(tmp_path, monkeypatch)
+    voices = library(tmp_path, monkeypatch)
+    other = tmp_path / "other"
     turns = stage(tmp_path / "Calls", "call", 2)
     fake = hearing([axis(0), axis(1)])
     run = fake.run
@@ -2179,7 +2276,11 @@ def test_scan_keeps_the_voices_file_of_turns_relabeled_while_it_embedded(
             relabeled = turns.read_text("utf-8").replace('"Speaker 1"', '"Lee"')
             turns.write_text(relabeled, encoding="utf-8")
             swap(monkeypatch, hearing([axis(0), axis(1)]))
+            # Of another library, so the second scan takes no lock this scan holds.
+            other.mkdir(exist_ok=True)
+            monkeypatch.setenv("SCRIBE_VOICES_DIR", str(other))
             later.append(runner.invoke(app, ["voices", "scan", str(turns)]))
+            monkeypatch.setenv("SCRIBE_VOICES_DIR", str(voices))
         return run(argv, env=env, timeout=timeout)
 
     monkeypatch.setattr(fake, "run", relabeling)
