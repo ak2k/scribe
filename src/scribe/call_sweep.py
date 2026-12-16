@@ -159,7 +159,8 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
     `output` counts only when the mic is still the one the call was built from: a mic replaced
     after the outputs has new bytes, a mic whose clock ran ahead has the same. The sha256 of
     the mic track's source in the mic's `.merged.json` says what it was built from, so a mic a
-    redo built from counts and the receipt's bytes put back after that redo do not. With no
+    redo built from counts and the receipt's bytes put back after that redo do not; an output
+    older than that `.merged.json` was not rendered from it and does not count. With no
     such sha256 (no `.merged.json`, an unreadable one, not exactly one mic track, or a mic
     track with no sha256) the mic's md5 must still be the receipt's. An unreadable receipt or
     mic is not finished.
@@ -173,7 +174,8 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
             return True
         built = _built_from(mic)
         if built is not None:
-            return _sha256(mic) == built
+            merged = mic.with_suffix(".merged.json")
+            return not _newer(merged, output) and _sha256(mic) == built
         ticket = Receipt.model_validate_json(receipt.read_bytes())
         return _md5(mic) == ticket.mic.md5
     # A pydantic ValidationError is a ValueError, as is a path with a NUL.

@@ -3133,6 +3133,34 @@ def test_call_sweep_redoes_a_redone_mic_whose_published_bytes_were_put_back(
     assert len(transcribed) == 6
 
 
+def test_call_sweep_renders_the_redone_merge_of_a_replaced_mic_whose_turns_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    renders = scribe_cli.turns
+    rendered = mic.with_suffix(".merged.md")
+
+    def fails(input_path: Path) -> None:
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(scribe_cli, "turns", fails)
+
+    cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert len(transcribed) == 4
+    # The merge was built from the corrected mic; the markdown is still the old merge's.
+    assert rendered.read_text() == "ORIGINAL"
+    monkeypatch.setattr(scribe_cli, "turns", renders)
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert rendered.read_text() == "CORRECTED"
+    assert len(transcribed) == 4
+
+
 def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
