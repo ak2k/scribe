@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from scribe.call_publish import STEM, Receipt
 from scribe.schema import Transcript
+from scribe.writers import to_markdown
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -163,13 +164,13 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
     the mic track's source in the mic's `.merged.json` says what it was built from, so a mic a
     redo built from counts and the receipt's bytes put back after that redo do not; a markdown
     whose `.merged.turns.json` was built from other mic bytes was not rendered from it and does
-    not count, and neither does an output older than that `.merged.json` and older than a
+    not count, one that is the markdown of a `.merged.turns.json` built from the mic counts
+    whatever its mtime, and no other output older than that `.merged.json` and older than a
     `.merged.turns.json` built from the mic, or, with no such `.merged.turns.json`, older than
-    that `.merged.json`. With no
-    such sha256 (no `.merged.json`, an unreadable one, not exactly one mic track, or a mic
-    track with no sha256) the mic's md5 must still be the receipt's. An output whose mic cannot
-    be read is not finished, and neither is one whose receipt cannot be read when the receipt's
-    md5 decides.
+    that `.merged.json`, counts. With no such sha256 (no `.merged.json`, an unreadable one, not
+    exactly one mic track, or a mic track with no sha256) the mic's md5 must still be the
+    receipt's. An output whose mic cannot be read is not finished, and neither is one whose
+    receipt cannot be read when the receipt's md5 decides.
     """
     if receipt is None:
         return _newer(output, mic)
@@ -179,7 +180,7 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
         if mic.stat().st_mtime_ns <= output.stat().st_mtime_ns:
             return True
         merged = mic.with_suffix(".merged.json")
-        built = _built_from(merged)
+        built = _built_from(_transcript(merged))
         if built is not None:
             return _rendered_from(output, merged, built) and _sha256(mic) == built
         ticket = Receipt.model_validate_json(receipt.read_bytes())
@@ -192,26 +193,37 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
 def _rendered_from(output: Path, merged: Path, built: str) -> bool:
     """Say whether `output` was rendered from `merged`, whose mic track's sha256 is `built`.
 
-    The `.merged.turns.json` a render writes just before its markdown keeps the merge's tracks,
-    so a markdown that a render of another merge wrote after `merged` does not count, and one
-    written after a turns JSON of `merged` does even when a clock set back since dates `merged`
-    after it. With no such record the output must not be older than `merged`.
+    The `.merged.turns.json` a render writes with its markdown keeps the merge's tracks, so a
+    markdown beside one of another merge does not count, and the rendering of one of `merged`
+    does whatever the clock dated either file: turns writes the markdown after that file and
+    voices apply before it. Another output counts when it is not older than `merged` or than a
+    turns JSON of `merged`.
     """
     if output == merged:
         return True
     record = merged.with_suffix(".turns.json")
-    rendered = _built_from(record)
-    if rendered is None:
+    turns = _transcript(record)
+    rendered = _built_from(turns)
+    if turns is None or rendered is None:
         return not _newer(merged, output)
-    return rendered == built and not (_newer(merged, output) and _newer(record, output))
+    if rendered != built:
+        return False
+    if _read_file(output) == to_markdown(turns).encode():
+        return True
+    return not (_newer(merged, output) and _newer(record, output))
 
 
-def _built_from(path: Path) -> str | None:
-    """Return the sha256 of the mic bytes the transcript at `path` was built from, if it says."""
+def _transcript(path: Path) -> Transcript | None:
     try:
-        transcript = Transcript.model_validate_json(_read_file(path))
+        return Transcript.model_validate_json(_read_file(path))
     # A pydantic ValidationError is a ValueError, as is a path with a NUL.
     except (OSError, ValueError):
+        return None
+
+
+def _built_from(transcript: Transcript | None) -> str | None:
+    """Return the sha256 of the mic bytes `transcript` was built from, if it says."""
+    if transcript is None:
         return None
     tracks = [track for track in transcript.tracks or [] if track.role == "mic"]
     return tracks[0].source.sha256 if len(tracks) == 1 else None
