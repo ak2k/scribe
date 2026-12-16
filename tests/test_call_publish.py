@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, assert_never, cast
 
@@ -38,7 +39,7 @@ from scribe.errors import (
 from scribe.schema import Engine, Source, Transcript, Word
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator
+    from collections.abc import Callable, Generator, Iterator, Sequence
 
 cli = CliRunner()
 
@@ -2356,13 +2357,170 @@ def test_call_finish_says_in_its_help_and_the_readme_that_a_wordless_call_leaves
     ) in " ".join(doc.split())
     assert (
         "Before it writes that line, `call-finish` removes an earlier recording's `.merged.json` "
-        "and the `turns` files it wrote from it; an `.srt` or `.vtt` file, which it never writes, "
-        "stays."
+        "and the `turns` files it wrote from it; an `.srt` or `.vtt` file, which a call with no "
+        "words never renders, stays."
     ) in " ".join(readme.split())
     assert (
         "Before that line is written, an earlier recording's merged.json and the turns files "
         "call-finish wrote from it are removed."
     ) in " ".join(doc.split())
+
+
+def test_call_finish_asks_turns_for_a_caption_only_when_it_is_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    absent = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert absent.exit_code == 0, absent.output
+    mic.with_suffix(".merged.srt").mkdir()
+    mic.with_suffix(".merged.vtt").write_text("ORIGINAL")
+
+    present = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert present.exit_code == 0, present.output
+    asked = [args["formats"] for name, args in calls if name == "turns"]
+    assert asked == [["json", "md"], ["json", "md", "vtt"]]
+    assert mic.with_suffix(".merged.srt").is_dir()
+
+
+# Taken at import, before a test stands in for it.
+_TURNS = scribe_cli.turns
+
+
+def _real_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the real turns, with its speaker passes off: they would call a model."""
+    monkeypatch.setattr(
+        scribe_cli, "turns", partial(_TURNS, llm_speakers=False, audio_speakers=False)
+    )
+
+
+@pytest.mark.parametrize("taken", ["mic-linked", "app-named"])
+def test_call_finish_renders_no_caption_that_is_a_stem_or_a_link_to_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: Literal["mic-linked", "app-named"]
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    match taken:
+        case "mic-linked":
+            mic, far = recorded(tmp_path / "rec")
+            mic.with_suffix(".merged.vtt").symlink_to(mic.name)
+        case "app-named":
+            mic, far = recorded(tmp_path / "rec", far=MIC.replace(".mp4", ".merged.srt"))
+        case _:
+            assert_never(taken)
+    kept = {path: path.read_bytes() for path in (mic, far)}
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert {path: path.read_bytes() for path in (mic, far)} == kept
+    assert "hello there" in mic.with_suffix(".merged.md").read_text()
+
+
+@pytest.mark.parametrize("caption", ["read-only", "linked-to-the-merge", "linked-to-the-md"])
+def test_call_finish_renders_its_turns_past_a_caption_turns_would_refuse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caption: Literal["read-only", "linked-to-the-merge", "linked-to-the-md"],
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    srt, md = mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.md")
+    md.write_text("ORIGINAL")
+    match caption:
+        case "read-only":
+            srt.write_text("ORIGINAL")
+            srt.chmod(0o444)
+        case "linked-to-the-merge":
+            srt.symlink_to(mic.with_suffix(".merged.json").name)
+        case "linked-to-the-md":
+            srt.symlink_to(md.name)
+        case _:
+            assert_never(caption)
+    _transcribes(monkeypatch, {mic.name: "CORRECTED", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert "CORRECTED" in md.read_text()
+
+
+def test_call_finish_renders_the_captions_past_a_speakers_sidecar_linked_to_its_markdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    md = mic.with_suffix(".merged.md")
+    md.write_text("ORIGINAL")
+    mic.with_suffix(".merged.speakers.json").symlink_to(md.name)
+    captions = [mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")]
+    for caption in captions:
+        caption.write_text("ORIGINAL")
+    _transcribes(monkeypatch, {mic.name: "CORRECTED", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert ["CORRECTED" in caption.read_text() for caption in captions] == [True, True]
+
+
+@pytest.mark.parametrize("sidecar", ["a-link-loop", "linked-to-the-srt"])
+def test_call_finish_renders_the_captions_past_a_stale_speakers_sidecar_link(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sidecar: Literal["a-link-loop", "linked-to-the-srt"],
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    captions = [mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")]
+    for caption in captions:
+        caption.write_text("ORIGINAL")
+    speakers = mic.with_suffix(".merged.speakers.json")
+    match sidecar:
+        case "a-link-loop":
+            speakers.symlink_to(speakers.name)
+        case "linked-to-the-srt":
+            speakers.symlink_to(captions[0].name)
+        case _:
+            assert_never(sidecar)
+    _transcribes(monkeypatch, {mic.name: "CORRECTED", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert ["CORRECTED" in caption.read_text() for caption in captions] == [True, True]
+
+
+def test_call_finish_says_in_its_help_and_the_readme_that_a_redo_renders_again_the_captions() -> (
+    None
+):
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    doc = inspect.getdoc(scribe_cli.call_finish_command) or ""
+
+    assert (
+        'A redo renders again the ".merged.srt" and ".merged.vtt" files that already exist.'
+    ) in " ".join(doc.split())
+    assert (
+        "A redo renders again the `.merged.srt` and `.merged.vtt` files that already exist."
+    ) in " ".join(readme.split())
+    assert (
+        "A caption that is a symlink or has a second hard link is rendered only when the file it "
+        "names already begins as a caption of its format. One that it cannot write, or that is a "
+        "stem, a transcript or another file the call writes, is left as it is."
+    ) in " ".join(doc.split())
+    assert (
+        "A caption that is a symlink or has a second hard link is rendered only when the file it "
+        "names already begins as a caption of its format. One that it cannot write, or that is a "
+        "recording, a transcript or another file the call writes, is left as it is."
+    ) in " ".join(readme.split())
 
 
 def test_call_finish_help_and_readme_say_only_a_published_wordless_call_stops_being_retried() -> (
@@ -2920,6 +3078,97 @@ def test_call_sweep_redoes_a_replaced_mic_whose_old_merge_was_rendered_again(
 
     assert again.exit_code == 0, again.output
     assert len(transcribed) == 4
+
+
+def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    # Captions a `turns --format srt --format vtt` run wrote from the old merge.
+    captions = [mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")]
+    for caption in captions:
+        caption.write_text("ORIGINAL")
+    suffixes = {"json": ".turns.json", "md": ".md", "srt": ".srt", "vtt": ".vtt"}
+
+    def turns(input_path: Path, formats: Sequence[str] = ("json", "md")) -> None:
+        words = " ".join(word.text for word in Transcript.load(input_path).words)
+        # The real turns also rewrites, or removes, the speakers sidecar it wrote before.
+        for suffix in (*(suffixes[str(written)] for written in formats), ".speakers.json"):
+            input_path.with_name(f"{input_path.stem}{suffix}").write_text(words)
+
+    monkeypatch.setattr(scribe_cli, "turns", turns)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert [caption.read_text() for caption in captions] == ["CORRECTED", "CORRECTED"]
+    assert _holding(out, b"ORIGINAL") == []
+    assert len(transcribed) == 4
+
+
+@pytest.mark.parametrize("link", ["to-the-held-mic", "to-the-receipt", "to-the-sidecar", "hard"])
+def test_call_sweep_renders_no_caption_that_links_to_a_held_recording_or_a_publish_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    link: Literal["to-the-held-mic", "to-the-receipt", "to-the-sidecar", "hard"],
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    held, receipt = rec / "published" / MIC, rec / RECEIPT
+    published = out / RECEIPT.replace(".published", "")
+    caption = mic.with_suffix(".merged.srt")
+    match link:
+        case "to-the-held-mic":
+            caption.symlink_to(held)
+        case "to-the-receipt":
+            caption.symlink_to(receipt)
+        case "to-the-sidecar":
+            caption.symlink_to(published)
+        case "hard":
+            os.link(held, caption)
+
+            # A new file that cannot take the caption's owner or group: it is written in place.
+            def other_group(*_args: object) -> bool:
+                return False
+
+            monkeypatch.setattr(scribe_cli, "_same_access", other_group)
+        case _:
+            assert_never(link)
+    _real_turns(monkeypatch)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    # The sweep publishes the replaced mic again, which rewrites the sidecar itself.
+    named = (held, receipt, published)
+    assert [path.name for path in named if b"CORRECTED" in path.read_bytes()] == []
+    assert "CORRECTED" in mic.with_suffix(".merged.md").read_text()
+
+
+def test_call_sweep_renders_again_a_caption_that_is_a_link_or_has_a_second_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    kept = tmp_path / "subtitles"
+    kept.mkdir()
+    srt, vtt = mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")
+    # Captions an earlier turns run wrote: one through a link, one since given a second name.
+    (kept / "call.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nSpeaker 1: ORIGINAL\n\n")
+    srt.symlink_to(kept / "call.srt")
+    vtt.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nSpeaker 1: ORIGINAL\n\n")
+    os.link(vtt, kept / "call.vtt")
+    _real_turns(monkeypatch)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert ["CORRECTED" in caption.read_text() for caption in (srt, vtt)] == [True, True]
+    assert srt.is_symlink()
 
 
 def test_call_sweep_redoes_a_mic_replaced_again_while_call_finish_transcribes_the_app(
