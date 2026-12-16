@@ -1003,6 +1003,11 @@ class _Setting:
         )
 
 
+def _spoken(label: str) -> str:
+    """Return the name a turn label reads as: folded, the space around it dropped."""
+    return fold(label.strip())
+
+
 def _judge(
     setting: _Setting,
     centroid: Sequence[float],
@@ -1087,7 +1092,7 @@ def decide(
     ]
     means, shown = prototypes(scoring), display_names(scoring)
     held = {fold(each.named.name) for each in stored.speakers if each.named is not None}
-    never = {fold(label) for label in labels} - held
+    never = {_spoken(label) for label in labels} - held
     # A blank mic label leaves a merged call with no mic record.
     if merged or stored.mic is not None:
         never |= {fold(entry.name) for entry in entries if not is_named(entry)}
@@ -1138,11 +1143,11 @@ def render(transcript: Transcript, record: VoicesFile) -> Transcript | None:
     present = {turn.speaker for turn in transcript.turns}
     readers: dict[str, set[str]] = {}
     for label in present:
-        readers.setdefault(fold(named.get(label, label)), set()).add(label)
+        readers.setdefault(_spoken(named.get(label, label)), set()).add(label)
     names = {
         label: name
         for label, name in named.items()
-        if label not in present or readers[fold(name)] == {label}
+        if label not in present or readers[_spoken(name)] == {label}
     }
     if not names:
         return None

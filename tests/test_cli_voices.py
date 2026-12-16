@@ -21,7 +21,7 @@ from scribe.cli import app
 from scribe.diarizer import MODEL, REVISION
 from scribe.errors import InputValidationError
 from scribe.schema import Engine, Source, Transcript, Word
-from tests.diarizer_fakes import FFMPEG, FakeWorker
+from tests.diarizer_fakes import FFMPEG, FakeWorker, answer
 from tests.voices_fakes import (
     TURN_WORDS,
     TURNS_EACH,
@@ -4231,3 +4231,34 @@ def test_apply_on_a_merged_call_with_a_blank_mic_label_names_no_far_speaker_a_se
     match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
     assert (match["decision"], match["name"]) == ("excluded", None)
     assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize("by", ["matched", "enrolled"])
+def test_apply_gives_no_speaker_the_name_a_mic_label_holds_with_spaces_around_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage_call(calls, "call", 1, me=" Bob ")
+
+    def reply(intervals: list[list[float]]) -> dict[str, object]:
+        # No vector for the mic side: it is thin and enrolls no self entry.
+        heard = [
+            None if int((start + end) / 2) // TURN_WORDS % 2 == 0 else axis(0)
+            for start, end in intervals
+        ]
+        return answer(intervals, exclusive=[], embeddings=heard)
+
+    swap(monkeypatch, FakeWorker(reply))
+    if by == "enrolled":
+        assert runner.invoke(app, ["voices", "scan", str(target)]).exit_code == 0
+        assert _name(target, "Speaker 1", "Bob").exit_code == 0
+    before = target.read_bytes()
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert target.read_bytes() == before
+    match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
+    assert match["decision"] == ("excluded" if by == "matched" else "enrolled")
