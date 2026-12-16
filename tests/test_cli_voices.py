@@ -4315,3 +4315,30 @@ def test_apply_names_no_speaker_a_self_name_that_holds_a_line_break(
     assert target.read_bytes() == before
     match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
     assert (match["decision"], match["name"]) == ("excluded", None)
+
+
+def test_apply_that_fails_writing_the_markdown_leaves_turns_for_a_rerun_to_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    md = target.with_name("call4.md")
+    md.chmod(0o444)
+    before = target.read_bytes()
+
+    failed = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert failed.exit_code == 2
+    assert target.read_bytes() == before
+    assert cast("dict[str, object]", speakers_of(target)["Speaker 1"]["named"])["name"] == "Bob"
+    md.chmod(0o644)
+    fake = hearing([axis(0), axis(9)])
+    swap(monkeypatch, fake)
+    again = runner.invoke(app, ["voices", "apply", str(target)])
+    assert again.exit_code == 0, again.output
+    assert fake.calls == []
+    assert "**Bob**" in md.read_text(encoding="utf-8")
+    assert '"Bob"' in target.read_text(encoding="utf-8")
