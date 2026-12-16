@@ -4336,12 +4336,10 @@ def _voices_after_turns(turns_path: Path) -> None:
     stderr line and no exit code.
     """
     try:
-        library = configured(os.environ)
-        if library is None:
+        if configured(os.environ) is None:
             return
-        # A forget run between apply's read and its rewrite would see a cleared voice put back.
-        with _library_held(library):
-            _call_with_defaults(voices_apply, turns_path=_turns_to_apply(turns_path))
+        # voices apply holds the library's lock itself; a second hold here would refuse it.
+        _call_with_defaults(voices_apply, turns_path=_turns_to_apply(turns_path))
     # voices apply printed its own line before it raised this.
     except typer.Exit:
         return
