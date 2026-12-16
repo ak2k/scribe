@@ -3365,7 +3365,10 @@ def voices_apply(
             raise InputValidationError(f"{turns_path} is not a .turns.json file")
         folder = library_dir(os.environ)
         with _library_held(folder):
-            transcript = Transcript.load(turns_path)
+            # A read that waits on a pipe would hold the lock from every other voices command.
+            transcript = Transcript.parse(
+                read_regular_bytes(turns_path, "the transcript"), turns_path
+            )
             labels = {turn.speaker for turn in transcript.turns}
             _refuse_respelled_numbers(turns_path, labels)
             target = _voices_target(turns_path)
@@ -3400,7 +3403,8 @@ def voices_apply(
             # Shadow mode: with no calibration the turns keep their labels, an enrolled name's too.
             rendered = None if calibration is None else render(transcript, decided)
             # A relabel by hand, while the library was read: these writes would undo it.
-            if Transcript.load(turns_path) != transcript:
+            again = read_regular_bytes(turns_path, "the transcript")
+            if Transcript.parse(again, turns_path) != transcript:
                 raise InputValidationError(
                     f"{turns_path} changed while apply read it; run it again"
                 )

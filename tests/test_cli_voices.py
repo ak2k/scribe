@@ -4289,6 +4289,49 @@ def test_forget_lists_voices_files_under_the_lock_so_an_apply_meanwhile_writes_n
     assert not voices_path(target).exists()
 
 
+@pytest.mark.parametrize("piped_at", ["the first read", "decide"])
+def test_apply_refuses_turns_that_are_a_pipe_rather_than_wait_on_it_holding_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, piped_at: str
+) -> None:
+    from scribe.cli import decide  # noqa: PLC0415  # see above
+
+    library(tmp_path, monkeypatch)
+    target = scanned(tmp_path / "Calls", "call4", [axis(0), axis(9)], monkeypatch)
+    real = cast("Callable[..., object]", decide)
+    writers: list[int] = []
+
+    def pipe() -> None:
+        target.unlink()
+        os.mkfifo(target)
+        # A writer that never writes: a read of the pipe waits on it.
+        writers.append(os.open(target, os.O_RDWR))
+
+    def piping(*args: object, **kwargs: object) -> object:
+        pipe()
+        return real(*args, **kwargs)
+
+    if piped_at == "decide":
+        monkeypatch.setattr("scribe.cli.decide", piping)
+    else:
+        pipe()
+
+    def blocked(*_: object) -> NoReturn:
+        raise AssertionError("apply blocked on the pipe")
+
+    previous = signal.signal(signal.SIGALRM, blocked)
+    signal.setitimer(signal.ITIMER_REAL, 10)
+    try:
+        result = runner.invoke(app, ["voices", "apply", str(target)])
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        for writer in writers:
+            os.close(writer)
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: cannot read the transcript {target}: not a regular file" in result.output
+
+
 def test_readme_says_apply_holds_the_library_lock() -> None:
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())
