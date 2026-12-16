@@ -206,7 +206,9 @@ finds the lock held fails that transcript only, and a rerun scans it. `--dry-run
 takes no lock.
 
 A merged call with exactly one labeled mic track is also scanned on the mic
-side: the mic's words make segments by the same rules, a second embed-only
+side: the mic's words, in mic-clock order (an app word counts at its start plus
+the merge offset, so it ends a mic segment where it falls on the mic clock),
+make segments by the same rules, a second embed-only
 worker run reads the first 30 of them in shuffled order from the mic
 recording (sha256 checked before decode), and with 15 or more vectors the scan
 writes a `kind: "self"` entry named after the mic track's label, trimmed (`Me`
@@ -438,8 +440,10 @@ set), which publishes the call's two files as `call-publish` does, transcribes
 and merges them, and writes its turns. It exits 0 when every step succeeds or
 the pair is already merged (its mic file's `.merged.json` is a file newer than
 the call's receipt, which `call-sweep` passes, or, with no receipt, newer than
-the mic file; when the mic file is newer than that `.merged.json`, its md5
-must still be the receipt's), 3 when another publish holds the lock (nothing
+the mic file; when the mic file is newer than that `.merged.json`, it must
+still be the one the `.merged.json` was built from: its sha256 is the one in
+that file's mic track, or, when the file has none, its md5 is the receipt's),
+3 when another publish holds the lock (nothing
 done), 2 before
 any step when a transcript or merged path it would write is a directory, a
 recording or the other's path, and otherwise with the exit code of the step
@@ -499,9 +503,11 @@ ran ahead dates the mic file past
 every output, and a call published again after its outputs has a receipt newer
 than they are, so with a receipt an output counts as done only when it is newer
 than the receipt. When the published mic file is newer than that output, the
-output counts as done only when the mic file's md5 is still the receipt's: a
-mic file replaced after its outputs (new bytes) is finished again, and one
-whose clock ran ahead (same bytes) is not. `call-finish` skips a call whose
+output counts as done only when the mic file is still the one the `.merged.json`
+was built from: its sha256 is the one in that file's mic track, or, when the file
+has none, its md5 is the receipt's. A mic file replaced after its outputs (new
+bytes, even the receipt's) is finished again, and one whose clock ran ahead or
+that a redo built the outputs from (same bytes) is not. `call-finish` skips a call whose
 `.merged.json` counts as done by that rule (with no receipt, when it is newer
 than its mic file), so when the mic file it leaves has such a `.merged.json`
 and no `.merged.md` that counts as done, the sweep runs `turns` on that
