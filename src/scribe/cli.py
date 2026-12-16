@@ -20,6 +20,7 @@ import tempfile
 import time
 import unicodedata
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
@@ -155,6 +156,7 @@ from scribe.voices import (
     library_files,
     margin,
     model_key,
+    naming_folder,
     now,
     person_name,
     prototypes,
@@ -3155,8 +3157,8 @@ def _scan_mic(
     """Embed the mic words of a merged call with one labeled mic track; its record, new entry.
 
     Only a merged call's mic side is known to be the operator. The mic words are
-    speaker 0 and every other word None over the whole word list, so an app word
-    ends a mic segment.
+    speaker 0 and every other word None over the whole word list in mic-clock order,
+    so an app word ends a mic segment.
     """
     tracks = transcript.tracks or []
     mics = [index for index, track in enumerate(tracks) if track.role == "mic"]
@@ -3169,8 +3171,23 @@ def _scan_mic(
     name = unicodedata.normalize("NFC", (label or "").strip())
     if label is None or not name:
         return None
-    numbers = [0 if word.track == mic else None for word in transcript.words]
-    segments = attribution.centroid_segments(transcript.words, numbers)
+    # merge keeps each side's own clock, so the list order is not the mic's: put
+    # the words in mic-clock order, an app word shifted by the merge offset.
+    offset = transcript.engine.params.get("merge_offset_s", 0.0)
+    # A non-number, or an int no float holds, counts as no offset.
+    shift = (
+        float(offset)
+        if isinstance(offset, float | int)
+        and not isinstance(offset, bool)
+        and abs(offset) <= sys.float_info.max
+        else 0.0
+    )
+    words = sorted(
+        transcript.words,
+        key=lambda word: (word.start, 0) if word.track == mic else (word.start + shift, -1),
+    )
+    numbers = [0 if word.track == mic else None for word in words]
+    segments = attribution.centroid_segments(words, numbers)
     order = attribution.shuffled(segments)
     taken = [
         (segments[index].start, segments[index].end)
@@ -3213,19 +3230,22 @@ def _scan_mic(
     return held, entry if kept is None else None
 
 
-def _self_entry_file(entry: VoiceEntry) -> str | None:
+def _self_entry_file(
+    entry: VoiceEntry, among: Sequence[tuple[str, VoiceEntry]] | None = None
+) -> str | None:
     """The library file, as renamed, of the self entry of `entry`'s mic recording and model.
 
     The recording and the model are the voice, as the entry's id says, so one recording
-    has one self entry.
+    has one self entry. It is looked for `among` those entries when given.
 
     Raises:
         InputValidationError: The recording is enrolled under another name.
     """
     # Quiet: the scan reads the library only to find this entry, and `list` names a damaged file.
+    listed = read_entries(library_dir(os.environ), lambda _: None) if among is None else among
     found = [
         (file_name, held)
-        for file_name, held in read_entries(library_dir(os.environ), lambda _: None)
+        for file_name, held in listed
         if held.kind == "self"
         and held.source.audio_sha256 == entry.source.audio_sha256
         and held.model == entry.model
@@ -3243,8 +3263,33 @@ def _self_entry_file(entry: VoiceEntry) -> str | None:
     return None
 
 
-def _scan_one(turns_path: Path, transcript: Transcript) -> None:
-    """Embed `transcript`'s unnamed speakers and write NAME.voices.json beside it."""
+def _entry_at(folder: Path, file_name: str, locked: int | None) -> list[tuple[str, VoiceEntry]]:
+    """The entry `file_name` holds in the folder `locked` holds, or by path in `folder` with None.
+
+    Empty when the file is no regular file or no entry.
+    """
+    try:
+        # O_NONBLOCK: opening a FIFO with no writer would block forever.
+        descriptor = os.open(
+            folder / file_name if locked is None else file_name,
+            os.O_RDONLY | os.O_NONBLOCK,
+            dir_fd=locked,
+        )
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return []
+            return [(file_name, VoiceEntry.model_validate_json(handle.read()))]
+    # ValueError covers pydantic's ValidationError.
+    except (OSError, ValueError):
+        return []
+
+
+def _scan_one(turns_path: Path, transcript: Transcript, locked: int | None) -> None:
+    """Embed `transcript`'s unnamed speakers and write NAME.voices.json beside it.
+
+    The self entry is written through `locked`, the descriptor `_library_held` yielded;
+    with None it is written by path.
+    """
     if not transcript.words:
         raise InputValidationError("the transcript has no words")
     labels = align(transcript.turns, transcript.words)
@@ -3302,10 +3347,14 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     # After the checks, so a transcript that fails leaves no entry.
     if mic is not None and mic[1] is not None:
         folder = library_dir(os.environ)
-        file_name, wrote = write_entry(folder, mic[1])
+        file_name, wrote = write_entry(folder, mic[1], dir_fd=locked)
         # Another scan of this recording may have written the entry since the lookup; any
         # other file there would leave the voices file naming an entry list never shows.
-        if not wrote and _self_entry_file(mic[1]) != file_name:
+        # Read where the write was refused: a library replaced since the lock lacks it.
+        if (
+            not wrote
+            and _self_entry_file(mic[1], _entry_at(folder, file_name, locked)) != file_name
+        ):
             raise InputValidationError(
                 f"{folder / file_name} exists and is no self entry of {mic[1].name} "
                 "from this recording; nothing was changed"
@@ -3372,6 +3421,26 @@ def _fitting(path: Path, transcript: Transcript, audio: str | None) -> VoicesFil
     return stored if fits(stored, transcript.turns) and stored.audio.sha256 == audio else None
 
 
+def _refuse_entry_links(
+    outputs: Mapping[str, Path], folder: Path, locked: int | None, entry: str
+) -> None:
+    """Refuse an output whose write lands on `entry` in `folder` or the folder `locked` holds.
+
+    The scan writes the self entry through `locked`: in a library replaced since the lock,
+    the files `plan_outputs` was given by path do not hold it.
+    """
+    held = [folder.stat()] if locked is None else [folder.stat(), os.fstat(locked)]
+    for label, path in outputs.items():
+        # A destination that cannot be found takes no write.
+        with suppress(OSError):
+            landed = _destination(path)
+            parent = landed.parent.stat()
+            if _folded(landed.name) == _folded(entry) and any(
+                (parent.st_dev, parent.st_ino) == (each.st_dev, each.st_ino) for each in held
+            ):
+                raise InputValidationError(f"{label} {path} is the library file {landed}")
+
+
 @voices_app.command(name="apply")
 def voices_apply(
     turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
@@ -3403,7 +3472,7 @@ def voices_apply(
         audio = None if scope is None else scope.source.sha256
         stored = _fitting(target, transcript, audio)
         if stored is None:
-            _scan_one(turns_path, transcript)
+            _scan_one(turns_path, transcript, _HELD_LIBRARY.get())
             stored = _fitting(target, transcript, audio)
         if stored is None:
             raise InputValidationError(f"{target} changed while apply read it; run it again")
@@ -3428,6 +3497,8 @@ def voices_apply(
         # Again with the library: the scan can write a self entry that a link at an output names.
         library = {f"the library file {path}": path for path in library_files(folder)}
         plan_outputs(outputs, {**recordings, **library})
+        if stored.mic is not None and stored.mic.entry is not None:
+            _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
         _rewrite_voices(target, decided)
         if rendered is not None and rendered != transcript:
             # The markdown first: a rerun renders only while turns.json is not yet rendered.
@@ -3463,7 +3534,7 @@ def voices_scan(
         try:
             # A name, forget or calibrate during the scan would see its write undone or
             # measure files this one is changing; a dry run writes nothing and takes no lock.
-            with nullcontext() if dry_run else _library_held(library_dir(os.environ)):
+            with nullcontext() if dry_run else _library_held(library_dir(os.environ)) as locked:
                 transcript = Transcript.load(turns_path)
                 if is_current(voices_path(turns_path), transcript.turns):
                     current += 1
@@ -3473,7 +3544,7 @@ def voices_scan(
                     last = transcript.words[-1].end if transcript.words else 0.0
                     hours += (last if transcript.duration is None else transcript.duration) / 3600
                 else:
-                    _scan_one(turns_path, transcript)
+                    _scan_one(turns_path, transcript, locked)
                     scanned += 1
         # OSError too: a stat of the audio or the write of the voices file can fail.
         except (AppError, OSError) as exc:
@@ -3501,14 +3572,22 @@ def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
     _publish(path, stored.model_dump_json(indent=2) + "\n")
 
 
+# The descriptor `_library_held` holds, for a command run inside it, as call-finish runs apply.
+_HELD_LIBRARY: ContextVar[int | None] = ContextVar("held_library", default=None)
+
+
 @contextmanager
-def _library_held(folder: Path) -> Generator[None]:
+def _library_held(folder: Path) -> Generator[int]:
     """Hold the library folder's lock, refused while a name, forget, calibrate or scan holds it.
 
     A forget run between a name's read and its write of a voices file would see
     that write put back the voice it cleared, and so would one run while a scan
     embeds. A calibrate run during a name, forget or scan would measure entries
     and voices files that run is changing.
+
+    It yields the locked folder's descriptor. The writes and deletes made under the lock
+    go through it, so a folder renamed or replaced after the lock gets none of them;
+    reads stay by path.
     """
     descriptor = os.open(folder, os.O_RDONLY)
     try:
@@ -3519,7 +3598,11 @@ def _library_held(folder: Path) -> Generator[None]:
                 f"another voices name, forget, calibrate or scan is using {folder}; "
                 "run this again after it"
             ) from None
-        yield
+        token = _HELD_LIBRARY.set(descriptor)
+        try:
+            yield descriptor
+        finally:
+            _HELD_LIBRARY.reset(token)
     finally:
         os.close(descriptor)
 
@@ -3585,7 +3668,7 @@ def voices_name(
         folder = library_dir(os.environ)
         who = person_name(person)
         target = companion(transcript, ".voices.json")
-        with _library_held(folder):
+        with _library_held(folder) as locked:
             stored = _read_voices(target)
             # A relabel since the scan moves a label onto another voice.
             turns = companion(transcript, ".turns.json")
@@ -3648,7 +3731,7 @@ def voices_name(
                 None,
             )
             if file_name is None:
-                file_name, wrote = write_entry(folder, entry)
+                file_name, wrote = write_entry(folder, entry, dir_fd=locked)
                 # Anything else at the name would leave the cleared centroid with no readable copy.
                 if not wrote:
                     raise InputValidationError(
@@ -3855,7 +3938,7 @@ def voices_forget(
             raise InputValidationError("give exactly one of NAME and --unnamed")
         library = library_dir(os.environ)
         files, left = _voices_files(folders)
-        with _library_held(library):
+        with _library_held(library) as locked:
             # A scan writing one now fails that transcript, and a rerun writes it again.
             for path in left:
                 path.unlink(missing_ok=True)
@@ -3895,7 +3978,8 @@ def voices_forget(
             cuts = {key: (means[key], every) for key, (_, every) in grouped.items()}
             cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
             for path in paths:
-                path.unlink()
+                with naming_folder(library):
+                    os.unlink(path.name, dir_fd=locked)
             deleted = len(paths)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
@@ -4016,7 +4100,7 @@ def voices_calibrate(
             if not is_folder(folder):
                 raise InputValidationError(f"{folder} is not a folder")
         library = library_dir(os.environ)
-        with _library_held(library):
+        with _library_held(library) as locked:
             everyone = current_entries(read_entries(library, _warn))
             entries = [entry for entry in everyone if is_named(entry)]
             files: list[VoicesFile] = []
@@ -4092,7 +4176,7 @@ def voices_calibrate(
             )
             text = calibration.model_dump_json(indent=2) + "\n"
             written = calibration_name(made_at, text)
-            write_once(library, written, text)
+            write_once(library, written, text, dir_fd=locked)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
     # Finite but huge margins overflow the 5th percentile past what Calibration holds.
@@ -4229,6 +4313,9 @@ def call_finish_command(
     stem, or the other's path. A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
+    With SCRIBE_VOICES_DIR set, voices apply then runs on the turns, and its failure does not
+    change the exit code: an error it reports prints its own "scribe: <cause>" line to stderr,
+    and any other failure, a bad setting included, prints one "scribe: voices: <cause>" line.
     When neither transcript has words, "<mic stem>.merged.md" is written first,
     holding one line that says so, and merge then refuses with exit 2 as before:
     call-sweep reads that file as a published call finished, and still retries a
@@ -4300,6 +4387,63 @@ def call_finish_command(
     # its words, so a redo renders it again; one that is absent is not created.
     formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"), formats=formats)
+    _voices_after_turns(mic_path.with_suffix(".merged.turns.json"))
+
+
+def _voices_after_turns(turns_path: Path) -> None:
+    """Run `voices apply` on a call's turns when the voice library is set; never fail the call.
+
+    The transcript is the call's product and names are an addition: a failure here is one
+    stderr line and no exit code.
+    """
+    try:
+        library = configured(os.environ)
+        if library is None:
+            return
+        # A forget run between apply's read and its rewrite would see a cleared voice put back.
+        with _library_held(library):
+            _call_with_defaults(voices_apply, turns_path=_turns_to_apply(turns_path))
+    # voices apply printed its own line before it raised this.
+    except typer.Exit:
+        return
+    except Exception as exc:  # noqa: BLE001  # any failure here is a line, not an exit code
+        # A stderr nobody reads any more (a closed stream or pipe) must not fail the call either.
+        with suppress(OSError, ValueError):
+            typer.echo(f"scribe: voices: {_one_line(exc)}", err=True)
+    finally:
+        _drop_unwritable_stderr()
+
+
+def _drop_unwritable_stderr() -> None:
+    """Point stderr at /dev/null when a flush of it fails.
+
+    The line it holds would fail again at interpreter shutdown, which exits 120.
+    """
+    stream = sys.stderr
+    # A process started with no stderr has None here, and nothing waits to be written.
+    if stream is None:
+        return
+    with suppress(OSError, ValueError):
+        try:
+            stream.flush()
+        except OSError:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, stream.fileno())
+            finally:
+                os.close(devnull)
+            stream.flush()
+
+
+def _turns_to_apply(path: Path) -> Path:
+    """Refuse a FIFO or a device at `path` or at its markdown, each of which apply opens.
+
+    turns writes either as a stream, and opening it again waits for the other end.
+    """
+    for each in (path, companion(path, ".md")):
+        if each.exists() and not each.is_file():
+            raise InputValidationError(f"{each} is not a regular file")
+    return path
 
 
 # How a caption file begins, as turns writes it, after any byte-order mark an editor adds.
@@ -4505,7 +4649,8 @@ def call_sweep_command(
     markdown of a merged.turns.json that names this sha256 or is not older than the merged.json;
     or, when that file has none, its md5 is the receipt's). When the
     mic stem call-finish leaves has a done
-    merged.json and no done merged.md, turns runs on that merged.json. A call whose merged.json
+    merged.json and no done merged.md, turns runs on that merged.json, then voices apply on its
+    turns when SCRIBE_VOICES_DIR is set. A call whose merged.json
     or merged.md is the same file as its mic or app stem runs no step: one stderr line says
     "<output> is MIC" (or "is APP"). After a
     stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
@@ -4579,6 +4724,7 @@ def call_sweep_command(
             # call-finish skips a call whose merge is done, so turns it left undone are run here.
             if call_sweep.unrendered(job):
                 _call_with_defaults(turns, input_path=job.mic.with_suffix(".merged.json"))
+                _voices_after_turns(job.mic.with_suffix(".merged.turns.json"))
         # A call-finish that fails after its publish leaves the in-place outputs the only
         # transcript of the call, so they are kept.
         except typer.Exit as exc:
