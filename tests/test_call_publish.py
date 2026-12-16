@@ -1505,6 +1505,28 @@ def test_call_finish_refuses_an_app_stem_at_a_turns_output_path_before_any_step(
         assert far.read_bytes() == before
 
 
+@pytest.mark.parametrize("link", ["hard", "sym"])
+def test_call_finish_refuses_a_mic_stem_linked_at_the_turns_file_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    alias = mic.with_suffix(".merged.turns.json")
+    if link == "hard":
+        os.link(mic, alias)
+    else:
+        alias.symlink_to(mic.name)
+    before = mic.read_bytes()
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is MIC" in result.output
+    assert calls == []
+    assert mic.read_bytes() == before
+
+
 def test_call_finish_documents_the_turns_outputs_it_refuses_a_stem_at() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
