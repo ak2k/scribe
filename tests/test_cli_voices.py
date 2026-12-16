@@ -1643,6 +1643,38 @@ def test_forget_run_while_scan_embeds_into_a_replaced_library_writes_back_no_sel
     assert (during, entries(voices)) == ([0], []), scan.output
 
 
+def test_forget_run_while_call_finish_applies_into_a_replaced_library_writes_back_no_self_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    run = fake.run
+    forget = ["voices", "forget", "Me", "--in", str(calls)]
+    during: list[int] = []
+
+    def racing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # A sync replaces the library folder call-finish locked, then a forget runs.
+        if argv[0] != FFMPEG and not during:
+            voices.rename(tmp_path / "replaced")
+            voices.mkdir()
+            during.append(runner.invoke(app, forget).exit_code)
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", racing)
+    swap(monkeypatch, fake)
+    cli._voices_after_turns(turns)  # pyright: ignore[reportPrivateUsage]  # call-finish's apply step
+
+    assert (during, len(entries(voices)), len(entries(tmp_path / "replaced"))) == (
+        [0],
+        0,
+        1,
+    ), capsys.readouterr().err
+
+
 def test_name_run_into_a_replaced_library_writes_its_entry_in_the_folder_it_locked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

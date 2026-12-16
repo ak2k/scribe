@@ -20,6 +20,7 @@ import tempfile
 import time
 import unicodedata
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout, suppress
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
@@ -3400,7 +3401,7 @@ def voices_apply(
         audio = None if scope is None else scope.source.sha256
         stored = _fitting(target, transcript, audio)
         if stored is None:
-            _scan_one(turns_path, transcript, None)
+            _scan_one(turns_path, transcript, _HELD_LIBRARY.get())
             stored = _fitting(target, transcript, audio)
         if stored is None:
             raise InputValidationError(f"{target} changed while apply read it; run it again")
@@ -3498,6 +3499,10 @@ def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
     _publish(path, stored.model_dump_json(indent=2) + "\n")
 
 
+# The descriptor `_library_held` holds, for a command run inside it, as call-finish runs apply.
+_HELD_LIBRARY: ContextVar[int | None] = ContextVar("held_library", default=None)
+
+
 @contextmanager
 def _library_held(folder: Path) -> Generator[int]:
     """Hold the library folder's lock, refused while a name, forget, calibrate or scan holds it.
@@ -3520,7 +3525,11 @@ def _library_held(folder: Path) -> Generator[int]:
                 f"another voices name, forget, calibrate or scan is using {folder}; "
                 "run this again after it"
             ) from None
-        yield descriptor
+        token = _HELD_LIBRARY.set(descriptor)
+        try:
+            yield descriptor
+        finally:
+            _HELD_LIBRARY.reset(token)
     finally:
         os.close(descriptor)
 
