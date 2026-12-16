@@ -2923,9 +2923,14 @@ def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() 
     assert (
         "an output counts as done when it is newer than the receipt and, when the mic stem is "
         "newer than the output, the mic stem is still the one the merged.json was built from "
-        "(its sha256 is the one in that file's mic track and the output is not older than that "
-        "file, or, when that file has none, its md5 is the receipt's)"
+        "(its sha256 is the one in that file's mic track, the output is not older than that "
+        "file, and the merged.turns.json beside a merged.md names no other mic sha256; or, when "
+        "that file has none, its md5 is the receipt's)"
     ) in doc
+    rule = " ".join((inspect.getdoc(call_sweep.finished) or "").split())
+    assert (
+        "neither does a markdown whose `.merged.turns.json` was built from other mic bytes"
+    ) in rule
     assert "it must still be the one the `.merged.json` was built from" in readme
     assert "the mic file is still the one the `.merged.json` was built from" in readme
     finish = " ".join((inspect.getdoc(scribe_cli.call_finish_command) or "").split())
@@ -3222,6 +3227,35 @@ def test_finished_reads_no_receipt_when_the_merge_says_what_a_newer_mic_was_buil
         "An output whose mic cannot be read is not finished, and neither is one whose receipt "
         "cannot be read when the receipt's md5 decides."
     ) in doc
+
+
+def test_call_sweep_renders_again_a_redone_mic_whose_old_merge_was_rendered_after_the_redo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    merged, rendered = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.md")
+    old = merged.read_bytes()
+    _real_turns(monkeypatch)
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert swept.exit_code == 0, swept.output
+    # A render of the old merge, started before the redo, writes its outputs after it.
+    redone, stamp = merged.read_bytes(), merged.stat().st_mtime_ns
+    merged.write_bytes(old)
+    late = cli.invoke(app, ["turns", str(merged), "--no-llm-speakers", "--no-audio-speakers"])
+    assert late.exit_code == 0, late.output
+    merged.write_bytes(redone)
+    os.utime(merged, ns=(stamp, stamp))
+    assert "ORIGINAL" in rendered.read_text()
+    ahead = rendered.stat().st_mtime_ns + 5 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert "CORRECTED" in rendered.read_text()
+    assert len(transcribed) == 4
 
 
 def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(
