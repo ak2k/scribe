@@ -1066,15 +1066,16 @@ def decide(
     labels: Collection[str],
     *,
     mine: Collection[str] = (),
+    merged: bool = False,
 ) -> list[VoicesSpeaker]:
     """Return `stored`'s speakers, each with the match `apply` decided and the name it takes.
 
     `entries` are the library's current-model entries; none of this recording is scored:
     neither of `stored`'s audio nor of `mine`, the sha256 of each track of a merged call.
     They still count toward the self entries that count. A name a record here holds, a name
-    already a turn label in `labels`, and on a merged call every self name are scored and
-    never assigned. Candidates take their best name by descending score then label, each
-    name once. A newly named record's centroid is None.
+    already a turn label in `labels`, and on a merged call (`merged`, or `stored` has a mic
+    record) every self name are scored and never assigned. Candidates take their best name
+    by descending score then label, each name once. A newly named record's centroid is None.
     """
     file, chosen = calibration if calibration is not None else (None, None)
     setting = _Setting(file=file, chosen=chosen)
@@ -1087,7 +1088,8 @@ def decide(
     means, shown = prototypes(scoring), display_names(scoring)
     held = {fold(each.named.name) for each in stored.speakers if each.named is not None}
     never = {fold(label) for label in labels} - held
-    if stored.mic is not None:
+    # A blank mic label leaves a merged call with no mic record.
+    if merged or stored.mic is not None:
         never |= {fold(entry.name) for entry in entries if not is_named(entry)}
     judged: dict[str, tuple[Match, tuple[float, str] | None]] = {}
     for speaker in stored.speakers:

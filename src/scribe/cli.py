@@ -3369,7 +3369,10 @@ def voices_apply(
         tracks = transcript.tracks or ()
         mine = {track.source.sha256 for track in tracks if track.source.sha256 is not None}
         calibration = calibration_in_use(folder, _warn)
-        speakers = decide(stored, current_entries(held), calibration, labels, mine=mine)
+        merged = transcript.tracks is not None
+        speakers = decide(
+            stored, current_entries(held), calibration, labels, mine=mine, merged=merged
+        )
         decided = stored.model_copy(update={"speakers": speakers})
         # Shadow mode: with no calibration the turns keep their labels, an enrolled name's too.
         rendered = None if calibration is None else render(transcript, decided)

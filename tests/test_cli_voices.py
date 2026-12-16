@@ -4199,3 +4199,35 @@ def test_apply_decides_on_the_voices_file_it_checked_though_another_replaces_it_
     assert result.exit_code == 2
     assert "changed while apply read it; run it again" in result.output
     assert first.read_bytes() == before
+
+
+@pytest.mark.parametrize("me", ["", "  "])
+def test_apply_on_a_merged_call_with_a_blank_mic_label_names_no_far_speaker_a_self_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, me: str
+) -> None:
+    from scribe.voices import (  # noqa: PLC0415 - see above
+        calibration_name,
+        entry_file_name,
+        model_key,
+    )
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _clock(monkeypatch, "mac")
+    for entry in _seeds():
+        name = entry_file_name("Me", entry.source.audio_sha256, entry.model, "self")
+        (voices / name).write_text(entry.model_dump_json(), encoding="utf-8")
+    low = _calibration(0.60).model_copy(update={"model": model_key()})
+    text = low.model_dump_json(indent=2) + "\n"
+    (voices / calibration_name(low.made_at, text)).write_text(text, encoding="utf-8")
+    target = stage_call(calls, "call", 1, me=me)
+    before = target.read_bytes()
+    # The far side is an echo of the operator's voice.
+    swap(monkeypatch, hearing([axis(5), axis(0)]))
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
+    assert (match["decision"], match["name"]) == ("excluded", None)
+    assert target.read_bytes() == before
