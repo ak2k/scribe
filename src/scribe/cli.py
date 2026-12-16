@@ -3370,6 +3370,26 @@ def _fitting(path: Path, transcript: Transcript, audio: str | None) -> VoicesFil
     return stored if fits(stored, transcript.turns) and stored.audio.sha256 == audio else None
 
 
+def _refuse_entry_links(
+    outputs: Mapping[str, Path], folder: Path, locked: int | None, entry: str
+) -> None:
+    """Refuse an output whose write lands on `entry` in `folder` or the folder `locked` holds.
+
+    The scan writes the self entry through `locked`, so a library replaced since the lock
+    holds it in neither folder the library's path lists.
+    """
+    held = [folder.stat()] if locked is None else [folder.stat(), os.fstat(locked)]
+    for label, path in outputs.items():
+        # A destination that cannot be found takes no write.
+        with suppress(OSError):
+            landed = _destination(path)
+            parent = landed.parent.stat()
+            if _folded(landed.name) == _folded(entry) and any(
+                (parent.st_dev, parent.st_ino) == (each.st_dev, each.st_ino) for each in held
+            ):
+                raise InputValidationError(f"{label} {path} is the library file {landed}")
+
+
 @voices_app.command(name="apply")
 def voices_apply(
     turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
@@ -3426,6 +3446,8 @@ def voices_apply(
         # Again with the library: the scan can write a self entry that a link at an output names.
         library = {f"the library file {path}": path for path in library_files(folder)}
         plan_outputs(outputs, {**recordings, **library})
+        if stored.mic is not None and stored.mic.entry is not None:
+            _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
         _rewrite_voices(target, decided)
         if rendered is not None and rendered != transcript:
             # The markdown first: a rerun renders only while turns.json is not yet rendered.

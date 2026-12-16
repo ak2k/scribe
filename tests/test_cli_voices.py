@@ -1756,6 +1756,43 @@ def test_calibrate_run_into_a_replaced_library_writes_its_file_in_the_folder_it_
     ) == (0, 0, 1), calibrated.output
 
 
+@pytest.mark.parametrize("into", ["library", "replaced"])
+def test_call_finish_apply_into_a_replaced_library_refuses_a_markdown_linked_to_the_self_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], into: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    turns = stage_call(calls, "call", 1)
+    fake = hearing([axis(5), axis(0)])
+    run = fake.run
+    copied: list[Path] = []
+
+    def replacing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # A sync replaces the library folder call-finish locked with a copy of it.
+        if argv[0] != FFMPEG and not copied:
+            copied.append(Path(shutil.copytree(voices, tmp_path / "copy")))
+            voices.rename(tmp_path / "replaced")
+            copied[0].rename(voices)
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", replacing)
+    swap(monkeypatch, fake)
+    # The self entry's name in the library the path names, or in the folder the scan locked.
+    linked = tmp_path / into / mic_entry_name(calls, "self")
+    md = turns.with_name("call.md")
+    md.unlink()
+    md.symlink_to(linked)
+
+    cli._voices_after_turns(turns)  # pyright: ignore[reportPrivateUsage]  # call-finish's apply step
+
+    err = capsys.readouterr().err
+    marked = [path for path in tmp_path.rglob("*.voice.json") if b"**Bob**" in path.read_bytes()]
+    assert (f"the markdown {md} is the library file {linked}" in err, marked) == (True, []), err
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
 def test_scan_name_calibrate_and_forget_name_the_library_folder_that_refuses_a_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
