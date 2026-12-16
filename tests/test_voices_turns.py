@@ -6,20 +6,20 @@ import json
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING, cast
+from functools import partial
+from pathlib import Path
+from typing import cast
 
 import pytest
 
 from scribe.cli import (
     _without_naming,  # pyright: ignore[reportPrivateUsage]  # a rerun's engine params are set by no command
     app,
+    turns,
 )
 from scribe.schema import Engine
 from tests.diarizer_fakes import FakeWorker
 from tests.voices_fakes import axis, hearing, library, runner, scanned, speakers_of, stage, swap
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _FLAGS = ["--no-llm-speakers", "--no-audio-speakers"]
 
@@ -139,6 +139,78 @@ def test_turns_with_a_bad_library_setting_writes_its_turns_when_stderr_is_a_brok
 
     assert child.returncode == 0
     assert _speakers(target) == {"Speaker 1", "Speaker 2"}
+
+
+def _ffprobe(argv: list[str], **_settings: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(argv, 0, stdout="12.5\n", stderr="")
+
+
+_REFUSED = "scribe: voices: SCRIBE_VOICES_DIR must be an absolute path, not relative/library"
+
+
+def _voices_lines(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if line.startswith("scribe: voices:")]
+
+
+def _stems_with_real_turns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A call's stems in tmp_path/rec whose merge writes two speakers; a refused library setting."""
+    merged = stage(tmp_path / "staged", "call", 2).with_name("call.json").read_bytes()
+    folder = tmp_path / "rec"
+    folder.mkdir()
+    mic, far = folder / "Call 20261118 0958 mic.mp4", folder / "Call 20261118 0958 app.mp4"
+    mic.write_bytes(b"mic")
+    far.write_bytes(b"app")
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        pass
+
+    def merge(mic_path: Path, app_path: Path) -> None:
+        mic.with_suffix(".merged.json").write_bytes(merged)
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr("scribe.call_publish.default_run", _ffprobe)
+    monkeypatch.setattr("scribe.cli.transcribe", transcribe)
+    monkeypatch.setattr("scribe.cli.merge", merge)
+    # The call steps run turns with its defaults, and the speaker pass would call claude.
+    monkeypatch.setattr(
+        "scribe.cli.turns", partial(turns, llm_speakers=False, audio_speakers=False)
+    )
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", "relative/library")
+    return mic, far
+
+
+def test_call_finish_with_a_bad_library_setting_says_so_in_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, far = _stems_with_real_turns(tmp_path, monkeypatch)
+
+    result = runner.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert _voices_lines(result.stderr) == [_REFUSED]
+    assert _speakers(mic.with_suffix(".merged.turns.json")) == {"Speaker 1", "Speaker 2"}
+
+
+def test_call_sweep_with_a_bad_library_setting_says_so_in_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, far = _stems_with_real_turns(tmp_path, monkeypatch)
+    out = tmp_path / "Calls"
+    out.mkdir()
+    publishing = runner.invoke(app, ["call-publish", str(mic), str(far), "--to", str(out)])
+    assert publishing.exit_code == 0, publishing.output
+    published = Path(publishing.stdout.splitlines()[0])
+    # An earlier call-finish merged the call, and its turns step failed.
+    merged = published.with_suffix(".merged.json")
+    merged.write_bytes(tmp_path.joinpath("staged", "call.json").read_bytes())
+    stamp = (tmp_path / "rec" / "Call 20261118 0958.published.json").stat().st_mtime_ns + 10**9
+    os.utime(merged, ns=(stamp, stamp))
+
+    result = runner.invoke(app, ["call-sweep", str(tmp_path / "rec"), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert _voices_lines(result.stderr) == [_REFUSED]
+    assert _speakers(published.with_suffix(".merged.turns.json")) == {"Speaker 1", "Speaker 2"}
 
 
 def test_without_naming_drops_the_voices_params_an_earlier_run_left() -> None:
