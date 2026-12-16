@@ -1263,6 +1263,29 @@ def test_call_finish_runs_no_voices_step_when_its_markdown_is_a_fifo(
     assert _voices_lines(result.stderr) == [f"scribe: voices: {fifo} is not a regular file"]
 
 
+def test_call_finish_refuses_a_voices_forget_run_while_its_voices_step_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+    forget = ["voices", "forget", "--unnamed", "--in", str(tmp_path / "Calls")]
+    during: list[int] = []
+
+    def voices_apply(turns_path: Path) -> None:
+        # Apply's rewrite of the voices file would put back a centroid this forget clears.
+        during.append(cli.invoke(app, forget).exit_code)
+
+    monkeypatch.setattr("scribe.cli.voices_apply", voices_apply)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert (result.exit_code, during) == (0, [2]), result.output
+
+
 def test_call_finish_adds_no_line_when_the_voices_step_exits_nonzero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1308,6 +1331,10 @@ def test_the_readme_says_the_call_steps_run_voices_apply_when_the_library_is_set
     assert "runs voices apply on them when `SCRIBE_VOICES_DIR` is set" in text
     assert "then voices apply on its turns when `SCRIBE_VOICES_DIR` is set" in text
     assert "Only `call-finish` and `call-sweep` read the setting besides" in text
+    assert (
+        "The step holds the library's lock as a scan does, so a `name`, `forget` or"
+        " `calibrate` run then exits 2."
+    ) in text
     finish = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
     sweep = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
     assert "With SCRIBE_VOICES_DIR set, voices apply then runs on the turns" in finish

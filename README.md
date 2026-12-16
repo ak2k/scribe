@@ -185,7 +185,9 @@ library set, bare `scribe voices` prints the group help and exits 0. Only
 `scribe voices apply` on a call's `.merged.turns.json` after its turns step, and a
 failure of that step never changes the exit code: an error voices apply reports
 prints its own `scribe: <cause>` line to stderr, and any other failure, a bad
-setting included, prints one line, `scribe: voices: <cause>`.
+setting included, prints one line, `scribe: voices: <cause>`. The step holds
+the library's lock as a scan does, so a `name`, `forget` or `calibrate` run
+then exits 2.
 
 ```bash
 scribe voices scan Calls/ [--dry-run]
