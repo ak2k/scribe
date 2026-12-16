@@ -4262,6 +4262,33 @@ def test_apply_refuses_a_forget_run_at_each_step_from_its_first_read_to_its_last
     assert "Bob" in [entry["name"] for entry in entries(voices)]
 
 
+def test_forget_lists_voices_files_under_the_lock_so_an_apply_meanwhile_writes_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    real = cast("Callable[..., object]", vars(sys.modules["scribe.cli"])["_voices_files"])
+    during: list[Result] = []
+
+    def racing(*args: object, **kwargs: object) -> object:
+        listed = real(*args, **kwargs)
+        # An apply that scans call4 runs after the listing and before the forget's writes.
+        during.append(runner.invoke(app, ["voices", "apply", str(target)]))
+        return listed
+
+    monkeypatch.setattr("scribe.cli._voices_files", racing)
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert [apply.exit_code for apply in during] == [2], [apply.output for apply in during]
+    assert "another voices name, forget, calibrate or scan is using" in during[0].output
+    assert not voices_path(target).exists()
+
+
 def test_readme_says_apply_holds_the_library_lock() -> None:
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())

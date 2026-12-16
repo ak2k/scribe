@@ -3836,8 +3836,9 @@ def voices_forget(
         if (name is None) != unnamed:
             raise InputValidationError("give exactly one of NAME and --unnamed")
         library = library_dir(os.environ)
-        files, left = _voices_files(folders)
         with _library_held(library):
+            # Listed under the lock: an apply or scan holding it may be writing a voices file.
+            files, left = _voices_files(folders)
             # A scan writing one now fails that transcript, and a rerun writes it again.
             for path in left:
                 path.unlink(missing_ok=True)
