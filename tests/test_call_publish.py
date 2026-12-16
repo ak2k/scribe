@@ -1179,6 +1179,37 @@ def test_call_finish_exits_0_when_the_voices_step_raises_and_stderr_is_gone(
     assert result.exit_code == 0
 
 
+_VOICES_CHILD = """
+import sys
+from pathlib import Path
+from scribe import cli
+if sys.argv[2] == "raises":
+    def voices_apply(turns_path):
+        raise RuntimeError("boom")
+    cli.voices_apply = voices_apply
+cli._voices_after_turns(Path(sys.argv[1]))
+"""
+
+
+@pytest.mark.parametrize("failure", ["raises", "reports"])
+def test_the_voices_step_leaves_exit_0_in_a_process_whose_stderr_pipe_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Literal["raises", "reports"]
+) -> None:
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    argv = [sys.executable, "-c", _VOICES_CHILD, str(tmp_path / "x mic.merged.turns.json"), failure]
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        # A real process: its shutdown flushes stderr again, which the runner's stream never does.
+        # S603: this interpreter, a constant program and test-chosen arguments.
+        child = subprocess.run(argv, stderr=writer, check=False, timeout=60)  # noqa: S603
+    finally:
+        os.close(writer)
+
+    assert child.returncode == 0
+
+
 def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

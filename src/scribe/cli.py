@@ -4291,6 +4291,25 @@ def _voices_after_turns(turns_path: Path) -> None:
         # A stderr nobody reads any more (a closed stream or pipe) must not fail the call either.
         with suppress(OSError, ValueError):
             typer.echo(f"scribe: voices: {_one_line(exc)}", err=True)
+    finally:
+        _drop_unwritable_stderr()
+
+
+def _drop_unwritable_stderr() -> None:
+    """Point stderr at /dev/null when a flush of it fails.
+
+    The line it holds would fail again at interpreter shutdown, which exits 120.
+    """
+    with suppress(OSError, ValueError):
+        try:
+            sys.stderr.flush()
+        except OSError:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, sys.stderr.fileno())
+            finally:
+                os.close(devnull)
+            sys.stderr.flush()
 
 
 def _turns_to_read(path: Path) -> Path:
