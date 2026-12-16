@@ -4283,7 +4283,7 @@ def _voices_after_turns(turns_path: Path) -> None:
     try:
         if configured(os.environ) is None:
             return
-        _call_with_defaults(voices_apply, turns_path=turns_path)
+        _call_with_defaults(voices_apply, turns_path=_turns_to_read(turns_path))
     # voices apply printed its own line before it raised this.
     except typer.Exit:
         return
@@ -4291,6 +4291,13 @@ def _voices_after_turns(turns_path: Path) -> None:
         # A stderr nobody reads any more (a closed stream or pipe) must not fail the call either.
         with suppress(OSError, ValueError):
             typer.echo(f"scribe: voices: {_one_line(exc)}", err=True)
+
+
+def _turns_to_read(path: Path) -> Path:
+    """Refuse a FIFO or a device at `path`: turns writes one as a stream, and reading it waits."""
+    if path.exists() and not path.is_file():
+        raise InputValidationError(f"{path} is not a regular file")
+    return path
 
 
 _WORDLESS_NOTE = b"Neither side of this call has words, so there is nothing to merge.\n"

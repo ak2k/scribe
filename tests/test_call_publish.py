@@ -41,6 +41,8 @@ from scribe.schema import Engine, Source, Transcript, Word
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
 
+    from click.testing import Result
+
 cli = CliRunner()
 
 
@@ -1171,6 +1173,37 @@ def test_call_finish_exits_0_when_the_voices_step_raises_and_stderr_is_gone(
 
     assert result.exception is None, repr(result.exception)
     assert result.exit_code == 0
+
+
+def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    # turns wrote its stream to this FIFO and its reader took it; nothing writes it again.
+    fifo = out / MIC.replace(".mp4", ".merged.turns.json")
+    os.mkfifo(fifo)
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+    results: list[Result] = []
+    args = ["call-finish", str(mic), str(far), "--to", str(out)]
+    runner = threading.Thread(target=lambda: results.append(cli.invoke(app, args)), daemon=True)
+
+    runner.start()
+    runner.join(timeout=10)
+    waited = runner.is_alive()
+    if waited:
+        # A writer that comes and goes ends the read, so the run returns and restores stderr.
+        with contextlib.suppress(OSError):
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        runner.join(timeout=10)
+
+    assert not waited, "call-finish waited for a writer on its turns FIFO"
+    assert results[0].exit_code == 0, results[0].output
+    assert f"scribe: voices: {fifo} is not a regular file" in results[0].stderr.splitlines()
 
 
 def test_call_finish_adds_no_line_when_the_voices_step_exits_nonzero(
