@@ -97,6 +97,21 @@ def test_turns_renders_nothing_from_a_voices_file_of_other_turns(
     assert _speakers(target) == {"Speaker 1", "Speaker 2"}
 
 
+def test_turns_renders_nothing_from_another_recordings_voices_file_of_the_same_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, target = _applied(tmp_path, monkeypatch)
+    # call1 is another recording whose turns are call4's, and its voices file names Speaker 1 Bob.
+    other = calls / "call1.voices.json"
+    assert '"Bob"' in other.read_text(encoding="utf-8")
+    target.with_name("call4.voices.json").write_bytes(other.read_bytes())
+
+    result = runner.invoke(app, ["turns", str(calls / "call4.json"), *_FLAGS])
+
+    assert result.exit_code == 0, result.output
+    assert _speakers(target) == {"Speaker 1", "Speaker 2"}
+
+
 def test_turns_with_a_bad_library_setting_warns_in_one_line_and_goes_on_unrendered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

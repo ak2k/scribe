@@ -1400,11 +1400,10 @@ def _rendered_by_voices(built: Transcript, directory: Path, stem: str) -> Transc
         return built
     if library is None:
         return built
-    try:
-        stored = _read_voices(directory / (stem + ".voices.json"))
-    except AppError:
-        return built
-    if not fits(stored, built.turns):
+    scope = _pass_scope(built)
+    audio = None if scope is None else scope.source.sha256
+    stored = _fitting(directory / (stem + ".voices.json"), built, audio)
+    if stored is None:
         return built
     return render(built, stored) or built
 
