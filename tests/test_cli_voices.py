@@ -13,7 +13,7 @@ import stat
 import sys
 from collections.abc import MutableMapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast, override
+from typing import TYPE_CHECKING, Literal, NoReturn, cast, override
 
 import pytest
 
@@ -604,10 +604,10 @@ def test_the_self_entry_another_scan_writes_after_the_lookup_is_kept_and_the_sca
     turns = stage_call(calls, "call", 2)
     swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
 
-    def raced(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
+    def raced(folder: Path, entry: VoiceEntry, *, dir_fd: int) -> tuple[str, bool]:
         # Another scan of the same call writes the same entry first.
-        write_entry(folder, entry)
-        return write_entry(folder, entry)
+        write_entry(folder, entry, dir_fd=dir_fd)
+        return write_entry(folder, entry, dir_fd=dir_fd)
 
     monkeypatch.setattr("scribe.cli.write_entry", raced)
 
@@ -1607,9 +1607,9 @@ def test_forget_run_into_a_replaced_library_deletes_in_the_folder_it_locked(
     turns = scanned(calls, "call", [axis(0), axis(1)], monkeypatch)
     assert _name(turns, "Speaker 1", "Bob").exit_code == 0
 
-    real = cli._clear_centroids  # pyright: ignore[reportPrivateUsage]  # test seam
+    real: Callable[..., int] = cli._clear_centroids  # pyright: ignore[reportPrivateUsage]  # test seam
 
-    def replacing(*args: Any) -> int:
+    def replacing(*args: object) -> int:
         # A sync replaces the library folder with a copy after the forget read it.
         copy = tmp_path / "copy"
         shutil.copytree(voices, copy)
@@ -1785,10 +1785,10 @@ def test_name_and_forget_run_from_calibrate_read_to_its_write_exit_2_and_change_
         race("read")
         return held
 
-    def writing(folder: Path, name: str, text: str) -> bool:
+    def writing(folder: Path, name: str, text: str, *, dir_fd: int) -> bool:
         # Calibrate has measured and has not written its file.
         race("write")
-        return write_once(folder, name, text)
+        return write_once(folder, name, text, dir_fd=dir_fd)
 
     monkeypatch.setattr("scribe.cli.read_entries", reading)
     monkeypatch.setattr("scribe.cli.write_once", writing)
