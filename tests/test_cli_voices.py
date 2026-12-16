@@ -4289,9 +4289,9 @@ def test_forget_lists_voices_files_under_the_lock_so_an_apply_meanwhile_writes_n
     assert not voices_path(target).exists()
 
 
-@pytest.mark.parametrize("piped_at", ["the first read", "decide"])
+@pytest.mark.parametrize("at_decide", [False, True], ids=["first-read", "read-again"])
 def test_apply_refuses_turns_that_are_a_pipe_rather_than_wait_on_it_holding_the_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, piped_at: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at_decide: bool
 ) -> None:
     from scribe.cli import decide  # noqa: PLC0415  # see above
 
@@ -4310,7 +4310,7 @@ def test_apply_refuses_turns_that_are_a_pipe_rather_than_wait_on_it_holding_the_
         pipe()
         return real(*args, **kwargs)
 
-    if piped_at == "decide":
+    if at_decide:
         monkeypatch.setattr("scribe.cli.decide", piping)
     else:
         pipe()
