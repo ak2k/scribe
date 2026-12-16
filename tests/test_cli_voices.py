@@ -4143,3 +4143,31 @@ def test_show_quotes_the_longest_turn_of_a_speaker_whose_label_a_render_named(
     assert after.output.splitlines()[0].startswith("Speaker 1: ")
     assert not after.output.splitlines()[0].endswith('""')
     assert after.output == before.output
+
+
+@pytest.mark.parametrize("linked", ["entry", "calibration", "self"])
+def test_apply_refuses_a_markdown_that_links_to_a_library_file_and_leaves_the_file_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    merged = linked == "self"
+    target = stage_call(calls, "call", 1) if merged else stage(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0)] if merged else [axis(0), axis(9)]))
+    # A merged call's self entry is written by the scan apply runs: the link dangles till then.
+    found = {
+        "entry": lambda: next(voices.glob("bob.*.voice.json")),
+        "calibration": lambda: next(voices.glob("calibration.*.json")),
+        "self": lambda: voices / mic_entry_name(calls, "self"),
+    }
+    held = found[linked]()
+    md = target.with_name("call.md")
+    md.unlink()
+    md.symlink_to(held)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2
+    assert f"scribe: the markdown {md} is the library file {held}" in result.output
+    assert b"**Bob**" not in held.read_bytes()

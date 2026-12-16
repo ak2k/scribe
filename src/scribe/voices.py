@@ -843,6 +843,15 @@ def calibration_in_use(
     )
 
 
+def library_files(folder: Path) -> list[Path]:
+    """Return each file of `folder` named as an entry or a calibration, whether it parses or not."""
+    return [
+        path
+        for path in sorted(folder.iterdir())
+        if is_entry_name(path.name) or _CALIBRATION_NAME.fullmatch(path.name) is not None
+    ]
+
+
 # The home entries that must agree before any self entry counts.
 SELF_SEEDS = 3
 

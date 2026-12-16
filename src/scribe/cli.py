@@ -150,6 +150,7 @@ from scribe.voices import (
     is_temporary,
     is_turns_name,
     library_dir,
+    library_files,
     margin,
     model_key,
     now,
@@ -3340,7 +3341,8 @@ def voices_apply(
             "turns.json": turns_path,
             "the markdown": companion(turns_path, ".md"),
         }
-        plan_outputs(outputs, _recordings(turns_path, transcript))
+        recordings = _recordings(turns_path, transcript)
+        plan_outputs(outputs, recordings)
         scope = _pass_scope(transcript)
         audio = None if scope is None else scope.source.sha256
         # Another recording's voices file can hold the same turns.
@@ -3361,6 +3363,9 @@ def voices_apply(
             raise InputValidationError(f"{turns_path} changed while apply read it; run it again")
         if _read_voices(target) != stored:
             raise InputValidationError(f"{target} changed while apply read it; run it again")
+        # Again with the library: the scan can write a self entry that a link at an output names.
+        library = {f"the library file {path}": path for path in library_files(folder)}
+        plan_outputs(outputs, {**recordings, **library})
         _rewrite_voices(target, decided)
         if rendered is not None and rendered != transcript:
             # The markdown first: a rerun renders only while turns.json is not yet rendered.
