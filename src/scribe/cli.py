@@ -3207,19 +3207,22 @@ def _scan_mic(
     return held, entry if kept is None else None
 
 
-def _self_entry_file(entry: VoiceEntry) -> str | None:
+def _self_entry_file(
+    entry: VoiceEntry, among: Sequence[tuple[str, VoiceEntry]] | None = None
+) -> str | None:
     """The library file, as renamed, of the self entry of `entry`'s mic recording and model.
 
     The recording and the model are the voice, as the entry's id says, so one recording
-    has one self entry.
+    has one self entry. It is looked for `among` those entries when given.
 
     Raises:
         InputValidationError: The recording is enrolled under another name.
     """
     # Quiet: the scan reads the library only to find this entry, and `list` names a damaged file.
+    listed = read_entries(library_dir(os.environ), lambda _: None) if among is None else among
     found = [
         (file_name, held)
-        for file_name, held in read_entries(library_dir(os.environ), lambda _: None)
+        for file_name, held in listed
         if held.kind == "self"
         and held.source.audio_sha256 == entry.source.audio_sha256
         and held.model == entry.model
@@ -3235,6 +3238,27 @@ def _self_entry_file(entry: VoiceEntry) -> str | None:
             f"not as {entry.name}; nothing was changed"
         )
     return None
+
+
+def _entry_at(folder: Path, file_name: str, locked: int | None) -> list[tuple[str, VoiceEntry]]:
+    """The entry `file_name` holds in the folder `locked` holds, or by path in `folder` with None.
+
+    Empty when the file is no regular file or no entry.
+    """
+    try:
+        # O_NONBLOCK: opening a FIFO with no writer would block forever.
+        descriptor = os.open(
+            folder / file_name if locked is None else file_name,
+            os.O_RDONLY | os.O_NONBLOCK,
+            dir_fd=locked,
+        )
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return []
+            return [(file_name, VoiceEntry.model_validate_json(handle.read()))]
+    # ValueError covers pydantic's ValidationError.
+    except (OSError, ValueError):
+        return []
 
 
 def _scan_one(turns_path: Path, transcript: Transcript, locked: int | None) -> None:
@@ -3303,7 +3327,11 @@ def _scan_one(turns_path: Path, transcript: Transcript, locked: int | None) -> N
         file_name, wrote = write_entry(folder, mic[1], dir_fd=locked)
         # Another scan of this recording may have written the entry since the lookup; any
         # other file there would leave the voices file naming an entry list never shows.
-        if not wrote and _self_entry_file(mic[1]) != file_name:
+        # Read where the write was refused: a library replaced since the lock lacks it.
+        if (
+            not wrote
+            and _self_entry_file(mic[1], _entry_at(folder, file_name, locked)) != file_name
+        ):
             raise InputValidationError(
                 f"{folder / file_name} exists and is no self entry of {mic[1].name} "
                 "from this recording; nothing was changed"

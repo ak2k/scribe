@@ -1793,6 +1793,39 @@ def test_call_finish_apply_into_a_replaced_library_refuses_a_markdown_linked_to_
     assert (f"the markdown {md} is the library file {linked}" in err, marked) == (True, []), err
 
 
+def test_rescan_into_a_replaced_library_keeps_the_self_entry_the_locked_folder_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    swap(monkeypatch, fake)
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    voices_path(turns).unlink()
+    run = fake.run
+    replaced: list[Path] = []
+
+    def replacing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # A sync replaces the library folder the scan locked, which holds the self entry.
+        if argv[0] != FFMPEG and not replaced:
+            replaced.append(voices.rename(tmp_path / "replaced"))
+            voices.mkdir()
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", replacing)
+    scan = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert (
+        scan.stderr.splitlines(),
+        entries(voices),
+        len(entries(replaced[0])),
+        voices_path(turns).exists(),
+    ) == (["scribe: voices scan: 1 scanned, 0 current, 0 failed"], [], 1, True)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
 def test_scan_name_calibrate_and_forget_name_the_library_folder_that_refuses_a_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
