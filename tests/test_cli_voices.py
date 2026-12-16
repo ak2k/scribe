@@ -4513,6 +4513,172 @@ def test_apply_refuses_turns_or_a_voices_file_changed_while_it_read_the_library(
     assert "changed while apply read it; run it again" in result.output
 
 
+def test_apply_holds_the_library_lock_so_a_forget_during_it_names_nobody_forgotten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.cli import decide  # noqa: PLC0415  # see above
+
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = scanned(calls, "call4", [axis(0), axis(9)], monkeypatch)
+    during: list[Result] = []
+    real = cast("Callable[..., object]", decide)
+
+    def racing(*args: object, **kwargs: object) -> object:
+        # Apply has read the library and has not written the voices file.
+        if not during:
+            during.append(runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("scribe.cli.decide", racing)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert [forget.exit_code for forget in during] == [2], [forget.output for forget in during]
+    assert "another voices name, forget, calibrate or scan is using" in during[0].output
+    assert result.exit_code == 0, result.output
+    match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
+    assert (match["decision"], match["name"]) == ("named", "Bob")
+
+
+@pytest.mark.parametrize(
+    "step", ["_refuse_respelled_numbers", "_rewrite_voices", "_write_artifact"]
+)
+def test_apply_refuses_a_forget_run_at_each_step_from_its_first_read_to_its_last_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = scanned(calls, "call4", [axis(0), axis(9)], monkeypatch)
+    real = cast("Callable[..., object]", getattr(sys.modules["scribe.cli"], step))
+    during: list[int] = []
+    busy: list[bool] = []
+
+    def racing(*args: object, **kwargs: object) -> object:
+        # Set before the forget runs: a forget that takes the lock calls these steps too.
+        if not busy:
+            busy.append(True)
+            forget = ["voices", "forget", "Bob", "--in", str(calls)]
+            during.append(runner.invoke(app, forget).exit_code)
+            busy.clear()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(f"scribe.cli.{step}", racing)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert (result.exit_code, set(during)) == (0, {2}), result.output
+    assert "Bob" in [entry["name"] for entry in entries(voices)]
+
+
+def test_forget_lists_voices_files_under_the_lock_so_an_apply_meanwhile_writes_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    real = cast("Callable[..., object]", vars(sys.modules["scribe.cli"])["_voices_files"])
+    during: list[Result] = []
+
+    def racing(*args: object, **kwargs: object) -> object:
+        listed = real(*args, **kwargs)
+        # An apply that scans call4 runs after the listing and before the forget's writes.
+        during.append(runner.invoke(app, ["voices", "apply", str(target)]))
+        return listed
+
+    monkeypatch.setattr("scribe.cli._voices_files", racing)
+
+    result = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert result.exit_code == 0, result.output
+    assert [apply.exit_code for apply in during] == [2], [apply.output for apply in during]
+    assert "another voices name, forget, calibrate or scan is using" in during[0].output
+    assert not voices_path(target).exists()
+
+
+def _apply_unblocked(target: Path) -> Result:
+    """Run voices apply on `target`; a wait of 10 s on a pipe fails the test."""
+
+    def blocked(*_: object) -> NoReturn:
+        raise AssertionError("apply blocked on the pipe")
+
+    previous = signal.signal(signal.SIGALRM, blocked)
+    signal.setitimer(signal.ITIMER_REAL, 10)
+    try:
+        return runner.invoke(app, ["voices", "apply", str(target)])
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.mark.parametrize(
+    "step",
+    ["library_dir", "decide", "_embed_private"],
+    ids=["first-read", "read-again", "scan-read-again"],
+)
+def test_apply_refuses_turns_that_are_a_pipe_rather_than_wait_on_it_holding_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    # Not scanned: apply scans it, and the scan reads the turns again after the embed.
+    target = stage(tmp_path / "Calls", "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    real = cast("Callable[..., object]", getattr(sys.modules["scribe.cli"], step))
+    writers: list[int] = []
+
+    def piping(*args: object, **kwargs: object) -> object:
+        if not writers:
+            target.unlink()
+            os.mkfifo(target)
+            # A writer that never writes: a read of the pipe waits on it.
+            writers.append(os.open(target, os.O_RDWR))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(f"scribe.cli.{step}", piping)
+
+    result = _apply_unblocked(target)
+    for writer in writers:
+        os.close(writer)
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: cannot read the transcript {target}: not a regular file" in result.output
+
+
+def test_apply_refuses_a_markdown_that_is_a_pipe_before_it_writes_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = scanned(calls, "call4", [axis(0), axis(9)], monkeypatch)
+    md = target.with_name("call4.md")
+    md.unlink()
+    # Nobody reads it: a write to it waits.
+    os.mkfifo(md)
+    before = (voices_path(target).read_bytes(), target.read_bytes())
+
+    result = _apply_unblocked(target)
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: cannot write the markdown {md}: not a regular file" in result.output
+    assert (voices_path(target).read_bytes(), target.read_bytes()) == before
+
+
+def test_readme_says_apply_holds_the_library_lock() -> None:
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    text = " ".join(readme.read_text(encoding="utf-8").split())
+
+    assert (
+        "`apply` holds the same lock from its first read to its last write, so a `name`,"
+        " `forget` or `calibrate` run then exits 2; an `apply` that finds it held exits 2"
+        " and writes nothing."
+    ) in text
+
+
 def test_apply_refuses_a_label_that_numbers_a_speaker_other_than_as_speaker_n(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
