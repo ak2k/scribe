@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -24,7 +25,7 @@ from scribe.diarizer import DIMENSION, MODEL, REVISION
 from scribe.errors import AppError, InputValidationError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 
     from scribe.schema import Transcript, Turn, Word
 
@@ -456,28 +457,56 @@ def entry_file_name(name: str, audio_sha256: str, model: str, kind: EntryKind = 
     return f"{slug(name)}.{digest[:_ENTRY_ID_LENGTH]}.voice.json"
 
 
-def write_once(folder: Path, name: str, text: str) -> bool:
+@contextlib.contextmanager
+def naming_folder(folder: Path) -> Generator[None]:
+    """Put `folder` before the file names an OSError raised in the block carries.
+
+    For calls made relative to `folder`'s descriptor, whose errors name only the file.
+    """
+    try:
+        yield
+    except OSError as exc:
+        if isinstance(exc.filename, str):  # pyright: ignore[reportAny]  # typeshed types it Any
+            exc.filename = str(folder / exc.filename)
+        if isinstance(exc.filename2, str):  # pyright: ignore[reportAny]  # typeshed types it Any
+            exc.filename2 = str(folder / exc.filename2)
+        raise
+
+
+def write_once(folder: Path, name: str, text: str, *, dir_fd: int | None = None) -> bool:
     """Write `text` as `name` in `folder` unless that name exists; return whether it wrote.
 
     The text goes to a dot-prefixed temporary file that is then linked onto the final
-    name, which refuses a name that exists: no file is ever rewritten.
+    name, which refuses a name that exists: no file is ever rewritten. With `dir_fd`,
+    the descriptor of an open folder, the temporary file and the link are made in that
+    folder, so a `folder` path renamed or replaced since it was opened gets neither.
     """
+    if dir_fd is None:
+        held = os.open(folder, os.O_RDONLY)
+        try:
+            return write_once(folder, name, text, dir_fd=held)
+        finally:
+            os.close(held)
     # A forget deletes it, so a write killed part way leaves no part of the voice.
-    temporary = folder / f".{os.getpid()}.{name}"
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.link(temporary, folder / name)
-    except FileExistsError:
-        return False
-    finally:
-        temporary.unlink(missing_ok=True)
+    temporary = f".{os.getpid()}.{name}"
+    with naming_folder(folder):
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=dir_fd)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.link(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except FileExistsError:
+            return False
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=dir_fd)
     return True
 
 
-def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
+def write_entry(folder: Path, entry: VoiceEntry, *, dir_fd: int | None = None) -> tuple[str, bool]:
     """Write `entry` in `folder` unless its file name exists; return the name and whether it wrote.
+
+    `dir_fd` is `write_once`'s.
 
     Raises:
         InputValidationError: The entry holds text UTF-8 cannot encode.
@@ -488,7 +517,7 @@ def write_entry(folder: Path, entry: VoiceEntry) -> tuple[str, bool]:
     # PydanticSerializationError, a ValueError, on a file name UTF-8 cannot encode.
     except ValueError as exc:
         raise InputValidationError(f"cannot write {name}: {exc}") from exc
-    return name, write_once(folder, name, text)
+    return name, write_once(folder, name, text, dir_fd=dir_fd)
 
 
 def is_entry_name(name: str) -> bool:
