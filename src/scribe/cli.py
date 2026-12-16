@@ -4109,10 +4109,10 @@ def call_finish_command(
 
 
 def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
-    """The caption formats whose file is beside the merge, in the order turns writes them.
+    """The caption formats, srt then vtt, whose file beside the merge a redo renders again.
 
     Only a file counts. A stem or a transcript at a caption's path, or linked from it, would be
-    replaced by the caption, and a caption turns refuses refuses the whole run, so neither is
+    replaced by the caption, and one caption turns refuses fails its whole run: neither is
     rendered.
     """
     merged = mic_path.with_suffix(".merged.json")
