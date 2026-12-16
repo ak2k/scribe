@@ -2418,6 +2418,35 @@ def test_call_finish_renders_no_caption_that_is_a_stem_or_a_link_to_one(
     assert "hello there" in mic.with_suffix(".merged.md").read_text()
 
 
+@pytest.mark.parametrize("caption", ["read-only", "linked-to-the-merge", "linked-to-the-md"])
+def test_call_finish_renders_its_turns_past_a_caption_turns_would_refuse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caption: Literal["read-only", "linked-to-the-merge", "linked-to-the-md"],
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    srt, md = mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.md")
+    md.write_text("ORIGINAL")
+    match caption:
+        case "read-only":
+            srt.write_text("ORIGINAL")
+            srt.chmod(0o444)
+        case "linked-to-the-merge":
+            srt.symlink_to(mic.with_suffix(".merged.json").name)
+        case "linked-to-the-md":
+            srt.symlink_to(md.name)
+        case _:
+            assert_never(caption)
+    _transcribes(monkeypatch, {mic.name: "CORRECTED", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert "CORRECTED" in md.read_text()
+
+
 def test_call_finish_says_in_its_help_and_the_readme_that_a_redo_renders_again_the_captions() -> (
     None
 ):
@@ -2429,6 +2458,14 @@ def test_call_finish_says_in_its_help_and_the_readme_that_a_redo_renders_again_t
     ) in " ".join(doc.split())
     assert (
         "A redo renders again the `.merged.srt` and `.merged.vtt` files that already exist."
+    ) in " ".join(readme.split())
+    assert (
+        "A caption it cannot write, or that is a stem, a transcript or another file the call "
+        "writes, is left as it is."
+    ) in " ".join(doc.split())
+    assert (
+        "A caption it cannot write, or that is a recording, a transcript or another file the call "
+        "writes, is left as it is."
     ) in " ".join(readme.split())
 
 

@@ -4042,6 +4042,8 @@ def call_finish_command(
     wordless pair whose publish failed. Before that line is written, an earlier
     recording's merged.json and the turns files call-finish wrote from it are removed.
     A redo renders again the ".merged.srt" and ".merged.vtt" files that already exist.
+    A caption it cannot write, or that is a stem, a transcript or another file the call
+    writes, is left as it is.
     When the mic stem's inode, size or mtime differs after the app transcribe from what it
     was before the mic transcribe, or the mic stem cannot be looked at, nothing is merged,
     one line says so, and the command exits 1: call-sweep then finds the call due again.
@@ -4110,7 +4112,8 @@ def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
     """The caption formats whose file is beside the merge, in the order turns writes them.
 
     Only a file counts. A stem or a transcript at a caption's path, or linked from it, would be
-    replaced by the caption, so that caption is not rendered.
+    replaced by the caption, and a caption turns refuses refuses the whole run, so neither is
+    rendered.
     """
     merged = mic_path.with_suffix(".merged.json")
     inputs = {
@@ -4118,13 +4121,21 @@ def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
         "APP": app_path,
         "the mic transcript": mic_path.with_suffix(".transcript.json"),
         "the app transcript": app_path.with_suffix(".transcript.json"),
+        "the input": merged,
+        "the speakers sidecar": merged.with_name(f"{merged.stem}.speakers.json"),
+    }
+    outputs: dict[str, Path] = {
+        fmt: merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}") for fmt in _DEFAULT_FORMATS
     }
     found: list[Format] = []
     for fmt in (Format.srt, Format.vtt):
         caption = merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}")
         try:
             if caption.is_file():
-                plan_outputs({fmt: caption}, inputs)
+                plan_outputs({**outputs, fmt: caption}, inputs)
+                # The caption alone: a FIFO among the other outputs reads a close as end of file.
+                prove_writable(OutputPlan({fmt: caption}))
+                outputs[fmt] = caption
                 found.append(fmt)
         # OSError: a link into a directory that cannot be searched. RuntimeError: a link loop.
         except (AppError, OSError, RuntimeError):
