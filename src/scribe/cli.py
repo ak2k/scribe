@@ -130,6 +130,7 @@ from scribe.voices import (
     calibration_name,
     certain_impostor_pairs,
     companion,
+    configured,
     count_self,
     counted_self,
     cross_host_scores,
@@ -4220,6 +4221,9 @@ def call_finish_command(
     stem, or the other's path. A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
+    With SCRIBE_VOICES_DIR set, voices apply then runs on the turns, and its failure does not
+    change the exit code: an error it reports prints its own "scribe: <cause>" line to stderr,
+    and any other failure, a bad setting included, prints one "scribe: voices: <cause>" line.
     When neither transcript has words, "<mic stem>.merged.md" is written first,
     holding one line that says so, and merge then refuses with exit 2 as before:
     call-sweep reads that file as a published call finished, and still retries a
@@ -4291,6 +4295,63 @@ def call_finish_command(
     # its words, so a redo renders it again; one that is absent is not created.
     formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
     _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"), formats=formats)
+    _voices_after_turns(mic_path.with_suffix(".merged.turns.json"))
+
+
+def _voices_after_turns(turns_path: Path) -> None:
+    """Run `voices apply` on a call's turns when the voice library is set; never fail the call.
+
+    The transcript is the call's product and names are an addition: a failure here is one
+    stderr line and no exit code.
+    """
+    try:
+        library = configured(os.environ)
+        if library is None:
+            return
+        # A forget run between apply's read and its rewrite would see a cleared voice put back.
+        with _library_held(library):
+            _call_with_defaults(voices_apply, turns_path=_turns_to_apply(turns_path))
+    # voices apply printed its own line before it raised this.
+    except typer.Exit:
+        return
+    except Exception as exc:  # noqa: BLE001  # any failure here is a line, not an exit code
+        # A stderr nobody reads any more (a closed stream or pipe) must not fail the call either.
+        with suppress(OSError, ValueError):
+            typer.echo(f"scribe: voices: {_one_line(exc)}", err=True)
+    finally:
+        _drop_unwritable_stderr()
+
+
+def _drop_unwritable_stderr() -> None:
+    """Point stderr at /dev/null when a flush of it fails.
+
+    The line it holds would fail again at interpreter shutdown, which exits 120.
+    """
+    stream = sys.stderr
+    # A process started with no stderr has None here, and nothing waits to be written.
+    if stream is None:
+        return
+    with suppress(OSError, ValueError):
+        try:
+            stream.flush()
+        except OSError:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, stream.fileno())
+            finally:
+                os.close(devnull)
+            stream.flush()
+
+
+def _turns_to_apply(path: Path) -> Path:
+    """Refuse a FIFO or a device at `path` or at its markdown, each of which apply opens.
+
+    turns writes either as a stream, and opening it again waits for the other end.
+    """
+    for each in (path, companion(path, ".md")):
+        if each.exists() and not each.is_file():
+            raise InputValidationError(f"{each} is not a regular file")
+    return path
 
 
 # How a caption file begins, as turns writes it, after any byte-order mark an editor adds.
@@ -4496,7 +4557,8 @@ def call_sweep_command(
     markdown of a merged.turns.json that names this sha256 or is not older than the merged.json;
     or, when that file has none, its md5 is the receipt's). When the
     mic stem call-finish leaves has a done
-    merged.json and no done merged.md, turns runs on that merged.json. A call whose merged.json
+    merged.json and no done merged.md, turns runs on that merged.json, then voices apply on its
+    turns when SCRIBE_VOICES_DIR is set. A call whose merged.json
     or merged.md is the same file as its mic or app stem runs no step: one stderr line says
     "<output> is MIC" (or "is APP"). After a
     stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
@@ -4570,6 +4632,7 @@ def call_sweep_command(
             # call-finish skips a call whose merge is done, so turns it left undone are run here.
             if call_sweep.unrendered(job):
                 _call_with_defaults(turns, input_path=job.mic.with_suffix(".merged.json"))
+                _voices_after_turns(job.mic.with_suffix(".merged.turns.json"))
         # A call-finish that fails after its publish leaves the in-place outputs the only
         # transcript of the call, so they are kept.
         except typer.Exit as exc:
