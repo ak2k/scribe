@@ -4136,7 +4136,8 @@ def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
                 # is not the caption's, and only the caption is opened to prove it writable.
                 prove_writable(plan_outputs({fmt: caption}, others))
                 found.append(fmt)
-        # OSError: a link into a directory that cannot be searched. RuntimeError: a link loop.
+        # OSError: no caption, or a link into a directory that cannot be searched.
+        # RuntimeError: a link loop.
         except (AppError, OSError, RuntimeError):
             continue
     return found
