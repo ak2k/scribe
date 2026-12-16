@@ -2923,8 +2923,8 @@ def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() 
     assert (
         "an output counts as done when it is newer than the receipt and, when the mic stem is "
         "newer than the output, the mic stem is still the one the merged.json was built from "
-        "(its sha256 is the one in that file's mic track, or, when it has none, its md5 is the "
-        "receipt's)"
+        "(its sha256 is the one in that file's mic track and the output is not older than that "
+        "file, or, when that file has none, its md5 is the receipt's)"
     ) in doc
     assert "it must still be the one the `.merged.json` was built from" in readme
     assert "the mic file is still the one the `.merged.json` was built from" in readme
