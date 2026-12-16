@@ -7,15 +7,17 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import signal
 import stat
 import sys
 from collections.abc import MutableMapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NoReturn, cast, override
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast, override
 
 import pytest
 
+from scribe import cli
 from scribe.cleanup import read_regular_bytes
 from scribe.cli import app
 from scribe.diarizer import MODEL, REVISION
@@ -1541,6 +1543,115 @@ def test_forget_run_while_scan_embeds_is_refused_so_scan_writes_back_no_forgotte
 
     assert (scan.exit_code, during, result.exit_code) == (0, [2], 0), scan.output
     assert entries(voices) == []
+
+
+def test_forget_run_while_scan_embeds_into_a_replaced_library_writes_back_no_self_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = stage_call(calls, "call", 2)
+    fake = hearing([axis(5), axis(0), axis(1)])
+    run = fake.run
+    forget = ["voices", "forget", "Me", "--in", str(calls)]
+    during: list[int] = []
+
+    def racing(
+        argv: list[str], *, env: dict[str, str], timeout: float
+    ) -> subprocess.CompletedProcess[str]:
+        # A sync replaces the library folder the scan locked, then a forget runs.
+        if argv[0] != FFMPEG and not during:
+            voices.rename(tmp_path / "replaced")
+            voices.mkdir()
+            during.append(runner.invoke(app, forget).exit_code)
+        return run(argv, env=env, timeout=timeout)
+
+    monkeypatch.setattr(fake, "run", racing)
+    swap(monkeypatch, fake)
+    scan = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert (during, entries(voices)) == ([0], []), scan.output
+
+
+def test_name_run_into_a_replaced_library_writes_its_entry_in_the_folder_it_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The base has no scribe.voices: imported at the top, it stops this file collecting there.
+    from scribe.voices import write_entry  # noqa: PLC0415  # see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = scanned(calls, "call", [axis(0), axis(1)], monkeypatch)
+
+    def replacing(folder: Path, entry: VoiceEntry, **held: int | None) -> tuple[str, bool]:
+        # A sync replaces the library folder after the name locked it.
+        voices.rename(tmp_path / "replaced")
+        voices.mkdir()
+        return write_entry(folder, entry, **held)
+
+    monkeypatch.setattr("scribe.cli.write_entry", replacing)
+    named = _name(turns, "Speaker 1", "Bob")
+
+    assert (named.exit_code, len(entries(voices)), len(entries(tmp_path / "replaced"))) == (
+        0,
+        0,
+        1,
+    ), named.output
+
+
+def test_forget_run_into_a_replaced_library_deletes_in_the_folder_it_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = scanned(calls, "call", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+
+    real = cli._clear_centroids  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def replacing(*args: Any) -> int:
+        # A sync replaces the library folder with a copy after the forget read it.
+        copy = tmp_path / "copy"
+        shutil.copytree(voices, copy)
+        voices.rename(tmp_path / "replaced")
+        copy.rename(voices)
+        return real(*args)
+
+    monkeypatch.setattr("scribe.cli._clear_centroids", replacing)
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert (forgot.exit_code, len(entries(voices)), len(entries(tmp_path / "replaced"))) == (
+        0,
+        1,
+        0,
+    ), forgot.output
+
+
+def test_calibrate_run_into_a_replaced_library_writes_its_file_in_the_folder_it_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.voices import write_once  # noqa: PLC0415  # see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+
+    def replacing(folder: Path, name: str, text: str, **held: int | None) -> bool:
+        # A sync replaces the library folder after the calibrate locked it.
+        voices.rename(tmp_path / "replaced")
+        voices.mkdir()
+        return write_once(folder, name, text, **held)
+
+    monkeypatch.setattr("scribe.cli.write_once", replacing)
+    calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
+
+    assert (
+        calibrated.exit_code,
+        len(list(voices.glob("calibration.*.json"))),
+        len(list((tmp_path / "replaced").glob("calibration.*.json"))),
+    ) == (0, 0, 1), calibrated.output
 
 
 def test_readme_says_a_scan_holds_the_library_with_name_and_forget() -> None:
