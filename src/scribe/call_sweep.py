@@ -165,12 +165,10 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
     redo built from counts and the receipt's bytes put back after that redo do not; a markdown
     whose `.merged.turns.json` was built from other mic bytes was not rendered from it and does
     not count, one that is the markdown of a `.merged.turns.json` built from the mic counts
-    whatever its mtime, and no other output older than that `.merged.json` and older than a
-    `.merged.turns.json` built from the mic, or, with no such `.merged.turns.json`, older than
-    that `.merged.json`, counts. With no such sha256 (no `.merged.json`, an unreadable one, not
-    exactly one mic track, or a mic track with no sha256) the mic's md5 must still be the
-    receipt's. An output whose mic cannot be read is not finished, and neither is one whose
-    receipt cannot be read when the receipt's md5 decides.
+    whatever its mtime, and no other output older than that `.merged.json` counts. With no such
+    sha256 (no `.merged.json`, an unreadable one, not exactly one mic track, or a mic track with
+    no sha256) the mic's md5 must still be the receipt's. An output whose mic cannot be read is
+    not finished, and neither is one whose receipt cannot be read when the receipt's md5 decides.
     """
     if receipt is None:
         return _newer(output, mic)
@@ -196,21 +194,19 @@ def _rendered_from(output: Path, merged: Path, built: str) -> bool:
     The `.merged.turns.json` a render writes with its markdown keeps the merge's tracks, so a
     markdown beside one of another merge does not count, and the rendering of one of `merged`
     does whatever the clock dated either file: turns writes the markdown after that file and
-    voices apply before it. Another output counts when it is not older than `merged` or than a
-    turns JSON of `merged`.
+    voices apply before it. Another output counts when it is not older than `merged`: a turns
+    JSON of the same bytes that it does not render may be older than a markdown of another merge.
     """
     if output == merged:
         return True
-    record = merged.with_suffix(".turns.json")
-    turns = _transcript(record)
+    turns = _transcript(merged.with_suffix(".turns.json"))
     rendered = _built_from(turns)
-    if turns is None or rendered is None:
-        return not _newer(merged, output)
-    if rendered != built:
-        return False
-    if _read_file(output) == to_markdown(turns).encode():
-        return True
-    return not (_newer(merged, output) and _newer(record, output))
+    if turns is not None and rendered is not None:
+        if rendered != built:
+            return False
+        if _read_file(output) == to_markdown(turns).encode():
+            return True
+    return not _newer(merged, output)
 
 
 def _transcript(path: Path) -> Transcript | None:

@@ -2926,16 +2926,15 @@ def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() 
         "newer than the output, the mic stem is still the one the merged.json was built from "
         "(its sha256 is the one in that file's mic track, the merged.turns.json beside a "
         "merged.md names no other mic sha256, and the output is the markdown of a "
-        "merged.turns.json that names this sha256 or is not older than that file or than such a "
-        "merged.turns.json; or, when that file has none, its md5 is the receipt's)"
+        "merged.turns.json that names this sha256 or is not older than the merged.json; or, when "
+        "that file has none, its md5 is the receipt's)"
     ) in doc
     rule = " ".join((inspect.getdoc(call_sweep.finished) or "").split())
     assert (
         "a markdown whose `.merged.turns.json` was built from other mic bytes was not rendered "
         "from it and does not count, one that is the markdown of a `.merged.turns.json` built "
         "from the mic counts whatever its mtime, and no other output older than that "
-        "`.merged.json` and older than a `.merged.turns.json` built from the mic, or, with no "
-        "such `.merged.turns.json`, older than that `.merged.json`, counts."
+        "`.merged.json` counts."
     ) in rule
     assert "it must still be the one the `.merged.json` was built from" in readme
     assert "the mic file is still the one the `.merged.json` was built from" in readme
@@ -3336,6 +3335,42 @@ def test_call_sweep_keeps_a_named_markdown_that_renders_its_turns_json_older_tha
     assert "CORRECTED" in rendered.read_text()
     assert call_sweep.find(rec, now_ns=time.time_ns(), recording=False) == []
     assert len(transcribed) == 4
+
+
+def test_call_sweep_renders_again_a_markdown_of_another_merge_beside_an_older_turns_json_of_this(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    merged, rendered = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.md")
+    record = mic.with_suffix(".merged.turns.json")
+    plain = ["turns", str(merged), "--no-llm-speakers", "--no-audio-speakers"]
+    # The original merge rendered by the real turns: a turns JSON naming the original bytes.
+    assert cli.invoke(app, plain).exit_code == 0
+    said[MIC] = "CORRECTED"
+
+    def fails(input_path: Path) -> None:
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(scribe_cli, "turns", fails)
+    cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    # The corrected merge rendered to the markdown alone.
+    assert cli.invoke(app, [*plain, "--format", "md"]).exit_code == 0
+    assert "CORRECTED" in rendered.read_text()
+    mic.write_bytes(b"mic side " * 1000)
+    said[MIC] = "ORIGINAL"
+    cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert len(transcribed) == 6
+    now = time.time_ns()
+    for step, path in enumerate((record, rendered, merged, mic)):
+        os.utime(path, ns=(now + step * 10**9, now + step * 10**9))
+    _real_turns(monkeypatch)
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert "ORIGINAL" in rendered.read_text()
+    assert len(transcribed) == 6
 
 
 def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(

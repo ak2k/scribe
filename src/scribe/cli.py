@@ -4478,8 +4478,8 @@ def call_sweep_command(
     the receipt and, when the mic stem is newer than the output, the mic stem is still the one
     the merged.json was built from (its sha256 is the one in that file's mic track, the
     merged.turns.json beside a merged.md names no other mic sha256, and the output is the
-    markdown of a merged.turns.json that names this sha256 or is not older than that file or
-    than such a merged.turns.json; or, when that file has none, its md5 is the receipt's). When the
+    markdown of a merged.turns.json that names this sha256 or is not older than the merged.json;
+    or, when that file has none, its md5 is the receipt's). When the
     mic stem call-finish leaves has a done
     merged.json and no done merged.md, turns runs on that merged.json. A call whose merged.json
     or merged.md is the same file as its mic or app stem runs no step: one stderr line says
