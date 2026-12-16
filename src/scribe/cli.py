@@ -4288,7 +4288,9 @@ def _voices_after_turns(turns_path: Path) -> None:
     except typer.Exit:
         return
     except Exception as exc:  # noqa: BLE001  # any failure here is a line, not an exit code
-        typer.echo(f"scribe: voices: {_one_line(exc)}", err=True)
+        # A stderr nobody reads any more (a closed stream or pipe) must not fail the call either.
+        with suppress(OSError, ValueError):
+            typer.echo(f"scribe: voices: {_one_line(exc)}", err=True)
 
 
 _WORDLESS_NOTE = b"Neither side of this call has words, so there is nothing to merge.\n"

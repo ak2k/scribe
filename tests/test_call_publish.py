@@ -5,6 +5,7 @@ import errno
 import fcntl
 import hashlib
 import inspect
+import io
 import json
 import os
 import re
@@ -1133,6 +1134,43 @@ def test_call_finish_exits_0_with_one_stderr_line_when_the_voices_step_raises(
     assert [line for line in result.stderr.splitlines() if "voices" in line] == [
         "scribe: voices: boom"
     ]
+
+
+class _GoneStderr(io.TextIOBase):
+    """A stderr whose reader has gone: every write fails as a broken pipe's does."""
+
+    def write(self, s: str, /) -> int:
+        raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
+
+
+def _closed_stderr() -> io.TextIOBase:
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+@pytest.mark.parametrize("gone", [_GoneStderr, _closed_stderr], ids=["broken-pipe", "closed"])
+def test_call_finish_exits_0_when_the_voices_step_raises_and_stderr_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: Callable[[], io.TextIOBase]
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    def voices_apply(turns_path: Path) -> None:
+        # The runner puts its own stderr back when the command returns.
+        sys.stderr = gone()
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("scribe.cli.voices_apply", voices_apply)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exception is None, repr(result.exception)
+    assert result.exit_code == 0
 
 
 def test_call_finish_adds_no_line_when_the_voices_step_exits_nonzero(
