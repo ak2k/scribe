@@ -183,8 +183,9 @@ included, prints one line to stderr naming the setting and exits 2. With the
 library set, bare `scribe voices` prints the group help and exits 0. Only
 `call-finish` and `call-sweep` read the setting besides: with it set, each runs
 `scribe voices apply` on a call's `.merged.turns.json` after its turns step, and a
-failure of that step is one stderr line, `scribe: voices: <cause>`, and never
-changes the exit code.
+failure of that step never changes the exit code: an error voices apply reports
+prints its own `scribe: <cause>` line to stderr, and any other failure, a bad
+setting included, prints one line, `scribe: voices: <cause>`.
 
 ```bash
 scribe voices scan Calls/ [--dry-run]

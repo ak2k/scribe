@@ -4204,8 +4204,9 @@ def call_finish_command(
     stem, or the other's path. A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
-    With SCRIBE_VOICES_DIR set, voices apply then runs on the turns; its failure prints one
-    "scribe: voices: <cause>" line to stderr and does not change the exit code.
+    With SCRIBE_VOICES_DIR set, voices apply then runs on the turns, and its failure does not
+    change the exit code: an error it reports prints its own "scribe: <cause>" line to stderr,
+    and any other failure, a bad setting included, prints one "scribe: voices: <cause>" line.
     When neither transcript has words, "<mic stem>.merged.md" is written first,
     holding one line that says so, and merge then refuses with exit 2 as before:
     call-sweep reads that file as a published call finished, and still retries a

@@ -1182,8 +1182,40 @@ def test_the_readme_says_the_call_steps_run_voices_apply_when_the_library_is_set
     assert "Only `call-finish` and `call-sweep` read the setting besides" in text
     finish = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
     sweep = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
-    assert 'its failure prints one "scribe: voices: <cause>" line to stderr' in finish
+    assert "With SCRIBE_VOICES_DIR set, voices apply then runs on the turns" in finish
     assert "then voices apply on its turns when SCRIBE_VOICES_DIR is set" in sweep
+
+
+def test_call_finish_help_and_readme_say_voices_apply_prints_its_own_line_for_an_error_it_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    # The real voices apply, on turns the stand-in never wrote: an error it reports itself.
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    assert [line for line in lines if line.startswith("scribe: cannot read transcript ")] != []
+    assert [line for line in lines if line.startswith("scribe: voices:")] == []
+    text = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
+    finish = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+    assert "one stderr line, `scribe: voices: <cause>`" not in text
+    assert (
+        "a failure of that step never changes the exit code: an error voices apply reports"
+        " prints its own `scribe: <cause>` line to stderr, and any other failure, a bad"
+        " setting included, prints one line, `scribe: voices: <cause>`."
+    ) in text
+    assert (
+        'its failure does not change the exit code: an error it reports prints its own "scribe:'
+        ' <cause>" line to stderr, and any other failure, a bad setting included, prints one'
+        ' "scribe: voices: <cause>" line.'
+    ) in finish
 
 
 def test_call_finish_exits_3_on_a_busy_publish_and_runs_no_step(
