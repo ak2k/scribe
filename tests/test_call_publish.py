@@ -3967,13 +3967,13 @@ def test_call_sweep_help_and_readme_say_an_output_that_is_a_stem_runs_no_step() 
     doc = " ".join((inspect.getdoc(scribe_cli.call_sweep_command) or "").split())
 
     assert (
-        "A call whose `.merged.json` or `.merged.md` is the same file as its mic or app stem "
-        "(a hard link or symlink) runs no step: the sweep writes "
+        "A call whose `.merged.json`, `.merged.md` or `.merged.turns.json` is the same file as "
+        "its mic or app stem (a hard link or symlink) runs no step: the sweep writes "
         "`scribe: call-sweep: <output> is MIC` (or `APP`) to stderr and goes on."
     ) in readme
     assert (
-        "A call whose merged.json or merged.md is the same file as its mic or app stem runs no "
-        'step: one stderr line says "<output> is MIC" (or "is APP").'
+        "A call whose merged.json, merged.md or merged.turns.json is the same file as its mic or "
+        'app stem runs no step: one stderr line says "<output> is MIC" (or "is APP").'
     ) in doc
 
 
@@ -4000,6 +4000,37 @@ def test_call_sweep_runs_no_step_on_a_call_whose_output_is_its_own_app_and_says_
     assert calls == []
     assert f"{alias} is APP" in result.output
     assert far.read_bytes() == said
+
+
+@pytest.mark.parametrize("link", ["hard", "sym"])
+@pytest.mark.parametrize("who", ["MIC", "APP"])
+def test_call_sweep_runs_no_turns_on_a_call_whose_turns_file_is_its_mic_or_app_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, who: str, link: str
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    published = time.time_ns() - 600 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    # A finish whose turns step did not run leaves a done merge and no markdown.
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    _steps(monkeypatch, "turns")
+    assert cli.invoke(app, ["call-finish", str(mic), str(far)]).exit_code == 0
+    stem = mic if who == "MIC" else far
+    alias = mic.with_suffix(".merged.turns.json")
+    if link == "hard":
+        os.link(stem, alias)
+    else:
+        alias.symlink_to(stem.name)
+    said = stem.read_bytes()
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert stem.read_bytes() == said
+    assert f"{alias} is {who}" in result.output
 
 
 def test_call_sweep_deletes_the_held_originals_only_once_drive_confirms_both_stems(

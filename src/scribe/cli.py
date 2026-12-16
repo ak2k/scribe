@@ -4658,8 +4658,8 @@ def call_sweep_command(
     or, when that file has none, its md5 is the receipt's). When the
     mic stem call-finish leaves has a done
     merged.json and no done merged.md, turns runs on that merged.json, then voices apply on its
-    turns when SCRIBE_VOICES_DIR is set. A call whose merged.json
-    or merged.md is the same file as its mic or app stem runs no step: one stderr line says
+    turns when SCRIBE_VOICES_DIR is set. A call whose merged.json, merged.md or
+    merged.turns.json is the same file as its mic or app stem runs no step: one stderr line says
     "<output> is MIC" (or "is APP"). After a
     stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
     a failed publish left beside it are removed. One call's failure is logged, keeps those files,
@@ -4713,6 +4713,7 @@ def call_sweep_command(
                 for output in (
                     job.mic.with_suffix(".merged.json"),
                     job.mic.with_suffix(".merged.md"),
+                    job.mic.with_suffix(".merged.turns.json"),
                 )
                 if (label := call_sweep.aliased(job, output)) is not None
             ),
