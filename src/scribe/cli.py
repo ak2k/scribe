@@ -3316,6 +3316,19 @@ def _refuse_respelled_numbers(turns_path: Path, labels: Collection[str]) -> None
             )
 
 
+def _fitting(path: Path, transcript: Transcript, audio: str | None) -> VoicesFile | None:
+    """The voices file at `path`, read once, if it `fits` the turns and is of `audio`; else None.
+
+    Another recording's voices file can hold the same turns, and a check of one read says
+    nothing of the next.
+    """
+    try:
+        stored = _read_voices(path)
+    except AppError:
+        return None
+    return stored if fits(stored, transcript.turns) and stored.audio.sha256 == audio else None
+
+
 @voices_app.command(name="apply")
 def voices_apply(
     turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
@@ -3345,10 +3358,12 @@ def voices_apply(
         plan_outputs(outputs, recordings)
         scope = _pass_scope(transcript)
         audio = None if scope is None else scope.source.sha256
-        # Another recording's voices file can hold the same turns.
-        if not is_current(target, transcript.turns) or _read_voices(target).audio.sha256 != audio:
+        stored = _fitting(target, transcript, audio)
+        if stored is None:
             _scan_one(turns_path, transcript)
-        stored = _read_voices(target)
+            stored = _fitting(target, transcript, audio)
+        if stored is None:
+            raise InputValidationError(f"{target} changed while apply read it; run it again")
         held = read_entries(folder, _warn)
         # A merged call's tracks are this recording too, whatever its mic entry's file is named now.
         tracks = transcript.tracks or ()

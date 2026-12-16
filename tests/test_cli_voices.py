@@ -4171,3 +4171,32 @@ def test_apply_refuses_a_markdown_that_links_to_a_library_file_and_leaves_the_fi
     assert result.exit_code == 2
     assert f"scribe: the markdown {md} is the library file {held}" in result.output
     assert b"**Bob**" not in held.read_bytes()
+
+
+def test_apply_decides_on_the_voices_file_it_checked_though_another_replaces_it_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.cli import _read_voices  # noqa: PLC0415 - see above
+    from scribe.voices import VoicesFile  # noqa: PLC0415 - see above
+
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = _bob_calibrated(calls, monkeypatch)
+    # Staged alike, so its turns are call1's; Speaker 2 is Bob's voice.
+    second = scanned(calls, "call2", [axis(9), axis(0)], monkeypatch)
+    other = voices_path(second).read_bytes()
+    before = first.read_bytes()
+    swap(monkeypatch, hearing([axis(0), axis(2)]))
+
+    def replaced(path: Path) -> VoicesFile:
+        stored = _read_voices(path)
+        voices_path(first).write_bytes(other)
+        return stored
+
+    monkeypatch.setattr("scribe.cli._read_voices", replaced)
+
+    result = runner.invoke(app, ["voices", "apply", str(first)])
+
+    assert result.exit_code == 2
+    assert "changed while apply read it; run it again" in result.output
+    assert first.read_bytes() == before
