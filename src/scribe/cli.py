@@ -4216,8 +4216,8 @@ def call_finish_command(
     one the file was built from: its sha256 is the one in the file's mic track, or, when
     the file has none, its md5 is the receipt's). Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
-    step when a transcript or the merged file it would write is a directory, a
-    stem, or the other's path. A publish that fails
+    step when a transcript, the merged file, or the merged markdown and turns file
+    it would write is a directory, a stem, or another's path. A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
     When neither transcript has words, "<mic stem>.merged.md" is written first,
@@ -4263,6 +4263,8 @@ def call_finish_command(
             "the mic transcript": mic_path.with_suffix(".transcript.json"),
             "the app transcript": app_path.with_suffix(".transcript.json"),
             "the merged transcript": mic_path.with_suffix(".merged.json"),
+            "the merged markdown": mic_path.with_suffix(".merged.md"),
+            "the turns file": mic_path.with_suffix(".merged.turns.json"),
         }
         try:
             plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})
