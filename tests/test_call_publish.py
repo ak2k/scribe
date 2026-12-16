@@ -17,7 +17,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Literal, assert_never, cast, override
 
 import pytest
 import typer
@@ -41,7 +41,7 @@ from scribe.schema import Engine, Source, Transcript, Word
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
 
-    from click.testing import Result
+    from typer.testing import Result
 
 cli = CliRunner()
 
@@ -1144,6 +1144,7 @@ def test_call_finish_exits_0_with_one_stderr_line_when_the_voices_step_raises(
 class _GoneStderr(io.TextIOBase):
     """A stderr whose reader has gone: every write fails as a broken pipe's does."""
 
+    @override
     def write(self, s: str, /) -> int:
         raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
 
