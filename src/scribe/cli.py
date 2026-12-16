@@ -3403,8 +3403,8 @@ def _refuse_entry_links(
 ) -> None:
     """Refuse an output whose write lands on `entry` in `folder` or the folder `locked` holds.
 
-    The scan writes the self entry through `locked`, so a library replaced since the lock
-    holds it in neither folder the library's path lists.
+    The scan writes the self entry through `locked`: in a library replaced since the lock,
+    the files `plan_outputs` was given by path do not hold it.
     """
     held = [folder.stat()] if locked is None else [folder.stat(), os.fstat(locked)]
     for label, path in outputs.items():
