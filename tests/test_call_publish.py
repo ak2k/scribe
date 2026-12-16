@@ -1077,6 +1077,115 @@ def test_call_finish_publishes_then_transcribes_merges_and_renders_the_pair(
     ]
 
 
+def test_call_finish_runs_voices_after_turns_when_a_library_is_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    out = (tmp_path / "Calls").resolve()
+    base = MIC.removesuffix(" mic.mp4")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args.get("turns_path")) for name, args in calls][-2:] == [
+        ("turns", None),
+        ("voices_apply", out / f"{base} mic.merged.turns.json"),
+    ]
+
+
+def test_call_finish_runs_no_voices_step_while_the_library_is_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _args in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
+def test_call_finish_exits_0_with_one_stderr_line_when_the_voices_step_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    def voices_apply(turns_path: Path) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("scribe.cli.voices_apply", voices_apply)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    assert [line for line in result.stderr.splitlines() if "voices" in line] == [
+        "scribe: voices: boom"
+    ]
+
+
+def test_call_finish_adds_no_line_when_the_voices_step_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    def voices_apply(turns_path: Path) -> None:
+        raise typer.Exit(2)
+
+    monkeypatch.setattr("scribe.cli.voices_apply", voices_apply)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    assert "voices" not in result.stderr
+
+
+def test_call_finish_runs_no_voices_step_for_a_relative_library_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", "library")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    assert [line for line in result.stderr.splitlines() if "voices" in line] == [
+        "scribe: voices: SCRIBE_VOICES_DIR must be an absolute path, not library"
+    ]
+    assert [name for name, _args in calls][-1] == "turns"
+
+
+def test_the_readme_says_the_call_steps_run_voices_apply_when_the_library_is_set() -> None:
+    text = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
+
+    assert "runs voices apply on them when `SCRIBE_VOICES_DIR` is set" in text
+    assert "then voices apply on its turns when `SCRIBE_VOICES_DIR` is set" in text
+    assert "Only `call-finish` and `call-sweep` read the setting besides" in text
+    finish = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+    sweep = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
+    assert 'its failure prints one "scribe: voices: <cause>" line to stderr' in finish
+    assert "then voices apply on its turns when SCRIBE_VOICES_DIR is set" in sweep
+
+
 def test_call_finish_exits_3_on_a_busy_publish_and_runs_no_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2104,6 +2213,30 @@ def test_call_sweep_runs_turns_on_a_published_pair_whose_merge_is_done_and_turns
 
     assert result.exit_code == 0, result.output
     assert [(name, args["input_path"]) for name, args in calls] == [("turns", merged)]
+
+
+def test_call_sweep_runs_voices_after_turns_on_a_call_whose_merge_is_done_and_turns_are_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    stamp = (rec / RECEIPT).stat().st_mtime_ns + 10**9
+    os.utime(merged, ns=(stamp, stamp))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args.get("turns_path")) for name, args in calls] == [
+        ("turns", None),
+        ("voices_apply", mic.with_suffix(".merged.turns.json")),
+    ]
 
 
 @pytest.mark.parametrize("change", ["none", "source", "expired"])
