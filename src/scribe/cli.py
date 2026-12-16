@@ -154,6 +154,7 @@ from scribe.voices import (
     library_files,
     margin,
     model_key,
+    naming_folder,
     now,
     person_name,
     prototypes,
@@ -3894,7 +3895,8 @@ def voices_forget(
             cuts = {key: (means[key], every) for key, (_, every) in grouped.items()}
             cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
             for path in paths:
-                os.unlink(path.name, dir_fd=locked)
+                with naming_folder(library):
+                    os.unlink(path.name, dir_fd=locked)
             deleted = len(paths)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))

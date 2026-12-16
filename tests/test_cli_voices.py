@@ -1724,6 +1724,34 @@ def test_calibrate_run_into_a_replaced_library_writes_its_file_in_the_folder_it_
     ) == (0, 0, 1), calibrated.output
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
+def test_scan_name_calibrate_and_forget_name_the_library_folder_that_refuses_a_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    scanned(calls, "b", [axis(0), axis(2)], monkeypatch)
+    assert _name(first, "Speaker 1", "Bob").exit_code == 0
+    merged = stage_call(tmp_path / "Merged", "call", 2)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+    runs = {
+        "scan": ["voices", "scan", str(merged)],
+        "name": ["voices", "name", str(first), "Speaker 2", "Ann"],
+        "calibrate": ["voices", "calibrate", str(calls)],
+        "forget": ["voices", "forget", "Bob", "--in", str(calls)],
+    }
+    voices.chmod(0o555)
+    try:
+        outputs = {verb: runner.invoke(app, argv).output for verb, argv in runs.items()}
+    finally:
+        voices.chmod(0o755)
+
+    denied = f"Permission denied: '{voices}{os.sep}"
+    named = {verb: denied in text for verb, text in outputs.items()}
+    assert named == dict.fromkeys(runs, True), outputs
+
+
 def test_readme_says_a_scan_holds_the_library_with_name_and_forget() -> None:
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     flat = " ".join(readme.split())
