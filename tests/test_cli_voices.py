@@ -4202,6 +4202,46 @@ def test_apply_refuses_turns_or_a_voices_file_changed_while_it_read_the_library(
     assert "changed while apply read it; run it again" in result.output
 
 
+def test_apply_holds_the_library_lock_so_a_forget_during_it_names_nobody_forgotten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scribe.cli import decide  # noqa: PLC0415  # see above
+
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = scanned(calls, "call4", [axis(0), axis(9)], monkeypatch)
+    during: list[Result] = []
+    real = cast("Callable[..., object]", decide)
+
+    def racing(*args: object, **kwargs: object) -> object:
+        # Apply has read the library and has not written the voices file.
+        if not during:
+            during.append(runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("scribe.cli.decide", racing)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert [forget.exit_code for forget in during] == [2], [forget.output for forget in during]
+    assert "another voices name, forget, calibrate or scan is using" in during[0].output
+    assert result.exit_code == 0, result.output
+    match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
+    assert (match["decision"], match["name"]) == ("named", "Bob")
+
+
+def test_readme_says_apply_holds_the_library_lock() -> None:
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    text = " ".join(readme.read_text(encoding="utf-8").split())
+
+    assert (
+        "`apply` holds the same lock from its first read to its last write, so a `name`,"
+        " `forget` or `calibrate` run then exits 2; an `apply` that finds it held exits 2"
+        " and writes nothing."
+    ) in text
+
+
 def test_apply_refuses_a_label_that_numbers_a_speaker_other_than_as_speaker_n(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
