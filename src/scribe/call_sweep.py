@@ -161,9 +161,11 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
     `output` counts only when the mic is still the one the call was built from: a mic replaced
     after the outputs has new bytes, a mic whose clock ran ahead has the same. The sha256 of
     the mic track's source in the mic's `.merged.json` says what it was built from, so a mic a
-    redo built from counts and the receipt's bytes put back after that redo do not; an output
-    older than that `.merged.json` was not rendered from it and does not count, and neither
-    does a markdown whose `.merged.turns.json` was built from other mic bytes. With no
+    redo built from counts and the receipt's bytes put back after that redo do not; a markdown
+    whose `.merged.turns.json` was built from other mic bytes was not rendered from it and does
+    not count, and neither does an output older than that `.merged.json` and older than a
+    `.merged.turns.json` built from the mic, or, with no such `.merged.turns.json`, older than
+    that `.merged.json`. With no
     such sha256 (no `.merged.json`, an unreadable one, not exactly one mic track, or a mic
     track with no sha256) the mic's md5 must still be the receipt's. An output whose mic cannot
     be read is not finished, and neither is one whose receipt cannot be read when the receipt's
@@ -190,13 +192,18 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
 def _rendered_from(output: Path, merged: Path, built: str) -> bool:
     """Say whether `output` was rendered from `merged`, whose mic track's sha256 is `built`.
 
-    The `.merged.turns.json` a render writes with its markdown keeps the merge's tracks, so a
-    markdown that a render of another merge wrote after `merged` does not count.
+    The `.merged.turns.json` a render writes just before its markdown keeps the merge's tracks,
+    so a markdown that a render of another merge wrote after `merged` does not count, and one
+    written after a turns JSON of `merged` does even when a clock set back since dates `merged`
+    after it. With no such record the output must not be older than `merged`.
     """
     if output == merged:
         return True
-    rendered = _built_from(merged.with_suffix(".turns.json"))
-    return rendered in (None, built) and not _newer(merged, output)
+    record = merged.with_suffix(".turns.json")
+    rendered = _built_from(record)
+    if rendered is None:
+        return not _newer(merged, output)
+    return rendered == built and not (_newer(merged, output) and _newer(record, output))
 
 
 def _built_from(path: Path) -> str | None:

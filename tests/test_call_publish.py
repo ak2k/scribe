@@ -2923,13 +2923,17 @@ def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() 
     assert (
         "an output counts as done when it is newer than the receipt and, when the mic stem is "
         "newer than the output, the mic stem is still the one the merged.json was built from "
-        "(its sha256 is the one in that file's mic track, the output is not older than that "
-        "file, and the merged.turns.json beside a merged.md names no other mic sha256; or, when "
-        "that file has none, its md5 is the receipt's)"
+        "(its sha256 is the one in that file's mic track, the merged.turns.json beside a "
+        "merged.md names no other mic sha256, and the output is not older than that file or "
+        "than a merged.turns.json that names this sha256; or, when that file has none, its md5 "
+        "is the receipt's)"
     ) in doc
     rule = " ".join((inspect.getdoc(call_sweep.finished) or "").split())
     assert (
-        "neither does a markdown whose `.merged.turns.json` was built from other mic bytes"
+        "a markdown whose `.merged.turns.json` was built from other mic bytes was not rendered "
+        "from it and does not count, and neither does an output older than that `.merged.json` "
+        "and older than a `.merged.turns.json` built from the mic, or, with no such "
+        "`.merged.turns.json`, older than that `.merged.json`."
     ) in rule
     assert "it must still be the one the `.merged.json` was built from" in readme
     assert "the mic file is still the one the `.merged.json` was built from" in readme
@@ -3255,6 +3259,46 @@ def test_call_sweep_renders_again_a_redone_mic_whose_old_merge_was_rendered_afte
 
     assert again.exit_code == 0, again.output
     assert "CORRECTED" in rendered.read_text()
+    assert len(transcribed) == 4
+
+
+@pytest.mark.parametrize("after", ["merge-dated-ahead", "turns-json-renamed", "markdown-unwritten"])
+def test_call_sweep_judges_the_markdown_of_a_redone_mic_by_the_turns_json_written_with_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    after: Literal["merge-dated-ahead", "turns-json-renamed", "markdown-unwritten"],
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    merged, rendered = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.md")
+    _real_turns(monkeypatch)
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert swept.exit_code == 0, swept.output
+    hour, now = 3600 * 10**9, time.time_ns()
+    match after:
+        case "merge-dated-ahead":
+            # The redo merged while this machine's clock ran an hour ahead, set back since.
+            os.utime(merged, ns=(now + hour, now + hour))
+            rendered.unlink()
+        case "turns-json-renamed":
+            # A rename writes the markdown, then the turns JSON.
+            rendered.write_text(rendered.read_text().replace("Me", "Ann"))
+            record = mic.with_suffix(".merged.turns.json")
+            os.utime(record, ns=(now + 10**9, now + 10**9))
+        case "markdown-unwritten":
+            # The redo wrote its turns JSON, then failed to replace the old merge's markdown.
+            rendered.write_text("ORIGINAL")
+            old = merged.stat().st_mtime_ns - 10**9
+            os.utime(rendered, ns=(old, old))
+    os.utime(mic, ns=(now + 2 * hour, now + 2 * hour))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert "CORRECTED" in rendered.read_text()
+    assert ("Ann" in rendered.read_text()) == (after == "turns-json-renamed")
+    assert call_sweep.find(rec, now_ns=time.time_ns(), recording=False) == []
     assert len(transcribed) == 4
 
 
