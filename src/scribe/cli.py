@@ -130,6 +130,7 @@ from scribe.voices import (
     calibration_name,
     certain_impostor_pairs,
     companion,
+    configured,
     count_self,
     counted_self,
     cross_host_scores,
@@ -1196,6 +1197,7 @@ def turns(
                 }
             )
         )
+        built = _rendered_by_voices(built, directory, input_path.stem)
 
         if plan is None:
             typer.echo(to_markdown(built), nl=False)
@@ -1367,9 +1369,31 @@ def _without_naming(engine: Engine) -> Engine:
     params = {
         key: value
         for key, value in engine.params.items()
-        if key not in {"diarizer", "speaker_names"} and not key.startswith("diarizer_")
+        if key not in {"diarizer", "speaker_names"} and not key.startswith(("diarizer_", "voices"))
     }
     return engine.model_copy(update={"params": params})
+
+
+def _rendered_by_voices(built: Transcript, directory: Path, stem: str) -> Transcript:
+    """Return `built` with the names its current voices file holds; else `built` itself.
+
+    Off unless the voice library is set. A setting that is refused is one warning. No worker
+    runs, and the voices file is read, never written.
+    """
+    try:
+        library = configured(os.environ)
+    except AppError as exc:
+        _warn("voices: " + str(exc))
+        return built
+    if library is None:
+        return built
+    try:
+        stored = _read_voices(directory / (stem + ".voices.json"))
+    except AppError:
+        return built
+    if not fits(stored, built.turns):
+        return built
+    return render(built, stored) or built
 
 
 def _diarizer_engine(engine: Engine, naming: Naming, diarization: Diarization) -> Engine:
