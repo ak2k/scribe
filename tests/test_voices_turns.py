@@ -18,7 +18,7 @@ from scribe.cli import (
     turns,
 )
 from scribe.schema import Engine
-from tests.diarizer_fakes import FakeWorker
+from tests.diarizer_fakes import FakeWorker, full_disk
 from tests.voices_fakes import axis, hearing, library, runner, scanned, speakers_of, stage, swap
 
 _FLAGS = ["--no-llm-speakers", "--no-audio-speakers"]
@@ -189,6 +189,19 @@ def test_call_finish_with_a_bad_library_setting_says_so_in_one_line(
     assert result.exit_code == 0, result.output
     assert _voices_lines(result.stderr) == [_REFUSED]
     assert _speakers(mic.with_suffix(".merged.turns.json")) == {"Speaker 1", "Speaker 2"}
+
+
+def test_call_finish_whose_turns_fail_after_reading_a_bad_library_setting_says_so_in_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, far = _stems_with_real_turns(tmp_path, monkeypatch)
+    monkeypatch.setattr("scribe.cli._write_artifact", full_disk)
+
+    result = runner.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert "cannot write artifacts" in result.stderr
+    assert _voices_lines(result.stderr) == [_REFUSED]
 
 
 def test_call_sweep_with_a_bad_library_setting_says_so_in_one_line(

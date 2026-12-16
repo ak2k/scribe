@@ -1376,9 +1376,9 @@ def _without_naming(engine: Engine) -> Engine:
     return engine.model_copy(update={"params": params})
 
 
-# Set while call-finish or call-sweep runs turns: the voices step after it reports a refused
-# library setting, so turns does not report it too.
-_VOICES_STEP_FOLLOWS: ContextVar[bool] = ContextVar("voices_step_follows", default=False)
+# Set while call-finish or call-sweep runs turns, whose voices step reads the same library
+# setting: turns adds the refusal it printed, and the step, which would print it again, is skipped.
+_REFUSALS_SAID: ContextVar[list[AppError] | None] = ContextVar("refusals_said", default=None)
 
 
 def _rendered_by_voices(built: Transcript, directory: Path, stem: str) -> Transcript:
@@ -1390,11 +1390,13 @@ def _rendered_by_voices(built: Transcript, directory: Path, stem: str) -> Transc
     try:
         library = configured(os.environ)
     except AppError as exc:
-        if not _VOICES_STEP_FOLLOWS.get():
-            # A stderr nobody reads any more must not fail the turns this run writes.
-            with suppress(OSError, ValueError):
-                _warn("voices: " + str(exc))
-            _drop_unwritable_stderr()
+        # A stderr nobody reads any more must not fail the turns this run writes.
+        with suppress(OSError, ValueError):
+            _warn("voices: " + str(exc))
+        _drop_unwritable_stderr()
+        said = _REFUSALS_SAID.get()
+        if said is not None:
+            said.append(exc)
         return built
     if library is None:
         return built
@@ -4400,12 +4402,14 @@ def call_finish_command(
 
 def _turns_and_voices(mic_path: Path, **given: object) -> None:
     """Run turns on the call's merged file, then the voices step on the turns it wrote."""
-    token = _VOICES_STEP_FOLLOWS.set(True)
+    said: list[AppError] = []
+    token = _REFUSALS_SAID.set(said)
     try:
         _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"), **given)
     finally:
-        _VOICES_STEP_FOLLOWS.reset(token)
-    _voices_after_turns(mic_path.with_suffix(".merged.turns.json"))
+        _REFUSALS_SAID.reset(token)
+    if not said:
+        _voices_after_turns(mic_path.with_suffix(".merged.turns.json"))
 
 
 def _voices_after_turns(turns_path: Path) -> None:
