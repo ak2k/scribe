@@ -4303,16 +4303,20 @@ def _drop_unwritable_stderr() -> None:
 
     The line it holds would fail again at interpreter shutdown, which exits 120.
     """
+    stream = sys.stderr
+    # A process started with no stderr has None here, and nothing waits to be written.
+    if stream is None:
+        return
     with suppress(OSError, ValueError):
         try:
-            sys.stderr.flush()
+            stream.flush()
         except OSError:
             devnull = os.open(os.devnull, os.O_WRONLY)
             try:
-                os.dup2(devnull, sys.stderr.fileno())
+                os.dup2(devnull, stream.fileno())
             finally:
                 os.close(devnull)
-            sys.stderr.flush()
+            stream.flush()
 
 
 def _turns_to_apply(path: Path) -> Path:

@@ -1183,17 +1183,22 @@ _VOICES_CHILD = """
 import sys
 from pathlib import Path
 from scribe import cli
-if sys.argv[2] == "raises":
-    def voices_apply(turns_path):
-        raise RuntimeError("boom")
+def voices_apply(turns_path):
+    raise RuntimeError("boom")
+if sys.argv[2] != "reports":
     cli.voices_apply = voices_apply
+if sys.argv[2] == "no-stderr":
+    sys.stderr = None
 cli._voices_after_turns(Path(sys.argv[1]))
 """
 
 
-@pytest.mark.parametrize("failure", ["raises", "reports"])
-def test_the_voices_step_leaves_exit_0_in_a_process_whose_stderr_pipe_is_closed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Literal["raises", "reports"]
+# no-stderr: a process started with no stderr at all has None there.
+@pytest.mark.parametrize("failure", ["raises", "reports", "no-stderr"])
+def test_the_voices_step_leaves_exit_0_in_a_process_whose_stderr_is_gone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Literal["raises", "reports", "no-stderr"],
 ) -> None:
     (tmp_path / "library").mkdir()
     monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
