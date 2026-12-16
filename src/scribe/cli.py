@@ -4360,12 +4360,14 @@ def call_finish_command(
     if skip:
         typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
         return
-    # Planned before the transcribes, which are paid for. A stem with no name
-    # has no outputs: the mic transcribe reports it.
-    if mic_path.name and app_path.name:
-        outputs = {
-            "the mic transcript": mic_path.with_suffix(".transcript.json"),
-            "the app transcript": app_path.with_suffix(".transcript.json"),
+    # Planned before the transcribes, which are paid for. A mic with no name has
+    # no outputs: its transcribe reports it before any upload. An app with no name
+    # has no transcript, but the mic's outputs are still checked.
+    if mic_path.name:
+        outputs = {"the mic transcript": mic_path.with_suffix(".transcript.json")}
+        if app_path.name:
+            outputs["the app transcript"] = app_path.with_suffix(".transcript.json")
+        outputs |= {
             "the merged transcript": mic_path.with_suffix(".merged.json"),
             "the merged markdown": mic_path.with_suffix(".merged.md"),
             "the turns file": mic_path.with_suffix(".merged.turns.json"),
