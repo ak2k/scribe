@@ -1281,12 +1281,15 @@ def test_call_finish_refuses_a_voices_forget_run_while_its_voices_step_runs(
     _steps(monkeypatch, "transcribe", "merge", "turns")
     forget = ["voices", "forget", "--unnamed", "--in", str(tmp_path / "Calls")]
     during: list[int] = []
+    real = scribe_cli._read_turns  # pyright: ignore[reportPrivateUsage]  # test seam
 
-    def voices_apply(turns_path: Path) -> None:
+    def read_turns(path: Path) -> Transcript:
         # Apply's rewrite of the voices file would put back a centroid this forget clears.
         during.append(cli.invoke(app, forget).exit_code)
+        return real(path)
 
-    monkeypatch.setattr("scribe.cli.voices_apply", voices_apply)
+    # The real voices apply, which reads the turns first under the lock.
+    monkeypatch.setattr("scribe.cli._read_turns", read_turns)
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
 
@@ -1363,7 +1366,7 @@ def test_call_finish_help_and_readme_say_voices_apply_prints_its_own_line_for_an
 
     assert result.exit_code == 0, result.output
     lines = result.stderr.splitlines()
-    assert [line for line in lines if line.startswith("scribe: cannot read transcript ")] != []
+    assert [line for line in lines if line.startswith("scribe: cannot read the transcript ")] != []
     assert [line for line in lines if line.startswith("scribe: voices:")] == []
     text = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
     finish = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
