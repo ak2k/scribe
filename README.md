@@ -180,8 +180,11 @@ Install it in `~/.claude/settings.json`; `async` keeps it from delaying a prompt
 that exists. When the setting is unset or empty, is not an absolute path, or
 names no folder, every `scribe voices` command, `--help` of a subcommand
 included, prints one line to stderr naming the setting and exits 2. With the
-library set, bare `scribe voices` prints the group help and exits 0. No other
-command reads the setting.
+library set, bare `scribe voices` prints the group help and exits 0. Only
+`call-finish` and `call-sweep` read the setting besides: with it set, each runs
+`scribe voices apply` on a call's `.merged.turns.json` after its turns step, and a
+failure of that step is one stderr line, `scribe: voices: <cause>`, and never
+changes the exit code.
 
 ```bash
 scribe voices scan Calls/ [--dry-run]
@@ -434,7 +437,8 @@ watcher carries on.
 `contrib/audio-hijack/scribe-call.ahscript`, the session's Session Stop
 script, runs `scribe call-finish MIC APP` (with `--to PUBLISH_TO` when that is
 set), which publishes the call's two files as `call-publish` does, transcribes
-and merges them, and writes its turns. It exits 0 when every step succeeds or
+and merges them, and writes its turns, then runs voices apply on them when
+`SCRIBE_VOICES_DIR` is set. It exits 0 when every step succeeds or
 the pair is already merged (its mic file's `.merged.json` is a file newer than
 the call's receipt, which `call-sweep` passes, or, with no receipt, newer than
 the mic file; when the mic file is newer than that `.merged.json`, its md5
@@ -500,7 +504,8 @@ whose clock ran ahead (same bytes) is not. `call-finish` skips a call whose
 `.merged.json` counts as done by that rule (with no receipt, when it is newer
 than its mic file), so when the mic file it leaves has such a `.merged.json`
 and no `.merged.md` that counts as done, the sweep runs `turns` on that
-`.merged.json`. A call whose `.merged.json` or
+`.merged.json`, then voices apply on its turns when `SCRIBE_VOICES_DIR` is set.
+A call whose `.merged.json` or
 `.merged.md` is the same file as its mic or app stem (a hard link or symlink) runs
 no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
 stderr and goes on. One call's failure
