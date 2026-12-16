@@ -4127,13 +4127,13 @@ def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
     rendered.
     """
     merged = mic_path.with_suffix(".merged.json")
+    # No speakers sidecar: a link there is removed by a turns run that names no speakers.
     others: dict[str, Path] = {
         "MIC": mic_path,
         "APP": app_path,
         "the mic transcript": mic_path.with_suffix(".transcript.json"),
         "the app transcript": app_path.with_suffix(".transcript.json"),
         "the input": merged,
-        "the speakers sidecar": merged.with_name(f"{merged.stem}.speakers.json"),
         **{fmt: merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}") for fmt in _DEFAULT_FORMATS},
     }
     found: list[Format] = []
@@ -4148,8 +4148,8 @@ def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
                 with os.fdopen(os.open(caption, os.O_RDONLY | os.O_NONBLOCK), "rb") as handle:
                     if _CAPTION_STARTS[fmt].match(handle.read(64)) is None:
                         continue
-            # Checked alone: a clash among the other paths, such as a stale sidecar link,
-            # is not the caption's, and only the caption is opened to prove it writable.
+            # Checked alone: a clash among the other paths, such as the markdown linked to the
+            # merge, is not the caption's, and only the caption is opened to prove it writable.
             prove_writable(plan_outputs({fmt: caption}, others))
             found.append(fmt)
         # OSError: no caption, a link loop, or a link into a directory that cannot be searched.

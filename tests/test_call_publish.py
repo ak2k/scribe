@@ -2471,6 +2471,34 @@ def test_call_finish_renders_the_captions_past_a_speakers_sidecar_linked_to_its_
     assert ["CORRECTED" in caption.read_text() for caption in captions] == [True, True]
 
 
+@pytest.mark.parametrize("sidecar", ["a-link-loop", "linked-to-the-srt"])
+def test_call_finish_renders_the_captions_past_a_stale_speakers_sidecar_link(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sidecar: Literal["a-link-loop", "linked-to-the-srt"],
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    captions = [mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")]
+    for caption in captions:
+        caption.write_text("ORIGINAL")
+    speakers = mic.with_suffix(".merged.speakers.json")
+    match sidecar:
+        case "a-link-loop":
+            speakers.symlink_to(speakers.name)
+        case "linked-to-the-srt":
+            speakers.symlink_to(captions[0].name)
+        case _:
+            assert_never(sidecar)
+    _transcribes(monkeypatch, {mic.name: "CORRECTED", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert ["CORRECTED" in caption.read_text() for caption in captions] == [True, True]
+
+
 def test_call_finish_says_in_its_help_and_the_readme_that_a_redo_renders_again_the_captions() -> (
     None
 ):
