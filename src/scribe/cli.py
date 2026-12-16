@@ -4197,8 +4197,9 @@ def call_finish_command(
     and runs turns on the merged file. Exits 0 when every step succeeds, or at
     once when "<mic stem>.merged.json" is a file newer than the call's
     "*.published.json" receipt, which call-sweep passes, or, with no receipt, newer
-    than the mic stem (when the mic stem is newer than that file, its md5 must still
-    be the receipt's). Exits 3,
+    than the mic stem (when the mic stem is newer than that file, it must still be the
+    one the file was built from: its sha256 is the one in the file's mic track, or, when
+    the file has none, its md5 is the receipt's). Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
     step when a transcript or the merged file it would write is a directory, a
     stem, or the other's path. A publish that fails
@@ -4474,10 +4475,15 @@ def call_sweep_command(
     --session says its recording is on. A "*.published.json" receipt at most 7 days
     old whose published mic stem has no done "<mic stem>.merged.md", or has a merged.json that is
     not done, is finished with its published paths: an output counts as done when it is newer than
-    the receipt and, when the mic stem is newer than the output, the mic stem's md5 is still the
-    receipt's. When the mic stem call-finish leaves has a done merged.json and no done merged.md,
-    turns runs on that merged.json. A call whose merged.json or merged.md is the same file as its
-    mic or app stem runs no step: one stderr line says "<output> is MIC" (or "is APP"). After a
+    the receipt and, when the mic stem is newer than the output, the mic stem is still the one
+    the merged.json was built from (its sha256 is the one in that file's mic track, the
+    merged.turns.json beside a merged.md names no other mic sha256, and the output is the
+    markdown of a merged.turns.json that names this sha256 or is not older than the merged.json;
+    or, when that file has none, its md5 is the receipt's). When the
+    mic stem call-finish leaves has a done
+    merged.json and no done merged.md, turns runs on that merged.json. A call whose merged.json
+    or merged.md is the same file as its mic or app stem runs no step: one stderr line says
+    "<output> is MIC" (or "is APP"). After a
     stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
     a failed publish left beside it are removed. One call's failure is logged, keeps those files,
     and the sweep goes on. A published stem missing from its folder is copied back from its held
