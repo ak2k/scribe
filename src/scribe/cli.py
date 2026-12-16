@@ -3131,8 +3131,8 @@ def _scan_mic(
     """Embed the mic words of a merged call with one labeled mic track; its record, new entry.
 
     Only a merged call's mic side is known to be the operator. The mic words are
-    speaker 0 and every other word None over the whole word list, so an app word
-    ends a mic segment.
+    speaker 0 and every other word None over the whole word list in mic-clock order,
+    so an app word ends a mic segment.
     """
     tracks = transcript.tracks or []
     mics = [index for index, track in enumerate(tracks) if track.role == "mic"]
@@ -3145,8 +3145,23 @@ def _scan_mic(
     name = unicodedata.normalize("NFC", (label or "").strip())
     if label is None or not name:
         return None
-    numbers = [0 if word.track == mic else None for word in transcript.words]
-    segments = attribution.centroid_segments(transcript.words, numbers)
+    # merge keeps each side's own clock, so the list order is not the mic's: put
+    # the words in mic-clock order, an app word shifted by the merge offset.
+    offset = transcript.engine.params.get("merge_offset_s", 0.0)
+    # A non-number, or an int no float holds, counts as no offset.
+    shift = (
+        float(offset)
+        if isinstance(offset, float | int)
+        and not isinstance(offset, bool)
+        and abs(offset) <= sys.float_info.max
+        else 0.0
+    )
+    words = sorted(
+        transcript.words,
+        key=lambda word: (word.start, 0) if word.track == mic else (word.start + shift, -1),
+    )
+    numbers = [0 if word.track == mic else None for word in words]
+    segments = attribution.centroid_segments(words, numbers)
     order = attribution.shuffled(segments)
     taken = [
         (segments[index].start, segments[index].end)

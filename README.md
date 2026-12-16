@@ -206,7 +206,9 @@ finds the lock held fails that transcript only, and a rerun scans it. `--dry-run
 takes no lock.
 
 A merged call with exactly one labeled mic track is also scanned on the mic
-side: the mic's words make segments by the same rules, a second embed-only
+side: the mic's words, in mic-clock order (an app word counts at its start plus
+the merge offset, so it ends a mic segment where it falls on the mic clock),
+make segments by the same rules, a second embed-only
 worker run reads the first 30 of them in shuffled order from the mic
 recording (sha256 checked before decode), and with 15 or more vectors the scan
 writes a `kind: "self"` entry named after the mic track's label, trimmed (`Me`
