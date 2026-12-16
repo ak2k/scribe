@@ -4042,8 +4042,8 @@ def call_finish_command(
     wordless pair whose publish failed. Before that line is written, an earlier
     recording's merged.json and the turns files call-finish wrote from it are removed.
     A redo renders again the ".merged.srt" and ".merged.vtt" files that already exist.
-    A caption it cannot write, or that is a stem, a transcript or another file the call
-    writes, is left as it is.
+    A caption that is a symlink or has a second hard link, that it cannot write, or that is
+    a stem, a transcript or another file the call writes, is left as it is.
     When the mic stem's inode, size or mtime differs after the app transcribe from what it
     was before the mic transcribe, or the mic stem cannot be looked at, nothing is merged,
     one line says so, and the command exits 1: call-sweep then finds the call due again.
@@ -4111,9 +4111,10 @@ def call_finish_command(
 def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
     """The caption formats, srt then vtt, whose file beside the merge a redo renders again.
 
-    Only a file counts. A stem or a transcript at a caption's path, or linked from it, would be
-    replaced by the caption, and one caption turns refuses fails its whole run: neither is
-    rendered.
+    Only a file with one name, not a link, counts: through a link or a second name the write
+    can land on the file it names, a held recording or a receipt among them. A stem or a
+    transcript at a caption's path would be replaced by the caption, and one caption turns
+    refuses fails its whole run: neither is rendered.
     """
     merged = mic_path.with_suffix(".merged.json")
     inputs = {
@@ -4131,7 +4132,8 @@ def _captions_to_render(mic_path: Path, app_path: Path) -> list[Format]:
     for fmt in (Format.srt, Format.vtt):
         caption = merged.with_name(f"{merged.stem}{_SUFFIXES[fmt]}")
         try:
-            if caption.is_file():
+            info = caption.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 plan_outputs({**outputs, fmt: caption}, inputs)
                 # The caption alone: a FIFO among the other outputs reads a close as end of file.
                 prove_writable(OutputPlan({fmt: caption}))

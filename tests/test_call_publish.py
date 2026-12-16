@@ -2387,10 +2387,14 @@ def test_call_finish_asks_turns_for_a_caption_only_when_it_is_a_file(
     assert mic.with_suffix(".merged.srt").is_dir()
 
 
+# Taken at import, before a test stands in for it.
+_TURNS = scribe_cli.turns
+
+
 def _real_turns(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run the real turns, with its speaker passes off: they would call a model."""
     monkeypatch.setattr(
-        scribe_cli, "turns", partial(scribe_cli.turns, llm_speakers=False, audio_speakers=False)
+        scribe_cli, "turns", partial(_TURNS, llm_speakers=False, audio_speakers=False)
     )
 
 
@@ -2460,12 +2464,12 @@ def test_call_finish_says_in_its_help_and_the_readme_that_a_redo_renders_again_t
         "A redo renders again the `.merged.srt` and `.merged.vtt` files that already exist."
     ) in " ".join(readme.split())
     assert (
-        "A caption it cannot write, or that is a stem, a transcript or another file the call "
-        "writes, is left as it is."
+        "A caption that is a symlink or has a second hard link, that it cannot write, or that is "
+        "a stem, a transcript or another file the call writes, is left as it is."
     ) in " ".join(doc.split())
     assert (
-        "A caption it cannot write, or that is a recording, a transcript or another file the call "
-        "writes, is left as it is."
+        "A caption that is a symlink or has a second hard link, that it cannot write, or that is "
+        "a recording, a transcript or another file the call writes, is left as it is."
     ) in " ".join(readme.split())
 
 
@@ -3052,6 +3056,46 @@ def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_repl
     assert [caption.read_text() for caption in captions] == ["CORRECTED", "CORRECTED"]
     assert _holding(out, b"ORIGINAL") == []
     assert len(transcribed) == 4
+
+
+@pytest.mark.parametrize("link", ["to-the-held-mic", "to-the-receipt", "to-the-sidecar", "hard"])
+def test_call_sweep_renders_no_caption_that_links_to_a_held_recording_or_a_publish_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    link: Literal["to-the-held-mic", "to-the-receipt", "to-the-sidecar", "hard"],
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    held, receipt = rec / "published" / MIC, rec / RECEIPT
+    published = out / RECEIPT.replace(".published", "")
+    caption = mic.with_suffix(".merged.srt")
+    match link:
+        case "to-the-held-mic":
+            caption.symlink_to(held)
+        case "to-the-receipt":
+            caption.symlink_to(receipt)
+        case "to-the-sidecar":
+            caption.symlink_to(published)
+        case "hard":
+            os.link(held, caption)
+
+            # A new file that cannot take the caption's owner or group: it is written in place.
+            def other_group(*_args: object) -> bool:
+                return False
+
+            monkeypatch.setattr(scribe_cli, "_same_access", other_group)
+        case _:
+            assert_never(link)
+    _real_turns(monkeypatch)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    # The sweep publishes the replaced mic again, which rewrites the sidecar itself.
+    named = (held, receipt, published)
+    assert [path.name for path in named if b"CORRECTED" in path.read_bytes()] == []
+    assert "CORRECTED" in mic.with_suffix(".merged.md").read_text()
 
 
 def test_call_sweep_redoes_a_mic_replaced_again_while_call_finish_transcribes_the_app(

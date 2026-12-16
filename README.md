@@ -427,8 +427,9 @@ any step when a transcript or merged path it would write is a directory, a
 recording or the other's path, and otherwise with the exit code of the step
 that failed. A publish that fails for another reason
 is logged, and the steps go on with the files where they are. A redo renders again the
-`.merged.srt` and `.merged.vtt` files that already exist. A caption it cannot write, or
-that is a recording, a transcript or another file the call writes, is left as it is.
+`.merged.srt` and `.merged.vtt` files that already exist. A caption that is a symlink or
+has a second hard link, that it cannot write, or that is a recording, a transcript or
+another file the call writes, is left as it is.
 Point the Recorders at a local folder and name the synced one (Google Drive,
 say) in the script's `PUBLISH_TO`: a sync client watching the folder a
 recording grows in uploads partial copies of it over and over during the call.
