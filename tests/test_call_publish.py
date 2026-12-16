@@ -2548,7 +2548,11 @@ def _transcribes(monkeypatch: pytest.MonkeyPatch, said: dict[str, str]) -> list[
         transcribed.append(audio_path)
         text = said.get(audio_path.name, "")
         Transcript(
-            source=Source(kind="audio", ref=audio_path.name),
+            source=Source(
+                kind="audio",
+                ref=audio_path.name,
+                sha256=hashlib.sha256(audio_path.read_bytes()).hexdigest(),
+            ),
             engine=Engine(name="xai-stt", params={"diarize": diarize}),
             duration=20.0,
             text=text,
@@ -2918,8 +2922,14 @@ def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() 
     ) in readme
     assert (
         "an output counts as done when it is newer than the receipt and, when the mic stem is "
-        "newer than the output, the mic stem's md5 is still the receipt's"
+        "newer than the output, the mic stem is still the one the merged.json was built from "
+        "(its sha256 is the one in that file's mic track, or, when it has none, its md5 is the "
+        "receipt's)"
     ) in doc
+    assert "it must still be the one the `.merged.json` was built from" in readme
+    assert "the mic file is still the one the `.merged.json` was built from" in readme
+    finish = " ".join((inspect.getdoc(scribe_cli.call_finish_command) or "").split())
+    assert "it must still be the one the file was built from" in finish
 
 
 def test_the_readme_and_sweep_help_finish_a_call_whose_merged_json_is_not_done() -> None:
@@ -3078,6 +3088,49 @@ def test_call_sweep_redoes_a_replaced_mic_whose_old_merge_was_rendered_again(
 
     assert again.exit_code == 0, again.output
     assert len(transcribed) == 4
+
+
+def test_call_sweep_leaves_a_redone_mic_whose_mtime_moved_ahead_of_its_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert len(transcribed) == 4
+    # The corrected mic's bytes stay; only its mtime moves ahead of the outputs built from them.
+    ahead = mic.with_suffix(".merged.json").stat().st_mtime_ns + 5 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(transcribed) == 4
+
+
+def test_call_sweep_redoes_a_redone_mic_whose_published_bytes_were_put_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert len(transcribed) == 4
+    # The receipt's bytes come back over the corrected mic the outputs were built from.
+    mic.write_bytes(b"mic side " * 1000)
+    ahead = mic.with_suffix(".merged.json").stat().st_mtime_ns + 5 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(transcribed) == 6
 
 
 def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(
