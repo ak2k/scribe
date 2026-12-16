@@ -4176,7 +4176,6 @@ def test_apply_refuses_a_markdown_that_links_to_a_library_file_and_leaves_the_fi
 def test_apply_decides_on_the_voices_file_it_checked_though_another_replaces_it_after(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from scribe.cli import _read_voices  # noqa: PLC0415 - see above
     from scribe.voices import VoicesFile  # noqa: PLC0415 - see above
 
     library(tmp_path, monkeypatch)
@@ -4189,7 +4188,7 @@ def test_apply_decides_on_the_voices_file_it_checked_though_another_replaces_it_
     swap(monkeypatch, hearing([axis(0), axis(2)]))
 
     def replaced(path: Path) -> VoicesFile:
-        stored = _read_voices(path)
+        stored = VoicesFile.model_validate_json(path.read_bytes())
         voices_path(first).write_bytes(other)
         return stored
 
