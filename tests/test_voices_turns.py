@@ -1,0 +1,116 @@
+"""`scribe turns` renders the names a current voices file holds, with no worker run."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, cast
+
+import pytest
+
+from scribe.cli import (
+    _without_naming,  # pyright: ignore[reportPrivateUsage]  # a rerun's engine params are set by no command
+    app,
+)
+from scribe.schema import Engine
+from tests.diarizer_fakes import FakeWorker
+from tests.voices_fakes import axis, hearing, library, runner, scanned, speakers_of, stage, swap
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+_FLAGS = ["--no-llm-speakers", "--no-audio-speakers"]
+
+
+def _speakers(turns: Path) -> set[str]:
+    stored = cast("dict[str, object]", json.loads(turns.read_text(encoding="utf-8")))
+    return {
+        cast("str", turn["speaker"]) for turn in cast("list[dict[str, object]]", stored["turns"])
+    }
+
+
+def _applied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """A library with Bob enrolled, and call4 staged with voices apply run on it."""
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    named = runner.invoke(app, ["voices", "name", str(first), "Speaker 1", "Bob"])
+    assert named.exit_code == 0, named.output
+    calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
+    assert calibrated.exit_code == 0, calibrated.output
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    applied = runner.invoke(app, ["voices", "apply", str(target)])
+    assert applied.exit_code == 0, applied.output
+    swap(monkeypatch, FakeWorker(lambda _intervals: pytest.fail("a worker ran")))
+    return calls, target
+
+
+def test_turns_rerun_with_the_library_set_renders_the_applied_names_and_runs_no_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, target = _applied(tmp_path, monkeypatch)
+    # voices apply rendered the turns file; the rerun builds them again from call4.json.
+    assert _speakers(target) == {"Bob", "Speaker 2"}
+
+    result = runner.invoke(app, ["turns", str(calls / "call4.json"), *_FLAGS])
+
+    assert result.exit_code == 0, result.output
+    assert _speakers(target) == {"Bob", "Speaker 2"}
+    assert '"voices_named": 1' in target.read_text(encoding="utf-8")
+    assert "Bob" in target.with_name("call4.md").read_text(encoding="utf-8")
+    assert speakers_of(target)["Speaker 1"]["match"] is not None
+
+
+def test_turns_with_the_library_unset_is_byte_identical_to_a_run_with_no_voices_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, target = _applied(tmp_path, monkeypatch)
+    monkeypatch.delenv("SCRIBE_VOICES_DIR")
+    off = runner.invoke(app, ["turns", str(calls / "call4.json"), *_FLAGS])
+    assert off.exit_code == 0, off.output
+    unset = (target.read_bytes(), target.with_name("call4.md").read_bytes())
+    target.with_name("call4.voices.json").unlink()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+
+    absent = runner.invoke(app, ["turns", str(calls / "call4.json"), *_FLAGS])
+
+    assert absent.exit_code == 0, absent.output
+    assert unset == (target.read_bytes(), target.with_name("call4.md").read_bytes())
+    assert _speakers(target) == {"Speaker 1", "Speaker 2"}
+
+
+def test_turns_renders_nothing_from_a_voices_file_of_other_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, target = _applied(tmp_path, monkeypatch)
+    path = target.with_name("call4.voices.json")
+    stored = cast("dict[str, object]", json.loads(path.read_text(encoding="utf-8")))
+    stored["turns_fingerprint"] = "0" * 64
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    result = runner.invoke(app, ["turns", str(calls / "call4.json"), *_FLAGS])
+
+    assert result.exit_code == 0, result.output
+    assert _speakers(target) == {"Speaker 1", "Speaker 2"}
+
+
+def test_turns_with_a_bad_library_setting_warns_in_one_line_and_goes_on_unrendered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, target = _applied(tmp_path, monkeypatch)
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", "relative/library")
+
+    result = runner.invoke(app, ["turns", str(calls / "call4.json"), *_FLAGS])
+
+    assert result.exit_code == 0, result.output
+    lines = [line for line in result.output.splitlines() if line.startswith("scribe: voices:")]
+    assert len(lines) == 1, result.output
+    assert _speakers(target) == {"Speaker 1", "Speaker 2"}
+
+
+def test_without_naming_drops_the_voices_params_an_earlier_run_left() -> None:
+    engine = Engine(
+        name="xai-stt", params={"diarize": True, "voices": "m@r", "voices_named": 2, "voices_x": 1}
+    )
+
+    assert _without_naming(engine).params == {"diarize": True}
