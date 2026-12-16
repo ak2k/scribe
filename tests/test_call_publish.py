@@ -1182,6 +1182,33 @@ def test_call_finish_refuses_a_directory_at_the_merged_path_before_any_step(
     assert calls == []
 
 
+def test_call_finish_refuses_an_app_stem_at_a_turns_output_path_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    for suffix in (".merged.md", ".merged.turns.json"):
+        folder = tmp_path / suffix[1:]
+        mic, far = recorded(folder, "meeting.wav", "meeting" + suffix)
+        before = far.read_bytes()
+
+        result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+        assert result.exit_code == 2, result.output
+        assert "APP" in result.output
+        assert calls == []
+        assert far.read_bytes() == before
+
+
+def test_call_finish_documents_the_turns_outputs_it_refuses_a_stem_at() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+
+    assert "the merged markdown and turns file" in docstring
+    assert " ".join(readme.split()).count("`.merged.md` or `.merged.turns.json` path exits 2") == 1
+
+
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2576,13 +2603,14 @@ def test_call_finish_writes_no_wordless_note_over_a_stem_at_its_path(
     else:
         mic, far = recorded(rec, far=MIC.replace(".mp4", ".merged.md"))
     kept = {path: path.read_bytes() for path in (mic, far)}
-    _transcribes(monkeypatch, {})
+    transcribed = _transcribes(monkeypatch, {})
     _steps(monkeypatch, "turns")
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far)])
 
     assert result.exit_code == 2, result.output
-    assert "neither has words" in result.output
+    assert ("MIC" if taken == "mic-linked" else "APP") in result.output
+    assert transcribed == []
     assert {path: path.read_bytes() for path in (mic, far)} == kept
 
 
@@ -2666,26 +2694,21 @@ def test_call_sweep_finishes_again_a_wordless_call_whose_note_a_full_disk_cut_sh
     )
 
 
-@pytest.mark.parametrize("target", [MIC.replace(".mp4", ".merged.md"), "../locked/note"])
-def test_call_finish_still_refuses_a_wordless_call_whose_note_path_fails_its_lookup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+def test_call_finish_refuses_a_merged_markdown_that_is_a_symlink_loop_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
     mic, far = recorded(tmp_path / "rec")
-    # A link to itself loops; a link into a directory nobody may search cannot be looked up.
-    mic.with_suffix(".merged.md").symlink_to(target)
-    locked = tmp_path / "locked"
-    locked.mkdir(mode=0)
-    _transcribes(monkeypatch, {})
+    # A link to itself loops.
+    mic.with_suffix(".merged.md").symlink_to(MIC.replace(".mp4", ".merged.md"))
+    transcribed = _transcribes(monkeypatch, {})
     calls = _steps(monkeypatch, "turns")
 
-    try:
-        result = cli.invoke(app, ["call-finish", str(mic), str(far)])
-    finally:
-        locked.chmod(0o755)
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
 
     assert result.exit_code == 2, f"{result.exception!r} {result.output}"
-    assert "neither has words" in result.output
+    assert "is a symlink loop" in result.output
+    assert transcribed == []
     assert calls == []
 
 
@@ -2997,13 +3020,14 @@ def test_call_finish_removes_no_stem_at_the_path_of_an_earlier_turns_file(
     monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
     mic, far = recorded(tmp_path / "rec", far=MIC.replace(".mp4", ".merged.turns.json"))
     kept = far.read_bytes()
-    _transcribes(monkeypatch, {})
+    transcribed = _transcribes(monkeypatch, {})
     _steps(monkeypatch, "turns")
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far)])
 
     assert result.exit_code == 2, result.output
-    assert "neither has words" in result.output
+    assert "APP" in result.output
+    assert transcribed == []
     assert far.is_file()
     assert far.read_bytes() == kept
 
