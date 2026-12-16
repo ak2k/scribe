@@ -301,6 +301,76 @@ def test_a_merged_call_relabeled_while_the_mic_embeds_writes_no_self_entry(
     assert entries(voices) == []
 
 
+def test_a_mic_run_of_a_call_merged_with_an_offset_stops_at_an_app_word_by_the_mic_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    folder = tmp_path / "Calls"
+    folder.mkdir()
+    mic_words = [
+        Word(text="a", start=10.0, end=10.4),
+        Word(text="x", start=10.45, end=10.5),
+        Word(text="b", start=10.6, end=12.8),
+    ]
+    app_words = [Word(text="x", start=9.45, end=9.5, speaker=0)] + [
+        Word(text=f"y{n}", start=20.0 + n, end=20.5 + n, speaker=0) for n in range(4)
+    ]
+    for role, words in (("mic", mic_words), ("app", app_words)):
+        Transcript(
+            source=_call_audio(folder, f"call {role}"),
+            engine=Engine(name="xai-stt", params={"diarize": role == "app"}),
+            duration=30.0,
+            text=" ".join(word.text for word in words),
+            words=words,
+        ).dump(folder / f"call {role}.json")
+    merged = folder / "call.json"
+    done = runner.invoke(
+        app,
+        [
+            "merge",
+            str(folder / "call mic.json"),
+            str(folder / "call app.json"),
+            "--out",
+            str(merged),
+            "--offset",
+            "1",
+        ],
+    )
+    assert done.exit_code == 0, done.output
+    rendered = runner.invoke(
+        app, ["turns", str(merged), "--no-llm-speakers", "--no-audio-speakers"]
+    )
+    assert rendered.exit_code == 0, rendered.output
+    turns = merged.with_name("call.turns.json")
+    fake = hearing([axis(5), axis(0)])
+    swap(monkeypatch, fake)
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    request = cast("dict[str, object]", json.loads(fake.requests[-1]))
+    assert request["intervals"] == [[10.6, 12.8]]
+
+
+def test_a_merge_offset_too_large_for_a_float_enrolls_the_mic_side_as_with_no_offset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage_call(tmp_path / "Calls", "call", 2)
+    held = Transcript.load(turns)
+    params = {**held.engine.params, "merge_offset_s": 10**400}
+    engine = held.engine.model_copy(update={"params": params})
+    held.model_copy(update={"engine": engine}).dump(turns)
+    swap(monkeypatch, hearing([axis(5), axis(0), axis(1)]))
+
+    result = runner.invoke(app, ["voices", "scan", str(turns)])
+
+    assert result.exit_code == 0, result.output
+    assert [(entry["name"], entry["kind"], entry["segments"]) for entry in entries(voices)] == [
+        ("Me", "self", 16)
+    ]
+
+
 def test_a_single_file_transcript_still_makes_one_worker_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

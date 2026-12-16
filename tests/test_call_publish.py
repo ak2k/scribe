@@ -5,6 +5,7 @@ import errno
 import fcntl
 import hashlib
 import inspect
+import io
 import json
 import os
 import re
@@ -17,7 +18,7 @@ import time
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, assert_never, cast
+from typing import TYPE_CHECKING, Literal, assert_never, cast, override
 
 import pytest
 import typer
@@ -25,7 +26,7 @@ from structlog.testing import capture_logs
 from typer.models import ParameterInfo
 from typer.testing import CliRunner
 
-from scribe import call_publish
+from scribe import call_publish, call_sweep
 from scribe import cli as scribe_cli
 from scribe.call_publish import pair_name, publish
 from scribe.call_watch import marker_path
@@ -37,9 +38,12 @@ from scribe.errors import (
     PublishBusyError,
 )
 from scribe.schema import Engine, Source, Transcript, Word
+from scribe.writers import to_markdown
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator, Sequence
+
+    from typer.testing import Result
 
 cli = CliRunner()
 
@@ -1078,6 +1082,304 @@ def test_call_finish_publishes_then_transcribes_merges_and_renders_the_pair(
     ]
 
 
+def test_call_finish_runs_voices_after_turns_when_a_library_is_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    out = (tmp_path / "Calls").resolve()
+    base = MIC.removesuffix(" mic.mp4")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args.get("turns_path")) for name, args in calls][-2:] == [
+        ("turns", None),
+        ("voices_apply", out / f"{base} mic.merged.turns.json"),
+    ]
+
+
+def test_call_finish_runs_no_voices_step_while_the_library_is_unset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _args in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
+def _voices_lines(stderr: str) -> list[str]:
+    """The lines the voices step writes; another line may hold a path that says voices."""
+    return [line for line in stderr.splitlines() if line.startswith("scribe: voices:")]
+
+
+def test_call_finish_exits_0_with_one_stderr_line_when_the_voices_step_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    def voices_apply(turns_path: Path) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("scribe.cli.voices_apply", voices_apply)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    assert _voices_lines(result.stderr) == ["scribe: voices: boom"]
+
+
+class _GoneStderr(io.TextIOBase):
+    """A stderr whose reader has gone: every write fails as a broken pipe's does."""
+
+    @override
+    def write(self, s: str, /) -> int:
+        raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
+
+
+def _closed_stderr() -> io.TextIOBase:
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+@pytest.mark.parametrize("gone", [_GoneStderr, _closed_stderr], ids=["broken-pipe", "closed"])
+def test_call_finish_exits_0_when_the_voices_step_raises_and_stderr_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: Callable[[], io.TextIOBase]
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    def voices_apply(turns_path: Path) -> None:
+        # The runner puts its own stderr back when the command returns.
+        sys.stderr = gone()
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("scribe.cli.voices_apply", voices_apply)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exception is None, repr(result.exception)
+    assert result.exit_code == 0
+
+
+_VOICES_CHILD = """
+import sys
+from pathlib import Path
+from scribe import cli
+def voices_apply(turns_path):
+    raise RuntimeError("boom")
+if sys.argv[2] != "reports":
+    cli.voices_apply = voices_apply
+if sys.argv[2] == "no-stderr":
+    sys.stderr = None
+cli._voices_after_turns(Path(sys.argv[1]))
+"""
+
+
+# no-stderr: a process started with no stderr at all has None there.
+@pytest.mark.parametrize("failure", ["raises", "reports", "no-stderr"])
+def test_the_voices_step_leaves_exit_0_in_a_process_whose_stderr_is_gone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Literal["raises", "reports", "no-stderr"],
+) -> None:
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    argv = [sys.executable, "-c", _VOICES_CHILD, str(tmp_path / "x mic.merged.turns.json"), failure]
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        # A real process: its shutdown flushes stderr again, which the runner's stream never does.
+        # S603: this interpreter, a constant program and test-chosen arguments.
+        child = subprocess.run(argv, stderr=writer, check=False, timeout=60)  # noqa: S603
+    finally:
+        os.close(writer)
+
+    assert child.returncode == 0
+
+
+def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    # turns wrote its stream to this FIFO and its reader took it; nothing writes it again.
+    fifo = out / MIC.replace(".mp4", ".merged.turns.json")
+    os.mkfifo(fifo)
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+    results: list[Result] = []
+    args = ["call-finish", str(mic), str(far), "--to", str(out)]
+    runner = threading.Thread(target=lambda: results.append(cli.invoke(app, args)), daemon=True)
+
+    runner.start()
+    runner.join(timeout=10)
+    waited = runner.is_alive()
+    if waited:
+        # A writer that comes and goes ends the read, so the run returns and restores stderr.
+        with contextlib.suppress(OSError):
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        runner.join(timeout=10)
+
+    assert not waited, "call-finish waited for a writer on its turns FIFO"
+    assert results[0].exit_code == 0, results[0].output
+    assert f"scribe: voices: {fifo} is not a regular file" in results[0].stderr.splitlines()
+
+
+def test_call_finish_runs_no_voices_step_when_its_markdown_is_a_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    (out / MIC.replace(".mp4", ".merged.turns.json")).write_text("{}\n", encoding="utf-8")
+    # turns streamed its markdown here and the reader is gone: a named rewrite would wait.
+    fifo = out / MIC.replace(".mp4", ".merged.md")
+    os.mkfifo(fifo)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _args in calls][-1] == "turns"
+    assert _voices_lines(result.stderr) == [f"scribe: voices: {fifo} is not a regular file"]
+
+
+def test_call_finish_refuses_a_voices_forget_run_while_its_voices_step_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+    forget = ["voices", "forget", "--unnamed", "--in", str(tmp_path / "Calls")]
+    during: list[int] = []
+
+    def voices_apply(turns_path: Path) -> None:
+        # Apply's rewrite of the voices file would put back a centroid this forget clears.
+        during.append(cli.invoke(app, forget).exit_code)
+
+    monkeypatch.setattr("scribe.cli.voices_apply", voices_apply)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert (result.exit_code, during) == (0, [2]), result.output
+
+
+def test_call_finish_adds_no_line_when_the_voices_step_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    def voices_apply(turns_path: Path) -> None:
+        raise typer.Exit(2)
+
+    monkeypatch.setattr("scribe.cli.voices_apply", voices_apply)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    assert _voices_lines(result.stderr) == []
+
+
+def test_call_finish_runs_no_voices_step_for_a_relative_library_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", "library")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    assert _voices_lines(result.stderr) == [
+        "scribe: voices: SCRIBE_VOICES_DIR must be an absolute path, not library"
+    ]
+    assert [name for name, _args in calls][-1] == "turns"
+
+
+def test_the_readme_says_the_call_steps_run_voices_apply_when_the_library_is_set() -> None:
+    text = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
+
+    assert "runs voices apply on them when `SCRIBE_VOICES_DIR` is set" in text
+    assert "then voices apply on its turns when `SCRIBE_VOICES_DIR` is set" in text
+    assert "Only `call-finish` and `call-sweep` read the setting besides" in text
+    assert (
+        "The step holds the library's lock as a scan does, so a `name`, `forget` or"
+        " `calibrate` run then exits 2."
+    ) in text
+    finish = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+    sweep = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
+    assert "With SCRIBE_VOICES_DIR set, voices apply then runs on the turns" in finish
+    assert "then voices apply on its turns when SCRIBE_VOICES_DIR is set" in sweep
+
+
+def test_call_finish_help_and_readme_say_voices_apply_prints_its_own_line_for_an_error_it_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    # The real voices apply, on turns the stand-in never wrote: an error it reports itself.
+    _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stderr.splitlines()
+    assert [line for line in lines if line.startswith("scribe: cannot read transcript ")] != []
+    assert [line for line in lines if line.startswith("scribe: voices:")] == []
+    text = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
+    finish = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+    assert "one stderr line, `scribe: voices: <cause>`" not in text
+    assert (
+        "a failure of that step never changes the exit code: an error voices apply reports"
+        " prints its own `scribe: <cause>` line to stderr, and any other failure, a bad"
+        " setting included, prints one line, `scribe: voices: <cause>`."
+    ) in text
+    assert (
+        'its failure does not change the exit code: an error it reports prints its own "scribe:'
+        ' <cause>" line to stderr, and any other failure, a bad setting included, prints one'
+        ' "scribe: voices: <cause>" line.'
+    ) in finish
+
+
 def test_call_finish_exits_3_on_a_busy_publish_and_runs_no_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2107,6 +2409,30 @@ def test_call_sweep_runs_turns_on_a_published_pair_whose_merge_is_done_and_turns
     assert [(name, args["input_path"]) for name, args in calls] == [("turns", merged)]
 
 
+def test_call_sweep_runs_voices_after_turns_on_a_call_whose_merge_is_done_and_turns_are_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    stamp = (rec / RECEIPT).stat().st_mtime_ns + 10**9
+    os.utime(merged, ns=(stamp, stamp))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args.get("turns_path")) for name, args in calls] == [
+        ("turns", None),
+        ("voices_apply", mic.with_suffix(".merged.turns.json")),
+    ]
+
+
 @pytest.mark.parametrize("change", ["none", "source", "expired"])
 def test_call_sweep_checks_a_receipt_again_just_before_it_finishes_it(
     tmp_path: Path,
@@ -2548,7 +2874,11 @@ def _transcribes(monkeypatch: pytest.MonkeyPatch, said: dict[str, str]) -> list[
         transcribed.append(audio_path)
         text = said.get(audio_path.name, "")
         Transcript(
-            source=Source(kind="audio", ref=audio_path.name),
+            source=Source(
+                kind="audio",
+                ref=audio_path.name,
+                sha256=hashlib.sha256(audio_path.read_bytes()).hexdigest(),
+            ),
             engine=Engine(name="xai-stt", params={"diarize": diarize}),
             duration=20.0,
             text=text,
@@ -2918,8 +3248,23 @@ def test_the_readme_and_sweep_help_count_a_merged_output_done_by_the_md5_rule() 
     ) in readme
     assert (
         "an output counts as done when it is newer than the receipt and, when the mic stem is "
-        "newer than the output, the mic stem's md5 is still the receipt's"
+        "newer than the output, the mic stem is still the one the merged.json was built from "
+        "(its sha256 is the one in that file's mic track, the merged.turns.json beside a "
+        "merged.md names no other mic sha256, and the output is the markdown of a "
+        "merged.turns.json that names this sha256 or is not older than the merged.json; or, when "
+        "that file has none, its md5 is the receipt's)"
     ) in doc
+    rule = " ".join((inspect.getdoc(call_sweep.finished) or "").split())
+    assert (
+        "a markdown whose `.merged.turns.json` was built from other mic bytes was not rendered "
+        "from it and does not count, one that is the markdown of a `.merged.turns.json` built "
+        "from the mic counts whatever its mtime, and no other output older than that "
+        "`.merged.json` counts."
+    ) in rule
+    assert "it must still be the one the `.merged.json` was built from" in readme
+    assert "the mic file is still the one the `.merged.json` was built from" in readme
+    finish = " ".join((inspect.getdoc(scribe_cli.call_finish_command) or "").split())
+    assert "it must still be the one the file was built from" in finish
 
 
 def test_the_readme_and_sweep_help_finish_a_call_whose_merged_json_is_not_done() -> None:
@@ -3078,6 +3423,279 @@ def test_call_sweep_redoes_a_replaced_mic_whose_old_merge_was_rendered_again(
 
     assert again.exit_code == 0, again.output
     assert len(transcribed) == 4
+
+
+def test_call_sweep_leaves_a_redone_mic_whose_mtime_moved_ahead_of_its_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert len(transcribed) == 4
+    # The corrected mic's bytes stay; only its mtime moves ahead of the outputs built from them.
+    ahead = mic.with_suffix(".merged.json").stat().st_mtime_ns + 5 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(transcribed) == 4
+
+
+def test_call_sweep_redoes_a_redone_mic_whose_published_bytes_were_put_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert len(transcribed) == 4
+    # The receipt's bytes come back over the corrected mic the outputs were built from.
+    mic.write_bytes(b"mic side " * 1000)
+    ahead = mic.with_suffix(".merged.json").stat().st_mtime_ns + 5 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert len(transcribed) == 6
+
+
+def test_call_sweep_renders_the_redone_merge_of_a_replaced_mic_whose_turns_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    renders = scribe_cli.turns
+    rendered = mic.with_suffix(".merged.md")
+
+    def fails(input_path: Path) -> None:
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(scribe_cli, "turns", fails)
+
+    cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert len(transcribed) == 4
+    # The merge was built from the corrected mic; the markdown is still the old merge's.
+    assert rendered.read_text() == "ORIGINAL"
+    monkeypatch.setattr(scribe_cli, "turns", renders)
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert rendered.read_text() == "CORRECTED"
+    assert len(transcribed) == 4
+
+
+@pytest.mark.parametrize("writer", [False, True])
+def test_call_sweep_waits_on_no_fifo_at_the_merged_json_of_a_replaced_mic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: bool
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    merged = mic.with_suffix(".merged.json")
+    merged.unlink()
+    os.mkfifo(merged)
+    held: list[int] = []
+    if writer:
+        # With a writer the open does not wait, and a read waits for its words.
+        reader = os.open(merged, os.O_RDONLY | os.O_NONBLOCK)
+        held.append(os.open(merged, os.O_WRONLY | os.O_NONBLOCK))
+        os.close(reader)
+    results: list[tuple[int, str]] = []
+
+    def sweep() -> None:
+        result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+        results.append((result.exit_code, result.output))
+
+    worker = threading.Thread(target=sweep, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    stuck = worker.is_alive()
+    for descriptor in held:
+        os.close(descriptor)
+    # A writer that comes and goes lets each read waiting on the FIFO go, so no thread
+    # outlives the test.
+    deadline = time.monotonic() + 60
+    while worker.is_alive() and time.monotonic() < deadline:
+        with contextlib.suppress(OSError):
+            os.close(os.open(merged, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(timeout=0.1)
+
+    assert not stuck, "call-sweep waited on a FIFO at a merged.json"
+    assert results[0][0] == 0, results[0][1]
+
+
+def test_finished_reads_no_receipt_when_the_merge_says_what_a_newer_mic_was_built_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert swept.exit_code == 0, swept.output
+    receipt, merged = rec / RECEIPT, mic.with_suffix(".merged.json")
+    kept = receipt.stat().st_mtime_ns
+    receipt.write_text("not json")
+    os.utime(receipt, ns=(kept, kept))
+    ahead = merged.stat().st_mtime_ns + 5 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+    doc = " ".join((inspect.getdoc(call_sweep.finished) or "").split())
+
+    assert call_sweep.finished(merged, mic, receipt)
+    assert "An unreadable receipt or mic is not finished" not in doc
+    assert (
+        "An output whose mic cannot be read is not finished, and neither is one whose receipt "
+        "cannot be read when the receipt's md5 decides."
+    ) in doc
+
+
+def test_call_sweep_renders_again_a_redone_mic_whose_old_merge_was_rendered_after_the_redo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    merged, rendered = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.md")
+    old = merged.read_bytes()
+    _real_turns(monkeypatch)
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert swept.exit_code == 0, swept.output
+    # A render of the old merge, started before the redo, writes its outputs after it.
+    redone, stamp = merged.read_bytes(), merged.stat().st_mtime_ns
+    merged.write_bytes(old)
+    late = cli.invoke(app, ["turns", str(merged), "--no-llm-speakers", "--no-audio-speakers"])
+    assert late.exit_code == 0, late.output
+    merged.write_bytes(redone)
+    os.utime(merged, ns=(stamp, stamp))
+    assert "ORIGINAL" in rendered.read_text()
+    ahead = rendered.stat().st_mtime_ns + 5 * 10**9
+    os.utime(mic, ns=(ahead, ahead))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert "CORRECTED" in rendered.read_text()
+    assert len(transcribed) == 4
+
+
+@pytest.mark.parametrize("after", ["merge-dated-ahead", "turns-json-renamed", "markdown-unwritten"])
+def test_call_sweep_judges_the_markdown_of_a_redone_mic_by_the_turns_json_written_with_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    after: Literal["merge-dated-ahead", "turns-json-renamed", "markdown-unwritten"],
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    merged, rendered = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.md")
+    _real_turns(monkeypatch)
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert swept.exit_code == 0, swept.output
+    hour, now = 3600 * 10**9, time.time_ns()
+    match after:
+        case "merge-dated-ahead":
+            # The redo merged while this machine's clock ran an hour ahead, set back since.
+            os.utime(merged, ns=(now + hour, now + hour))
+            rendered.unlink()
+        case "turns-json-renamed":
+            # A rename writes the markdown, then the turns JSON.
+            rendered.write_text(rendered.read_text().replace("Me", "Ann"))
+            record = mic.with_suffix(".merged.turns.json")
+            os.utime(record, ns=(now + 10**9, now + 10**9))
+        case "markdown-unwritten":
+            # The redo wrote its turns JSON, then failed to replace the old merge's markdown.
+            rendered.write_text("ORIGINAL")
+            old = merged.stat().st_mtime_ns - 10**9
+            os.utime(rendered, ns=(old, old))
+    os.utime(mic, ns=(now + 2 * hour, now + 2 * hour))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert "CORRECTED" in rendered.read_text()
+    assert ("Ann" in rendered.read_text()) == (after == "turns-json-renamed")
+    assert call_sweep.find(rec, now_ns=time.time_ns(), recording=False) == []
+    assert len(transcribed) == 4
+
+
+def test_call_sweep_keeps_a_named_markdown_that_renders_its_turns_json_older_than_the_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    merged, rendered = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.md")
+    record = mic.with_suffix(".merged.turns.json")
+    _real_turns(monkeypatch)
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert swept.exit_code == 0, swept.output
+    hour, now = 3600 * 10**9, time.time_ns()
+    # The redo merged while this machine's clock ran an hour ahead, set back since.
+    os.utime(merged, ns=(now + hour, now + hour))
+    turns = Transcript.load(record)
+    named = turns.model_copy(
+        update={"turns": [turn.model_copy(update={"speaker": "Ann"}) for turn in turns.turns]}
+    )
+    # As voices apply names a speaker: the markdown first, then the turns JSON.
+    rendered.write_text(to_markdown(named))
+    os.utime(rendered, ns=(now, now))
+    record.write_text(named.model_dump_json(indent=2) + "\n")
+    os.utime(record, ns=(now + 10**9, now + 10**9))
+    os.utime(mic, ns=(now + 2 * hour, now + 2 * hour))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert "**Ann**" in rendered.read_text()
+    assert "CORRECTED" in rendered.read_text()
+    assert call_sweep.find(rec, now_ns=time.time_ns(), recording=False) == []
+    assert len(transcribed) == 4
+
+
+def test_call_sweep_renders_again_a_markdown_of_another_merge_beside_an_older_turns_json_of_this(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    merged, rendered = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.md")
+    record = mic.with_suffix(".merged.turns.json")
+    plain = ["turns", str(merged), "--no-llm-speakers", "--no-audio-speakers"]
+    # The original merge rendered by the real turns: a turns JSON naming the original bytes.
+    assert cli.invoke(app, plain).exit_code == 0
+    said[MIC] = "CORRECTED"
+
+    def fails(input_path: Path) -> None:
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(scribe_cli, "turns", fails)
+    cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    # The corrected merge rendered to the markdown alone.
+    assert cli.invoke(app, [*plain, "--format", "md"]).exit_code == 0
+    assert "CORRECTED" in rendered.read_text()
+    mic.write_bytes(b"mic side " * 1000)
+    said[MIC] = "ORIGINAL"
+    cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert len(transcribed) == 6
+    now = time.time_ns()
+    for step, path in enumerate((record, rendered, merged, mic)):
+        os.utime(path, ns=(now + step * 10**9, now + step * 10**9))
+    _real_turns(monkeypatch)
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert "ORIGINAL" in rendered.read_text()
+    assert len(transcribed) == 6
 
 
 def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(

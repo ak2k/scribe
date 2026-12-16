@@ -180,8 +180,14 @@ Install it in `~/.claude/settings.json`; `async` keeps it from delaying a prompt
 that exists. When the setting is unset or empty, is not an absolute path, or
 names no folder, every `scribe voices` command, `--help` of a subcommand
 included, prints one line to stderr naming the setting and exits 2. With the
-library set, bare `scribe voices` prints the group help and exits 0. No other
-command reads the setting.
+library set, bare `scribe voices` prints the group help and exits 0. Only
+`call-finish` and `call-sweep` read the setting besides: with it set, each runs
+`scribe voices apply` on a call's `.merged.turns.json` after its turns step, and a
+failure of that step never changes the exit code: an error voices apply reports
+prints its own `scribe: <cause>` line to stderr, and any other failure, a bad
+setting included, prints one line, `scribe: voices: <cause>`. The step holds
+the library's lock as a scan does, so a `name`, `forget` or `calibrate` run
+then exits 2.
 
 ```bash
 scribe voices scan Calls/ [--dry-run]
@@ -208,7 +214,9 @@ last write, so a `name`, `forget` or `calibrate` run then exits 2; an `apply`
 that finds it held exits 2 and writes nothing.
 
 A merged call with exactly one labeled mic track is also scanned on the mic
-side: the mic's words make segments by the same rules, a second embed-only
+side: the mic's words, in mic-clock order (an app word counts at its start plus
+the merge offset, so it ends a mic segment where it falls on the mic clock),
+make segments by the same rules, a second embed-only
 worker run reads the first 30 of them in shuffled order from the mic
 recording (sha256 checked before decode), and with 15 or more vectors the scan
 writes a `kind: "self"` entry named after the mic track's label, trimmed (`Me`
@@ -256,8 +264,9 @@ It writes `SLUG.ID.voice.json` into the library folder, never rewriting a file,
 then rewrites the voices file with that record's `centroid` null,
 `reason: "named"` and `named`. A rerun after a failure between the two writes
 finishes the voices file. PERSON may not be empty, hold a line break, `,`, `|`,
-`<` or `>`, read like a speaker label, differ from a library name only in case,
-or already have an entry from another label of the recording; LABEL must
+`<` or `>`, read like a speaker label (`Speaker 2:` and `**Speaker 2**` too),
+differ from a library name only in case, or already have an entry from another
+label of the recording; LABEL must
 hold a stored centroid no other name's entry or its sync conflict copy holds;
 every library file must be readable; and the voices file must be of the
 transcript's audio and current with its turns (rescan it after a relabel): else
@@ -436,11 +445,14 @@ watcher carries on.
 `contrib/audio-hijack/scribe-call.ahscript`, the session's Session Stop
 script, runs `scribe call-finish MIC APP` (with `--to PUBLISH_TO` when that is
 set), which publishes the call's two files as `call-publish` does, transcribes
-and merges them, and writes its turns. It exits 0 when every step succeeds or
+and merges them, and writes its turns, then runs voices apply on them when
+`SCRIBE_VOICES_DIR` is set. It exits 0 when every step succeeds or
 the pair is already merged (its mic file's `.merged.json` is a file newer than
 the call's receipt, which `call-sweep` passes, or, with no receipt, newer than
-the mic file; when the mic file is newer than that `.merged.json`, its md5
-must still be the receipt's), 3 when another publish holds the lock (nothing
+the mic file; when the mic file is newer than that `.merged.json`, it must
+still be the one the `.merged.json` was built from: its sha256 is the one in
+that file's mic track, or, when the file has none, its md5 is the receipt's),
+3 when another publish holds the lock (nothing
 done), 2 before
 any step when a transcript or merged path it would write is a directory, a
 recording or the other's path, and otherwise with the exit code of the step
@@ -500,13 +512,16 @@ ran ahead dates the mic file past
 every output, and a call published again after its outputs has a receipt newer
 than they are, so with a receipt an output counts as done only when it is newer
 than the receipt. When the published mic file is newer than that output, the
-output counts as done only when the mic file's md5 is still the receipt's: a
-mic file replaced after its outputs (new bytes) is finished again, and one
-whose clock ran ahead (same bytes) is not. `call-finish` skips a call whose
+output counts as done only when the mic file is still the one the `.merged.json`
+was built from: its sha256 is the one in that file's mic track, or, when the file
+has none, its md5 is the receipt's. A mic file replaced after its outputs (new
+bytes, even the receipt's) is finished again, and one whose clock ran ahead or
+that a redo built the outputs from (same bytes) is not. `call-finish` skips a call whose
 `.merged.json` counts as done by that rule (with no receipt, when it is newer
 than its mic file), so when the mic file it leaves has such a `.merged.json`
 and no `.merged.md` that counts as done, the sweep runs `turns` on that
-`.merged.json`. A call whose `.merged.json` or
+`.merged.json`, then voices apply on its turns when `SCRIBE_VOICES_DIR` is set.
+A call whose `.merged.json` or
 `.merged.md` is the same file as its mic or app stem (a hard link or symlink) runs
 no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
 stderr and goes on. One call's failure
