@@ -3314,7 +3314,7 @@ def _scan_one(turns_path: Path, transcript: Transcript, locked: int | None) -> N
     )
     # Turns relabeled while the worker ran may have a newer scan's file, which this would replace,
     # and a track or source changed makes the vectors another recording's.
-    if Transcript.load(turns_path) != transcript:
+    if _read_turns(turns_path) != transcript:
         raise InputValidationError("the transcript changed while the scan read it")
     try:
         text = stored.model_dump_json(indent=2) + "\n"
@@ -3427,60 +3427,75 @@ def voices_apply(
     Scans first when the voices file is missing or stale. A label is named only when
     its best name scores at or above T and leads the runner-up by M, each name once;
     with no calibration nobody is named. The voices file is always rewritten;
-    turns.json and the markdown only when the names change them.
+    turns.json and the markdown only when the names change them. It holds the library
+    lock from its first read to its last write, so a forget run meanwhile is refused.
     """
     try:
         if not is_turns_name(turns_path.name):
             raise InputValidationError(f"{turns_path} is not a .turns.json file")
         folder = library_dir(os.environ)
-        transcript = Transcript.load(turns_path)
-        labels = {turn.speaker for turn in transcript.turns}
-        _refuse_respelled_numbers(turns_path, labels)
-        target = _voices_target(turns_path)
-        # The markdown and turns.json are written through a link: neither may be a recording.
-        outputs = {
-            "the voices file": target,
-            "turns.json": turns_path,
-            "the markdown": companion(turns_path, ".md"),
-        }
-        recordings = _recordings(turns_path, transcript)
-        plan_outputs(outputs, recordings)
-        scope = _pass_scope(transcript)
-        audio = None if scope is None else scope.source.sha256
-        stored = _fitting(target, transcript, audio)
-        if stored is None:
-            _scan_one(turns_path, transcript, _HELD_LIBRARY.get())
+        with _library_held(folder):
+            transcript = _read_turns(turns_path)
+            labels = {turn.speaker for turn in transcript.turns}
+            _refuse_respelled_numbers(turns_path, labels)
+            target = _voices_target(turns_path)
+            # The markdown and turns.json are written through a link: neither may be a recording.
+            outputs = {
+                "the voices file": target,
+                "turns.json": turns_path,
+                "the markdown": companion(turns_path, ".md"),
+            }
+            recordings = _recordings(turns_path, transcript)
+            plan_outputs(outputs, recordings)
+            scope = _pass_scope(transcript)
+            audio = None if scope is None else scope.source.sha256
             stored = _fitting(target, transcript, audio)
-        if stored is None:
-            raise InputValidationError(f"{target} changed while apply read it; run it again")
-        held = read_entries(folder, _warn)
-        _refuse_unfinished(stored, held, target)
-        # A merged call's tracks are this recording too, whatever its mic entry's file is named now.
-        tracks = transcript.tracks or ()
-        mine = {track.source.sha256 for track in tracks if track.source.sha256 is not None}
-        calibration = calibration_in_use(folder, _warn)
-        merged = transcript.tracks is not None
-        speakers = decide(
-            stored, current_entries(held), calibration, labels, mine=mine, merged=merged
-        )
-        decided = stored.model_copy(update={"speakers": speakers})
-        # Shadow mode: with no calibration the turns keep their labels, an enrolled name's too.
-        rendered = None if calibration is None else render(transcript, decided)
-        # A relabel, or a name or forget, while the library was read: these writes would undo it.
-        if Transcript.load(turns_path) != transcript:
-            raise InputValidationError(f"{turns_path} changed while apply read it; run it again")
-        if _read_voices(target) != stored:
-            raise InputValidationError(f"{target} changed while apply read it; run it again")
-        # Again with the library: the scan can write a self entry that a link at an output names.
-        library = {f"the library file {path}": path for path in library_files(folder)}
-        plan_outputs(outputs, {**recordings, **library})
-        if stored.mic is not None and stored.mic.entry is not None:
-            _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
-        _rewrite_voices(target, decided)
-        if rendered is not None and rendered != transcript:
+            if stored is None:
+                _scan_one(turns_path, transcript, _HELD_LIBRARY.get())
+                stored = _fitting(target, transcript, audio)
+            if stored is None:
+                raise InputValidationError(f"{target} changed while apply read it; run it again")
+            held = read_entries(folder, _warn)
+            _refuse_unfinished(stored, held, target)
+            # A merged call's tracks are this recording too, whatever its mic entry's file is
+            # named now.
+            tracks = transcript.tracks or ()
+            mine = {track.source.sha256 for track in tracks if track.source.sha256 is not None}
+            calibration = calibration_in_use(folder, _warn)
+            merged = transcript.tracks is not None
+            speakers = decide(
+                stored, current_entries(held), calibration, labels, mine=mine, merged=merged
+            )
+            decided = stored.model_copy(update={"speakers": speakers})
+            # Shadow mode: with no calibration the turns keep their labels, an enrolled name's too.
+            rendered = None if calibration is None else render(transcript, decided)
+            # A relabel by hand, while the library was read: these writes would undo it.
+            if _read_turns(turns_path) != transcript:
+                raise InputValidationError(
+                    f"{turns_path} changed while apply read it; run it again"
+                )
+            if _read_voices(target) != stored:
+                raise InputValidationError(f"{target} changed while apply read it; run it again")
+            # Again with the library: the scan can write a self entry that a link at an output
+            # names.
+            library = {f"the library file {path}": path for path in library_files(folder)}
+            plan_outputs(outputs, {**recordings, **library})
+            if stored.mic is not None and stored.mic.entry is not None:
+                _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
             # The markdown first: a rerun renders only while turns.json is not yet rendered.
-            _write_artifact(companion(turns_path, ".md"), to_markdown(rendered))
-            _write_artifact(turns_path, rendered.model_dump_json(indent=2) + "\n")
+            writes = (
+                {}
+                if rendered is None or rendered == transcript
+                else {
+                    "the markdown": to_markdown(rendered),
+                    "turns.json": rendered.model_dump_json(indent=2) + "\n",
+                }
+            )
+            for label in writes:
+                _refuse_special(label, outputs[label])
+            _rewrite_voices(target, decided)
+            for label, text in writes.items():
+                _write_artifact(outputs[label], text)
     # ValueError too: a score that overflows to infinity fails the Match.
     except (AppError, OSError, ValueError) as exc:
         _fail(AppError(str(exc)))
@@ -3533,6 +3548,21 @@ def voices_scan(
         _warn(f"voices scan: {scanned} scanned, {current} current, {failed} failed")
 
 
+def _read_turns(path: Path) -> Transcript:
+    """Return the transcript at `path`, refusing a pipe: a read under the lock would wait on it."""
+    return Transcript.parse(read_regular_bytes(path, "the transcript"), path)
+
+
+def _refuse_special(label: str, path: Path) -> None:
+    """Refuse an existing `path` that is not a regular file: a write to a pipe can wait."""
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise InputValidationError(f"cannot write {label} {path}: not a regular file")
+
+
 def _read_voices(path: Path) -> VoicesFile:
     """Return the voices file at `path`; one that is not of this version is refused."""
     try:
@@ -3555,12 +3585,12 @@ _HELD_LIBRARY: ContextVar[int | None] = ContextVar("held_library", default=None)
 
 @contextmanager
 def _library_held(folder: Path) -> Generator[int]:
-    """Hold the library folder's lock, refused while a name, forget, calibrate or scan holds it.
+    """Hold the library folder's lock, refused while a voices command that writes holds it.
 
     A forget run between a name's read and its write of a voices file would see
     that write put back the voice it cleared, and so would one run while a scan
-    embeds. A calibrate run during a name, forget or scan would measure entries
-    and voices files that run is changing.
+    embeds or an apply reads the library. A calibrate run during a name, forget, scan or
+    apply would measure entries and voices files that run is changing.
 
     It yields the locked folder's descriptor. The writes and deletes made under the lock
     go through it, so a folder renamed or replaced after the lock gets none of them;
@@ -3785,7 +3815,7 @@ def _still_current(path: Path, stored: VoicesFile, cleared: VoicesFile) -> Voice
     """
     try:
         turns_path = companion(path, ".turns.json")
-        turns = Transcript.parse(read_regular_bytes(turns_path, "the transcript"), turns_path)
+        turns = _read_turns(turns_path)
     except AppError:
         return cleared
     if not same_turns(stored, turns.turns):
@@ -3914,8 +3944,9 @@ def voices_forget(
         if (name is None) != unnamed:
             raise InputValidationError("give exactly one of NAME and --unnamed")
         library = library_dir(os.environ)
-        files, left = _voices_files(folders)
         with _library_held(library) as locked:
+            # Listed under the lock: an apply or scan holding it may be writing a voices file.
+            files, left = _voices_files(folders)
             # A scan writing one now fails that transcript, and a rerun writes it again.
             for path in left:
                 path.unlink(missing_ok=True)
@@ -4374,12 +4405,10 @@ def _voices_after_turns(turns_path: Path) -> None:
     stderr line and no exit code.
     """
     try:
-        library = configured(os.environ)
-        if library is None:
+        if configured(os.environ) is None:
             return
-        # A forget run between apply's read and its rewrite would see a cleared voice put back.
-        with _library_held(library):
-            _call_with_defaults(voices_apply, turns_path=_turns_to_apply(turns_path))
+        # voices apply holds the library's lock itself; a second hold here would refuse it.
+        _call_with_defaults(voices_apply, turns_path=_turns_to_apply(turns_path))
     # voices apply printed its own line before it raised this.
     except typer.Exit:
         return
