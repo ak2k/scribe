@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from scribe.call_publish import STEM, Receipt
+from scribe.schema import Transcript
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -155,9 +156,13 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
     It is newer than `receipt` when the call has one, else newer than `mic`: a mic stem whose
     recorder clock ran ahead keeps that mtime through publish, and a call published again
     after its outputs has a receipt newer than they are. With a receipt, a `mic` newer than
-    `output` counts only when its md5 is still the receipt's: a mic replaced after the outputs
-    has new bytes, a mic whose clock ran ahead has the same. An unreadable receipt or mic is
-    not finished.
+    `output` counts only when the mic is still the one the call was built from: a mic replaced
+    after the outputs has new bytes, a mic whose clock ran ahead has the same. The sha256 of
+    the mic track's source in the mic's `.merged.json` says what it was built from, so a mic a
+    redo built from counts and the receipt's bytes put back after that redo do not. With no
+    such sha256 (no `.merged.json`, an unreadable one, not exactly one mic track, or a mic
+    track with no sha256) the mic's md5 must still be the receipt's. An unreadable receipt or
+    mic is not finished.
     """
     if receipt is None:
         return _newer(output, mic)
@@ -166,11 +171,33 @@ def finished(output: Path, mic: Path, receipt: Path | None) -> bool:
     try:
         if mic.stat().st_mtime_ns <= output.stat().st_mtime_ns:
             return True
+        built = _built_from(mic)
+        if built is not None:
+            return _sha256(mic) == built
         ticket = Receipt.model_validate_json(receipt.read_bytes())
         return _md5(mic) == ticket.mic.md5
     # A pydantic ValidationError is a ValueError, as is a path with a NUL.
     except (OSError, ValueError):
         return False
+
+
+def _built_from(mic: Path) -> str | None:
+    """Return the sha256 of the mic bytes `mic`'s `.merged.json` was built from, if it says."""
+    try:
+        merged = Transcript.model_validate_json(mic.with_suffix(".merged.json").read_bytes())
+    # A pydantic ValidationError is a ValueError, as is a path with a NUL.
+    except (OSError, ValueError):
+        return None
+    tracks = [track for track in merged.tracks or [] if track.role == "mic"]
+    return tracks[0].source.sha256 if len(tracks) == 1 else None
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while block := handle.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _md5(path: Path) -> str:
