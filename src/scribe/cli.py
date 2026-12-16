@@ -4283,7 +4283,7 @@ def _voices_after_turns(turns_path: Path) -> None:
     try:
         if configured(os.environ) is None:
             return
-        _call_with_defaults(voices_apply, turns_path=_turns_to_read(turns_path))
+        _call_with_defaults(voices_apply, turns_path=_turns_to_apply(turns_path))
     # voices apply printed its own line before it raised this.
     except typer.Exit:
         return
@@ -4312,10 +4312,14 @@ def _drop_unwritable_stderr() -> None:
             sys.stderr.flush()
 
 
-def _turns_to_read(path: Path) -> Path:
-    """Refuse a FIFO or a device at `path`: turns writes one as a stream, and reading it waits."""
-    if path.exists() and not path.is_file():
-        raise InputValidationError(f"{path} is not a regular file")
+def _turns_to_apply(path: Path) -> Path:
+    """Refuse a FIFO or a device at `path` or at its markdown, each of which apply opens.
+
+    turns writes either as a stream, and opening it again waits for the other end.
+    """
+    for each in (path, companion(path, ".md")):
+        if each.exists() and not each.is_file():
+            raise InputValidationError(f"{each} is not a regular file")
     return path
 
 

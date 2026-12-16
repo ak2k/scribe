@@ -1241,6 +1241,28 @@ def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(
     assert f"scribe: voices: {fifo} is not a regular file" in results[0].stderr.splitlines()
 
 
+def test_call_finish_runs_no_voices_step_when_its_markdown_is_a_fifo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    (tmp_path / "Calls").mkdir()
+    out = (tmp_path / "Calls").resolve()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    (out / MIC.replace(".mp4", ".merged.turns.json")).write_text("{}\n", encoding="utf-8")
+    # turns streamed its markdown here and the reader is gone: a named rewrite would wait.
+    fifo = out / MIC.replace(".mp4", ".merged.md")
+    os.mkfifo(fifo)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns", "voices_apply")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _args in calls][-1] == "turns"
+    assert _voices_lines(result.stderr) == [f"scribe: voices: {fifo} is not a regular file"]
+
+
 def test_call_finish_adds_no_line_when_the_voices_step_exits_nonzero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
