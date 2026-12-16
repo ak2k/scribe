@@ -3316,6 +3316,24 @@ def _refuse_respelled_numbers(turns_path: Path, labels: Collection[str]) -> None
             )
 
 
+def _refuse_unfinished(
+    stored: VoicesFile, held: Sequence[tuple[str, VoiceEntry]], target: Path
+) -> None:
+    """Refuse a record whose stored voice is in a named entry of it: its `voices name` stopped.
+
+    That run's rerun finishes the voices file; a match would clear the voice it looks for.
+    """
+    for each in stored.speakers:
+        for file_name, entry in held:
+            source = (entry.source.audio_sha256, entry.source.label, entry.model, entry.vector)
+            mine = (stored.audio.sha256, each.label, stored.model, each.centroid)
+            if is_named(entry) and source == mine:
+                raise InputValidationError(
+                    f"{each.label} of {target} is enrolled as {entry.name} in {file_name}; "
+                    f"run scribe voices name again to finish"
+                )
+
+
 def _fitting(path: Path, transcript: Transcript, audio: str | None) -> VoicesFile | None:
     """The voices file at `path`, read once, if it `fits` the turns and is of `audio`; else None.
 
@@ -3365,6 +3383,7 @@ def voices_apply(
         if stored is None:
             raise InputValidationError(f"{target} changed while apply read it; run it again")
         held = read_entries(folder, _warn)
+        _refuse_unfinished(stored, held, target)
         # A merged call's tracks are this recording too, whatever its mic entry's file is named now.
         tracks = transcript.tracks or ()
         mine = {track.source.sha256 for track in tracks if track.source.sha256 is not None}

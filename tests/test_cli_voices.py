@@ -3992,17 +3992,13 @@ def test_apply_rescans_a_voices_file_of_other_audio_with_the_same_turns(
 
     result = runner.invoke(app, ["voices", "apply", str(first)])
 
-    assert result.exit_code == 0, result.output
+    # The rescan stores the voice Bob was enrolled from again: only a rerun of name clears it.
+    assert result.exit_code == 2
+    assert f"scribe: Speaker 1 of {voices_path(first)} is enrolled as Bob" in result.output
     assert first.read_bytes() == before
     stored = cast("dict[str, dict[str, object]]", json.loads(voices_path(first).read_bytes()))
     audio = hashlib.sha256((calls / "call1.mp3").read_bytes()).hexdigest()
     assert stored["audio"]["sha256"] == audio
-    decided = {
-        label: cast("dict[str, object]", record["match"])["decision"]
-        for label, record in speakers_of(first).items()
-    }
-    # Bob's only entry is of call1 itself.
-    assert decided == {"Speaker 1": "no_library", "Speaker 2": "no_library"}
 
 
 def test_name_refuses_a_person_another_record_of_the_file_holds_by_a_match(
@@ -4262,3 +4258,29 @@ def test_apply_gives_no_speaker_the_name_a_mic_label_holds_with_spaces_around_it
     assert target.read_bytes() == before
     match = cast("dict[str, object]", speakers_of(target)["Speaker 1"]["match"])
     assert match["decision"] == ("excluded" if by == "matched" else "enrolled")
+
+
+def test_apply_refuses_a_speaker_whose_enrollment_stopped_before_its_voices_file_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    # Speaker 1 scores 0.8 against Bob.
+    target = scanned(calls, "call2", [blend((0, 0.8), (1, 0.6)), axis(9)], monkeypatch)
+
+    def full(*_: object) -> NoReturn:
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("scribe.cli._rewrite_voices", full)
+        assert _name(target, "Speaker 1", "Carol").exit_code == 2
+    before = voices_path(target).read_bytes()
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2
+    assert f"scribe: Speaker 1 of {voices_path(target)} is enrolled as Carol" in result.output
+    assert voices_path(target).read_bytes() == before
+    finished = _name(target, "Speaker 1", "Carol")
+    assert finished.exit_code == 0, finished.output
