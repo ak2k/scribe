@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from typing import TYPE_CHECKING, cast
 
 import pytest
@@ -105,6 +108,36 @@ def test_turns_with_a_bad_library_setting_warns_in_one_line_and_goes_on_unrender
     assert result.exit_code == 0, result.output
     lines = [line for line in result.output.splitlines() if line.startswith("scribe: voices:")]
     assert len(lines) == 1, result.output
+    assert _speakers(target) == {"Speaker 1", "Speaker 2"}
+
+
+_TURNS_CHILD = """
+import sys
+from scribe.cli import app
+app(["turns", sys.argv[1], "--no-llm-speakers", "--no-audio-speakers"], prog_name="scribe")
+"""
+
+
+def test_turns_with_a_bad_library_setting_writes_its_turns_when_stderr_is_a_broken_pipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = tmp_path / "Calls"
+    target = stage(calls, "call4", 2)
+    target.unlink()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", "relative/library")
+    argv = [sys.executable, "-c", _TURNS_CHILD, str(calls / "call4.json")]
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        # A real process: its shutdown flushes stderr again, which the runner's stream never does.
+        # S603: this interpreter, a constant program and a test-chosen path.
+        child = subprocess.run(  # noqa: S603
+            argv, stdout=subprocess.DEVNULL, stderr=writer, check=False, timeout=60
+        )
+    finally:
+        os.close(writer)
+
+    assert child.returncode == 0
     assert _speakers(target) == {"Speaker 1", "Speaker 2"}
 
 

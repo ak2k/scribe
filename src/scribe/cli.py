@@ -1385,7 +1385,10 @@ def _rendered_by_voices(built: Transcript, directory: Path, stem: str) -> Transc
     try:
         library = configured(os.environ)
     except AppError as exc:
-        _warn("voices: " + str(exc))
+        # A stderr nobody reads any more must not fail the turns this run writes.
+        with suppress(OSError, ValueError):
+            _warn("voices: " + str(exc))
+        _drop_unwritable_stderr()
         return built
     if library is None:
         return built
