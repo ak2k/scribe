@@ -1598,6 +1598,29 @@ def test_call_finish_refuses_an_app_stem_at_a_turns_output_path_of_a_call_alread
     assert calls == []
 
 
+def test_call_finish_skips_a_merged_call_whose_markdown_links_into_an_unsearchable_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    locked = tmp_path / "rec" / "locked"
+    locked.mkdir()
+    mic.with_suffix(".merged.md").symlink_to(locked / "note")
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    os.utime(merged, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+    locked.chmod(0o000)
+    try:
+        result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+    finally:
+        locked.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert f"scribe: skip: {mic} is already merged" in result.output
+    assert calls == []
+
+
 def test_call_finish_after_a_move_skips_on_the_published_mic_stems_merged_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

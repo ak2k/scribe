@@ -4351,10 +4351,17 @@ def call_finish_command(
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
-    # Planned before the transcribes, which are paid for, and before the skip, so a
-    # stem at an output path is refused on a call already merged too. A mic with no
-    # name has no outputs: its transcribe reports it before any upload. An app with
-    # no name has no transcript, but the mic's outputs are still checked.
+    try:
+        # Only a file is a merge's output; anything else there is refused below.
+        skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
+    # A stem with no name, or a missing file, is not merged: the mic transcribe
+    # reports what is wrong with it.
+    except (OSError, ValueError):
+        skip = False
+    # Planned before the transcribes, which are paid for, and on a call already merged
+    # too, so a stem at an output path is refused either way. A mic with no name has
+    # no outputs: its transcribe reports it before any upload. An app with no name
+    # has no transcript, but the mic's outputs are still checked.
     if mic_path.name:
         outputs = {"the mic transcript": mic_path.with_suffix(".transcript.json")}
         if app_path.name:
@@ -4368,13 +4375,11 @@ def call_finish_command(
             plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})
         except AppError as exc:
             _fail(exc)
-    try:
-        # Only a file is a merge's output; anything else there was refused above.
-        skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
-    # A stem with no name, or a missing file, is not merged: the mic transcribe
-    # reports what is wrong with it.
-    except (OSError, ValueError):
-        skip = False
+        # A link the plan cannot follow is no reason to stop a merged call, which
+        # writes nothing.
+        except OSError:
+            if not skip:
+                raise
     if skip:
         typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
         return
