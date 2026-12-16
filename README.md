@@ -203,7 +203,9 @@ lists what it would scan, then the count and hours of audio, and writes
 nothing. A real scan holds the library's lock while it scans each
 transcript, so a `name`, `forget` or `calibrate` run then exits 2; a scan that
 finds the lock held fails that transcript only, and a rerun scans it. `--dry-run`
-takes no lock.
+takes no lock. Likewise `apply` holds the same lock from its first read to its
+last write, so a `name`, `forget` or `calibrate` run then exits 2; an `apply`
+that finds it held exits 2 and writes nothing.
 
 A merged call with exactly one labeled mic track is also scanned on the mic
 side: the mic's words make segments by the same rules, a second embed-only
