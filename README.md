@@ -237,8 +237,9 @@ It writes `SLUG.ID.voice.json` into the library folder, never rewriting a file,
 then rewrites the voices file with that record's `centroid` null,
 `reason: "named"` and `named`. A rerun after a failure between the two writes
 finishes the voices file. PERSON may not be empty, hold a line break, `,`, `|`,
-`<` or `>`, read like a speaker label, differ from a library name only in case,
-or already have an entry from another label of the recording; LABEL must
+`<` or `>`, read like a speaker label (`Speaker 2:` and `**Speaker 2**` too),
+differ from a library name only in case, or already have an entry from another
+label of the recording; LABEL must
 hold a stored centroid no other name's entry or its sync conflict copy holds;
 every library file must be readable; and the voices file must be of the
 transcript's audio and current with its turns (rescan it after a relabel): else
