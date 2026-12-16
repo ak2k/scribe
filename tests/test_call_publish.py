@@ -2484,12 +2484,14 @@ def test_call_finish_says_in_its_help_and_the_readme_that_a_redo_renders_again_t
         "A redo renders again the `.merged.srt` and `.merged.vtt` files that already exist."
     ) in " ".join(readme.split())
     assert (
-        "A caption that is a symlink or has a second hard link, that it cannot write, or that is "
-        "a stem, a transcript or another file the call writes, is left as it is."
+        "A caption that is a symlink or has a second hard link is rendered only when the file it "
+        "names already begins as a caption of its format. One that it cannot write, or that is a "
+        "stem, a transcript or another file the call writes, is left as it is."
     ) in " ".join(doc.split())
     assert (
-        "A caption that is a symlink or has a second hard link, that it cannot write, or that is "
-        "a recording, a transcript or another file the call writes, is left as it is."
+        "A caption that is a symlink or has a second hard link is rendered only when the file it "
+        "names already begins as a caption of its format. One that it cannot write, or that is a "
+        "recording, a transcript or another file the call writes, is left as it is."
     ) in " ".join(readme.split())
 
 
@@ -3116,6 +3118,29 @@ def test_call_sweep_renders_no_caption_that_links_to_a_held_recording_or_a_publi
     named = (held, receipt, published)
     assert [path.name for path in named if b"CORRECTED" in path.read_bytes()] == []
     assert "CORRECTED" in mic.with_suffix(".merged.md").read_text()
+
+
+def test_call_sweep_renders_again_a_caption_that_is_a_link_or_has_a_second_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    kept = tmp_path / "subtitles"
+    kept.mkdir()
+    srt, vtt = mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")
+    # Captions an earlier turns run wrote: one through a link, one since given a second name.
+    (kept / "call.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nSpeaker 1: ORIGINAL\n\n")
+    srt.symlink_to(kept / "call.srt")
+    vtt.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nSpeaker 1: ORIGINAL\n\n")
+    os.link(vtt, kept / "call.vtt")
+    _real_turns(monkeypatch)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert ["CORRECTED" in caption.read_text() for caption in (srt, vtt)] == [True, True]
+    assert srt.is_symlink()
 
 
 def test_call_sweep_redoes_a_mic_replaced_again_while_call_finish_transcribes_the_app(
