@@ -3268,7 +3268,7 @@ def _scan_one(turns_path: Path, transcript: Transcript) -> None:
     )
     # Turns relabeled while the worker ran may have a newer scan's file, which this would replace,
     # and a track or source changed makes the vectors another recording's.
-    if Transcript.load(turns_path) != transcript:
+    if _read_turns(turns_path) != transcript:
         raise InputValidationError("the transcript changed while the scan read it")
     try:
         text = stored.model_dump_json(indent=2) + "\n"
@@ -3365,10 +3365,7 @@ def voices_apply(
             raise InputValidationError(f"{turns_path} is not a .turns.json file")
         folder = library_dir(os.environ)
         with _library_held(folder):
-            # A read that waits on a pipe would hold the lock from every other voices command.
-            transcript = Transcript.parse(
-                read_regular_bytes(turns_path, "the transcript"), turns_path
-            )
+            transcript = _read_turns(turns_path)
             labels = {turn.speaker for turn in transcript.turns}
             _refuse_respelled_numbers(turns_path, labels)
             target = _voices_target(turns_path)
@@ -3403,8 +3400,7 @@ def voices_apply(
             # Shadow mode: with no calibration the turns keep their labels, an enrolled name's too.
             rendered = None if calibration is None else render(transcript, decided)
             # A relabel by hand, while the library was read: these writes would undo it.
-            again = read_regular_bytes(turns_path, "the transcript")
-            if Transcript.parse(again, turns_path) != transcript:
+            if _read_turns(turns_path) != transcript:
                 raise InputValidationError(
                     f"{turns_path} changed while apply read it; run it again"
                 )
@@ -3469,6 +3465,11 @@ def voices_scan(
         _warn(f"voices scan: {scanned} to scan, {hours:.2f} hours of audio")
     else:
         _warn(f"voices scan: {scanned} scanned, {current} current, {failed} failed")
+
+
+def _read_turns(path: Path) -> Transcript:
+    """Return the transcript at `path`, refusing a pipe: a read under the lock would wait on it."""
+    return Transcript.parse(read_regular_bytes(path, "the transcript"), path)
 
 
 def _read_voices(path: Path) -> VoicesFile:
@@ -3711,7 +3712,7 @@ def _still_current(path: Path, stored: VoicesFile, cleared: VoicesFile) -> Voice
     """
     try:
         turns_path = companion(path, ".turns.json")
-        turns = Transcript.parse(read_regular_bytes(turns_path, "the transcript"), turns_path)
+        turns = _read_turns(turns_path)
     except AppError:
         return cleared
     if not same_turns(stored, turns.turns):
