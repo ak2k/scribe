@@ -1388,8 +1388,9 @@ def _without_naming(engine: Engine) -> Engine:
 # Set while call-finish or call-sweep runs turns, whose voices step reads the same library
 # setting: turns adds the refusal it printed, and the step, which would print it again, is skipped.
 _REFUSALS_SAID: ContextVar[list[AppError] | None] = ContextVar("refusals_said", default=None)
-# The originals a call-finish publish holds, by file, each with the label its refusal names.
-_HELD_ORIGINALS: ContextVar[Mapping[_FileId, str] | None] = ContextVar(
+# The originals a call-finish publish holds, by file and by resolved path, each with the label
+# its refusal names.
+_HELD_ORIGINALS: ContextVar[Mapping[_FileId | Path, str] | None] = ContextVar(
     "held_originals", default=None
 )
 
@@ -1397,19 +1398,23 @@ _HELD_ORIGINALS: ContextVar[Mapping[_FileId, str] | None] = ContextVar(
 def _refuse_held(path: Path, target: Path | int | None = None) -> None:
     """Refuse a write at `path` whose file, `target` (a path or an open file) or `path`'s, is held.
 
-    Only call-finish holds originals. `path` is followed as a write follows it, so a link loop
-    there leads to no file.
+    A resolved `target` is refused by its name as well. Only call-finish holds originals.
+    `path` is followed as a write follows it, so a link loop there leads to no file.
     """
     held = _HELD_ORIGINALS.get()
     if not held:
         return
     if isinstance(target, int):
         opened = os.fstat(target)
-        found: _FileId | None = (opened.st_dev, opened.st_ino)
+        keys: list[_FileId | Path | None] = [(opened.st_dev, opened.st_ino)]
+    elif target is None:
+        keys = [_file_id(path)]
     else:
-        found = _file_id(path if target is None else target)
-    if found is not None and found in held:
-        raise InputValidationError(f"{path} is {held[found]}")
+        # A held original a release has moved aside while it reads is back at its name later.
+        keys = [_file_id(target), target]
+    for key in keys:
+        if key is not None and key in held:
+            raise InputValidationError(f"{path} is {held[key]}")
 
 
 def _rendered_by_voices(built: Transcript, directory: Path, stem: str) -> Transcript:
@@ -4647,13 +4652,14 @@ def call_finish_command(
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
     held = _held_by_publish(held, before)
     # The writers each step runs refuse these, whatever link is made at an output meanwhile.
-    ids: dict[_FileId, str] = {}
+    ids: dict[_FileId | Path, str] = {}
     for label, path in held.items():
         # Just found: one out of sight now, such as moved aside by a release, can be back while
         # a step writes, and the writers could not tell it.
         if (found := _file_id(path)) is None:
             _fail(InputValidationError(f"cannot look up {label} {path}"))
         ids[found] = label
+        ids[path.resolve()] = label
     token = _HELD_ORIGINALS.set(ids)
     try:
         try:
