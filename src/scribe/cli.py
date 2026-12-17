@@ -3740,7 +3740,7 @@ def _enrolled_file(
         None,
     )
     if file_name is None:
-        # One entry of a name per recording and model, whatever its file is named now.
+        # One entry of a name per recording and model, though the earlier one was renamed since.
         for each, held in found:
             mine = (fold(held.name), held.source.audio_sha256, held.model)
             if is_entry_name(each) and mine == (fold(who), stored.audio.sha256, stored.model):
