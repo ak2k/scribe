@@ -37,6 +37,7 @@ from scribe.errors import (
     InputValidationError,
     PublishBusyError,
 )
+from scribe.pick import ChunkPick, Picking
 from scribe.schema import Engine, Source, Transcript, Word
 from scribe.writers import to_markdown
 
@@ -1593,6 +1594,121 @@ def test_call_finish_turns_writer_keeps_the_held_app_linked_during_the_merge(
         alias.symlink_to(held)
 
     monkeypatch.setattr(scribe_cli, "merge", merge)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held APP" in result.output
+
+
+class _Xai:
+    """xAI, answering every upload with the same two words."""
+
+    def __init__(self, api_key: str) -> None:
+        self.api_key = api_key
+
+    def transcribe(self, _path: Path, **_options: object) -> dict[str, object]:
+        words = [
+            {"text": "hello", "start": 0.0, "end": 0.4},
+            {"text": "there", "start": 0.5, "end": 0.9},
+        ]
+        return {"text": "hello there", "duration": SECONDS, "words": words}
+
+
+class _Ear:
+    """A local Parakeet hearing the words xAI did, which runs `during` before it answers."""
+
+    pace = "at once"
+
+    def __init__(self, during: Callable[[Path], None]) -> None:
+        self.during = during
+
+    def inputs(self) -> dict[str, Path]:
+        return {}
+
+    def resolve(self) -> str:
+        return "parakeet"
+
+    def transcribe(self, audio: Path, *, source: Source) -> Transcript:
+        self.during(audio)
+        said = [Word(text="hello", start=0.0, end=0.4), Word(text="there", start=0.5, end=0.9)]
+        return Transcript(
+            source=source, engine=Engine(name="parakeet"), duration=SECONDS, text="", words=said
+        )
+
+
+class _Claude:
+    """The pick's backend, which pick_readings, stood in for, never calls."""
+
+    def __init__(self, *, model: str, disable_tools: bool) -> None:
+        self.model = model
+        self.disable_tools = disable_tools
+
+    def resolve(self) -> str:
+        return "claude"
+
+
+def _cross_checked(monkeypatch: pytest.MonkeyPatch, during: Callable[[Path], None]) -> None:
+    """Have the real transcribe upload to `_Xai` and cross-check against `_Ear(during)`."""
+    monkeypatch.setattr("scribe.cli.XaiStt", _Xai)
+    monkeypatch.setattr("scribe.cli.parakeet_backend", lambda: _Ear(during))
+    monkeypatch.setenv("XAI_API_KEY", "xai-key")
+
+
+def test_call_finish_cross_check_fill_keeps_the_held_mic_linked_during_the_parakeet_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    before = mic.read_bytes()
+    alias = (out / mic.name).with_suffix(".transcript.json")
+
+    def during(_audio: Path) -> None:
+        # Made after xAI's words were written, before the fill writes its own over them.
+        alias.unlink()
+        alias.symlink_to(held)
+
+    _cross_checked(monkeypatch, during)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held MIC" in result.output
+
+
+def test_call_finish_pick_keeps_the_held_app_linked_during_the_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    before = far.read_bytes()
+    alias = (out / far.name).with_suffix(".transcript.json")
+
+    def spots(*_words: object) -> list[object]:
+        return [object()]
+
+    def pick_readings(filled: Transcript, *_args: object, **_kwargs: object) -> Picking:
+        # The MIC's pick fails; the APP's link is made after the fill wrote its transcript.
+        if Path(filled.source.ref).name != far.name:
+            return Picking(filled, (), (), (ChunkPick(0, (0,), "failed"),), {})
+        alias.unlink()
+        alias.symlink_to(held)
+        return Picking(filled, (), (), (ChunkPick(0, (0,)),), {})
+
+    _cross_checked(monkeypatch, lambda _audio: None)
+    monkeypatch.setattr("scribe.cli.find_spots", spots)
+    monkeypatch.setattr("scribe.cli.ClaudeCliBackend", _Claude)
+    monkeypatch.setattr("scribe.cli.pick_readings", pick_readings)
+    _steps(monkeypatch, "merge", "turns")
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
 

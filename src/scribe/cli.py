@@ -641,6 +641,7 @@ def _prove_room(out: Path) -> None:
 def _replace(transcript: Transcript, path: Path) -> None:
     """Write `transcript` over `path` whole: a write that fails leaves `path` as it was."""
     target = path.resolve()
+    _refuse_held(path, target)
     handle, name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     os.close(handle)
     temporary = Path(name)
@@ -656,7 +657,7 @@ def _replace(transcript: Transcript, path: Path) -> None:
 def _cross_check(
     audio: Path, transcript: Transcript, out: Path, inputs: dict[str, Path]
 ) -> tuple[Transcript, Transcript] | None:
-    """Fill `out`'s holes from Parakeet, or check them by loudness; never fail the run.
+    """Fill `out`'s holes from Parakeet, or check them by loudness; exit 2 only on a refused write.
 
     Returns:
         The filled transcript and Parakeet's, when the filled one was written
@@ -706,13 +707,16 @@ def _cross_check(
     except (OSError, ValueError) as exc:
         _warn(f"cannot write the filled transcript to {out}: {exc}; it keeps xAI's words")
         return None
+    # A refusal by the writer, such as an output linked to an original call-finish holds.
+    except AppError as exc:
+        _fail(exc)
     return filled, reference
 
 
 def _pick(
     filled: Transcript, reference: Transcript, out: Path, *, model: str, context: str | None
 ) -> Transcript | None:
-    """Pick between `filled`'s words and `reference`'s where they disagree; never fail the run.
+    """Pick `filled`'s or `reference`'s words where they disagree; exit 2 only on a refused write.
 
     Returns:
         The picked transcript, when it was written to `out`; otherwise None.
@@ -743,6 +747,9 @@ def _pick(
     except (OSError, ValueError) as exc:
         _warn(f"cannot write the picked transcript to {out}: {exc}; {kept}")
         return None
+    # A refusal by the writer, such as an output linked to an original call-finish holds.
+    except AppError as exc:
+        _fail(exc)
     _report_pick(picking, backend.model)
     return picking.transcript
 
