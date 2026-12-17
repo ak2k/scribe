@@ -3836,6 +3836,12 @@ def _refuse_linked_outputs(
 
     The markdown and turns.json are written through a link, as apply writes them.
     """
+    here, mine = folder.stat(), os.fstat(locked)
+    # The files listed by path below would not be the ones the entry write lands beside.
+    if (here.st_dev, here.st_ino) != (mine.st_dev, mine.st_ino):
+        raise InputValidationError(
+            f"the library {folder} was replaced while name read it; run it again"
+        )
     # Conflict copies too: a sync client's copy can be the only file left of an entry.
     held = sorted({*library_files(folder), *_library_files(folder)})
     library = {f"the library file {path}": path for path in held}

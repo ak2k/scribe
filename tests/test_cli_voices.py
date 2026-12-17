@@ -4642,6 +4642,41 @@ def test_name_on_a_matched_label_rerun_writes_no_second_entry_beside_its_renamed
     assert [path.read_bytes() for path in outputs] == kept
 
 
+def test_name_on_a_matched_label_refuses_a_library_replaced_while_it_embeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    bob = next(voices.glob("bob.*.voice.json"))
+    before = bob.read_bytes()
+    # Bob's entry in the folder name locks, once a sync moves that folder aside.
+    linked = tmp_path / "replaced" / bob.name
+    md = target.with_name("call4.md")
+    md.unlink()
+    md.symlink_to(linked)
+    heard = hearing([axis(0), axis(9)])
+
+    def reply(intervals: list[list[float]]) -> dict[str, object] | str | None:
+        # A sync replaces the library folder with a copy of it while the worker runs.
+        copy = Path(shutil.copytree(voices, tmp_path / "copy"))
+        voices.rename(linked.parent)
+        copy.rename(voices)
+        return heard.reply(intervals)
+
+    swap(monkeypatch, FakeWorker(reply))
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: the library {voices} was replaced while name read it" in result.output
+    assert linked.read_bytes() == before
+    assert not list(tmp_path.rglob("dan.*.voice.json"))
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool
