@@ -1528,6 +1528,30 @@ def test_call_finish_refuses_a_link_to_the_held_original_at_the_turns_file_befor
     assert held.read_bytes() == before
 
 
+@pytest.mark.parametrize("side", ["MIC", "APP"])
+@pytest.mark.parametrize("output", [".merged.json", ".merged.md"])
+def test_call_finish_refuses_a_link_to_either_held_original_at_a_merge_output_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str, side: Literal["MIC", "APP"]
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    source = {"MIC": mic, "APP": far}[side]
+    held = source.parent / "published" / source.name
+    alias = out / mic.with_suffix(output).name
+    alias.symlink_to(held)
+    before = source.read_bytes()
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"{out / alias.name} is the held {side}" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 @pytest.mark.parametrize("held", ["looped", "folder-looped", "unsearchable"])
 def test_call_finish_runs_a_call_whose_held_path_cannot_be_looked_up(
     tmp_path: Path,
