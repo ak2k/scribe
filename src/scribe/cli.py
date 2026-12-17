@@ -4135,12 +4135,14 @@ def _clear_centroids(
         ]
         if changed:
             kept = _still_current(path, stored, stored.model_copy(update={"speakers": speakers}))
-            # Before the voices file: a refused output leaves it as it was.
+            # Before any write: a refused output leaves the call as it was.
             kept, unrendered = _unrendered(path, stored, kept)
             try:
-                _rewrite_voices(path, kept)
+                # The voices file last: until it is written, a rerun finds the name to clear
+                # and writes the outputs again.
                 for target, text in unrendered.items():
                     _write_artifact(target, text)
+                _rewrite_voices(path, kept)
             except (AppError, OSError) as exc:
                 raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc
             cleared += sum(old.centroid is not None for old in changed)

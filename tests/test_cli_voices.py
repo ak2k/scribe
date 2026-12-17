@@ -5108,6 +5108,41 @@ def test_forget_refuses_a_markdown_that_links_to_a_library_file_and_writes_nothi
     assert [path.read_bytes() for path in (voices_path(target), target)] == kept
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
+@pytest.mark.parametrize("output", ["call4.md", "call4.turns.json"])
+def test_forget_that_fails_writing_an_output_leaves_the_call_current_for_a_rerun_to_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    voices = [axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]
+    swap(monkeypatch, hearing(voices))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    locked = target.with_name(output)
+    locked.chmod(0o444)
+    try:
+        failed = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+    finally:
+        locked.chmod(0o644)
+    fake = hearing(voices)
+    swap(monkeypatch, fake)
+    between = runner.invoke(app, ["voices", "show", str(target)])
+
+    again = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert failed.exit_code == 2, failed.output
+    assert between.exit_code == 0, between.output
+    assert again.exit_code == 0, again.output
+    written = Transcript.load(target)
+    assert {turn.speaker for turn in written.turns} == {"Speaker 1", "Speaker 2", "Speaker 3"}
+    assert "Bob" not in target.with_name("call4.md").read_text(encoding="utf-8")
+    shown = runner.invoke(app, ["voices", "show", str(target)])
+    assert shown.exit_code == 0, shown.output
+    assert fake.calls == []
+
+
 def test_forget_leaves_a_voices_file_stale_for_turns_changed_since_its_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
