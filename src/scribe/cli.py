@@ -3933,7 +3933,9 @@ def voices_name(
             scope = _pass_scope(loaded)
             if scope is None or scope.source.sha256 != stored.audio.sha256:
                 raise InputValidationError(f"{target} is of other audio than {turns}")
-            record = next((each for each in stored.speakers if each.label == label), None)
+            # A name a label renders as stands for that label.
+            stored_label = rendered_labels(stored, loaded.turns).get(label, label)
+            record = next((each for each in stored.speakers if each.label == stored_label), None)
             was = None if record is None else _matched_name(record)
             if record is None or (record.centroid is None and was is None):
                 raise InputValidationError(f"{label} has no stored voice in {target}")
@@ -3968,7 +3970,7 @@ def voices_name(
             cleared = record.model_copy(
                 update={"centroid": None, "reason": "named", "named": named, "match": match}
             )
-            speakers = [cleared if each.label == label else each for each in stored.speakers]
+            speakers = [cleared if each.label == stored_label else each for each in stored.speakers]
             current = stored.model_copy(update={"speakers": speakers})
             if was is None:
                 _rewrite_voices(target, current)
