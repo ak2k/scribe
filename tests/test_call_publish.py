@@ -3914,6 +3914,27 @@ def test_call_sweep_finds_no_call_in_a_speakers_file_nested_too_deep_to_read(
     assert call_sweep.find(rec, now_ns=time.time_ns(), recording=False) == []
 
 
+def test_call_sweep_runs_no_turns_again_on_a_stranded_pair_whose_speaker_pass_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> tuple[Path, Path]:
+        raise PermissionError(13, "Permission denied", "/Volumes/Calls")
+
+    # A pair whose publish keeps failing has no 7-day bound, so it would be retried forever.
+    monkeypatch.setattr(call_publish, "publish", refuse)
+    rec = tmp_path / "rec"
+    mic, _far = recorded(rec)
+    mic.with_suffix(".merged.json").write_text("{}")
+    mic.with_suffix(".merged.md").write_text("turns\n")
+    mic.with_suffix(".merged.speakers.json").write_text(json.dumps({"chunks_failed": [0, 1]}))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(tmp_path / "Calls")])
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+
+
 def test_the_readme_says_a_speakers_file_with_failed_chunks_makes_call_sweep_run_turns_again() -> (
     None
 ):

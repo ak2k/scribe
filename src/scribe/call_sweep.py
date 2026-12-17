@@ -136,7 +136,8 @@ def _merged(job: Unfinished) -> bool:
     merged = job.mic.with_suffix(".merged.json")
     if _file_mtime(merged) is not None and not finished(merged, job.mic, job.receipt):
         return False
-    if _speakers_failed(job.mic.with_suffix(".merged.speakers.json")):
+    # A stranded pair has no 7-day bound to end the retries of its speaker pass.
+    if not job.stranded and _speakers_failed(job.mic.with_suffix(".merged.speakers.json")):
         return False
     return finished(output, job.mic, job.receipt) and not aliased(job, output)
 
