@@ -1800,6 +1800,32 @@ def test_call_finish_refuses_a_link_to_the_held_mic_whose_lookup_after_the_publi
     assert held.read_bytes() == before
 
 
+def test_call_finish_runs_a_call_whose_held_mic_is_gone_after_the_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    # The source's file stays at the turns file once its held name is gone: absent, not unreadable.
+    (out / mic.with_suffix(".merged.turns.json").name).hardlink_to(mic)
+    publish = call_publish.publish
+
+    def publish_then_drop_held(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        found = publish(*args, **kwargs)
+        held.unlink()
+        return found
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_drop_held)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
 @pytest.mark.parametrize("turns_file", [True, False], ids=["link", "dangling-link"])
 def test_call_finish_skips_a_merged_call_whose_gone_app_has_another_file_at_its_held_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns_file: bool
