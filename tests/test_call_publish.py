@@ -1505,6 +1505,29 @@ def test_call_finish_refuses_an_app_stem_at_a_turns_output_path_before_any_step(
         assert far.read_bytes() == before
 
 
+def test_call_finish_refuses_a_link_to_the_held_original_at_the_turns_file_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    # The publish holds the source under rec/published/ once both copies are in Calls, so the
+    # link dangles until then and names a recording after it.
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    before = mic.read_bytes()
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {out / alias.name} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 @pytest.mark.parametrize("link", ["hard", "sym"])
 def test_call_finish_refuses_a_mic_stem_linked_at_the_turns_file_before_any_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str
@@ -1551,6 +1574,16 @@ def test_call_finish_documents_the_turns_outputs_it_refuses_a_stem_at() -> None:
 
     assert "the merged markdown and turns file" in docstring
     assert " ".join(readme.split()).count("`.merged.md` or `.merged.turns.json` path exits 2") == 1
+
+
+def test_call_finish_documents_the_held_original_it_refuses_a_link_to() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+
+    assert 'the original this publish held under "published/"' in docstring
+    assert "link to the original its own publish just moved into `published/`" in " ".join(
+        readme.split()
+    )
 
 
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
