@@ -4055,13 +4055,18 @@ def _refuse_amiss(
     loaded: Transcript,
     outputs: Mapping[str, Path],
     folders: Collection[Path],
-) -> None:
+) -> dict[Path, Path]:
     """Refuse a write to `outputs` that lands amiss, or the turns or `path` changed since read.
 
     Amiss is on a recording, a pipe, or through a link into the library or one of `folders`,
     where the other calls' files and every entry, a missing one too, are. A change since
-    `loaded` and `stored` were read would be undone.
+    `loaded` and `stored` were read would be undone. Return the file each output lands on.
     """
+    # Read first: a link made while they read is still looked at below.
+    if _read_turns(outputs["turns.json"]) != loaded:
+        raise InputValidationError(f"{outputs['turns.json']} changed while forget read it")
+    if _read_voices(path) != stored:
+        raise InputValidationError(f"{path} changed while forget read it")
     library = library_dir(os.environ)
     held = {f"the library file {each}": each for each in library_files(library)}
     plan_outputs(
@@ -4088,21 +4093,19 @@ def _refuse_amiss(
                     raise InputValidationError(
                         f"{label} {target} links into the library or a folder forget reads: {hop}"
                     )
-    if _read_turns(outputs["turns.json"]) != loaded:
-        raise InputValidationError(f"{outputs['turns.json']} changed while forget read it")
-    if _read_voices(path) != stored:
-        raise InputValidationError(f"{path} changed while forget read it")
+    return {target: _destination(target) for target in outputs.values()}
 
 
 def _unrendered(
     path: Path, stored: VoicesFile, kept: VoicesFile, folders: Collection[Path]
-) -> tuple[VoicesFile, dict[Path, str], Callable[[], None]]:
+) -> tuple[VoicesFile, dict[Path, str], Callable[[], Mapping[Path, Path]]]:
     """Return `kept`, each output beside `path` it changes with its text, and the outputs' check.
 
-    The markdown comes first, and each write runs the check, `_refuse_amiss`, before it. The
-    turns that `stored` rendered take their scanned labels again where `kept` renders no name
-    for them; the names it still renders stay, and `kept` takes the fingerprint of the turns so
-    written, which is the scan's where no name renders. No output where the turns do not read
+    The markdown comes first, and each write runs the check, `_refuse_amiss`, before it and
+    goes to the file the check found it lands on. The turns that `stored` rendered take their
+    scanned labels again where `kept` renders no name for them; the names it still renders
+    stay, and `kept` takes the fingerprint of the turns so written, which is the scan's where
+    no name renders. No output where the turns do not read
     or are not the ones `stored` was scanned from, or `kept` leaves them as they are.
 
     Raises:
@@ -4112,9 +4115,9 @@ def _unrendered(
         turns_path = companion(path, ".turns.json")
         loaded = _read_turns(turns_path)
     except AppError:
-        return kept, {}, lambda: None
+        return kept, {}, dict
     if not same_turns(stored, loaded.turns):
-        return kept, {}, lambda: None
+        return kept, {}, dict
     # Only a name the turns show is shown again: with no calibration, apply and name show none.
     showing = set(rendered_labels(stored, loaded.turns).values())
     speakers = [
@@ -4123,7 +4126,7 @@ def _unrendered(
     ]
     shown = _corrected_turns(loaded, stored, kept.model_copy(update={"speakers": speakers}))
     if shown == loaded:
-        return kept, {}, lambda: None
+        return kept, {}, dict
     outputs = {"turns.json": turns_path, "the markdown": companion(turns_path, ".md")}
     check = partial(_refuse_amiss, path, stored, loaded, outputs, folders)
     check()
@@ -4193,9 +4196,8 @@ def _clear_centroids(
                 # The voices file last: until it is written, a rerun finds the name to clear
                 # and writes the outputs again.
                 for target, text in unrendered.items():
-                    # A link or an edit made since the check before would take or undo this.
-                    check()
-                    _write_artifact(target, text)
+                    # Where the check found it lands: a link made since takes no write.
+                    _write_artifact(check()[target], text)
                 _rewrite_voices(path, kept)
             except (AppError, OSError) as exc:
                 raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc

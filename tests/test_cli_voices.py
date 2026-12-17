@@ -5544,6 +5544,35 @@ def test_forget_refuses_a_markdown_that_reaches_another_calls_recording_and_writ
     assert [path.read_bytes() for path in (voices_path(target), target)] == kept
 
 
+def test_forget_refuses_a_markdown_linked_to_the_recording_while_its_check_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    audio = calls / "call4.mp3"
+    recording = audio.read_bytes()
+    markdown = target.with_name("call4.md")
+    real_read: Callable[[Path], object] = cli._read_voices  # pyright: ignore[reportPrivateUsage]  # test seam
+    reads: list[Path] = []
+
+    # A sync client links the markdown to the recording during the check before its write.
+    def voices_read(path: Path) -> object:
+        reads.append(path)
+        if len(reads) == 2:
+            markdown.unlink()
+            markdown.symlink_to(audio.name)
+        return real_read(path)
+
+    monkeypatch.setattr("scribe.cli._read_voices", voices_read)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert len(reads) >= 2
+    assert forgot.exit_code == 2, forgot.output
+    assert audio.read_bytes() == recording
+
+
 def test_forget_unnamed_with_no_calibration_writes_no_enrolled_name_into_turns_or_md(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
