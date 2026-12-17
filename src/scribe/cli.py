@@ -4497,7 +4497,7 @@ def _plan_call_outputs(
             sidecars[f"the {side} disputes list"] = sibling(transcript, ".disputes.md")
     originals = {found: label for label, path in held.items() if (found := _file_id(path))}
     originals |= files
-    named = {_resolved(path): label for label, path in (held | unreadable).items()}
+    named = {_resolved(path): label for label, path in {**held, **unreadable}.items()}
     for label, path in (outputs | sidecars).items():
         if (found := _file_id(path)) is not None and found in originals:
             _fail(InputValidationError(f"{label} {path} is {originals[found]}"))
