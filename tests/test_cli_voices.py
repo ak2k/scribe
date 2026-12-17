@@ -4945,6 +4945,28 @@ def test_name_on_a_matched_label_keeps_a_turns_edit_made_while_it_checks_or_writ
     assert target.read_bytes() == changed
 
 
+def test_name_on_a_matched_label_refuses_another_name_beside_a_stopped_runs_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices, target = _matched_call4(tmp_path, monkeypatch)
+    outputs, kept = _stopped_after_the_entry(target)
+    listed = sorted(path.name for path in voices.iterdir())
+
+    # The re-embed differs a little from the voice the stopped run enrolled as Dan.
+    def reply(intervals: list[list[float]]) -> dict[str, object]:
+        near = blend((0, 1.0), (1, 0.01))
+        return answer(intervals, embeddings=[near, *[axis(0)] * (len(intervals) - 1)])
+
+    swap(monkeypatch, FakeWorker(reply))
+
+    result = _name(target, "Speaker 1", "Eve")
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: Speaker 1 is already enrolled as Dan" in result.output
+    assert sorted(path.name for path in voices.iterdir()) == listed
+    assert [path.read_bytes() for path in outputs] == kept
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool

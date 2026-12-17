@@ -3775,8 +3775,13 @@ def _refuse_library_clash(
         if fold(held.name) != fold(who):
             if was is not None and fold(held.name) == fold(was):
                 continue
-            # A run stopped before its voices file write leaves the centroid stored.
-            if held.model == stored.model and held.vector == record.centroid:
+            # A run stopped before its voices file write leaves the centroid stored, or for a
+            # matched label an entry of its intervals: a re-embed can differ from that entry.
+            source = (held.source.audio_sha256, held.source.label)
+            mine = source == (stored.audio.sha256, record.label)
+            if held.model == stored.model and (
+                held.vector == record.centroid or (was is not None and mine)
+            ):
                 raise InputValidationError(f"{record.label} is already enrolled as {held.name}")
             continue
         if unicodedata.normalize("NFC", held.name) != who:
