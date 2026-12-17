@@ -1956,6 +1956,57 @@ def test_call_finish_refuses_a_link_to_the_held_mic_whose_name_no_lookup_reaches
     assert held.read_bytes() == body
 
 
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+def test_call_finish_refuses_a_speakers_file_linked_to_the_held_mic_after_its_second_lookup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    speakers = out / mic.with_suffix(".merged.speakers.json").name
+    # The publish holds the source's own file, so a link to the source is one to the held MIC.
+    speakers.hardlink_to(mic)
+    if merged:
+        newer = out / mic.with_suffix(".merged.json").name
+        newer.write_text("{}")
+        os.utime(newer, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+    body = mic.read_bytes()
+    lookups: list[Path] = []
+    publish = call_publish.publish
+
+    def publish_then_count(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        found = publish(*args, **kwargs)
+        lookups.append(held)
+        return found
+
+    stat = Path.stat
+
+    def stat_failing_second(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Of cli's lookups of the held path after the publish, only the second fails.
+        if (
+            lookups
+            and self == held
+            and inspect.stack()[1].frame.f_globals["__name__"] == "scribe.cli"
+        ):
+            lookups.append(self)
+            if len(lookups) == 3:
+                raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_count)
+    monkeypatch.setattr(Path, "stat", stat_failing_second)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the speakers file {speakers} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == body
+
+
 @pytest.mark.parametrize("turns_file", [True, False], ids=["link", "dangling-link"])
 def test_call_finish_skips_a_merged_call_whose_gone_app_has_another_file_at_its_held_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns_file: bool
