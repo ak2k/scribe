@@ -5508,6 +5508,42 @@ def test_forget_refuses_turns_changed_after_it_wrote_the_markdown_and_leaves_the
         assert target.read_bytes() == edited
 
 
+@pytest.mark.parametrize("route", ["unscanned folder", "linked recording"])
+def test_forget_refuses_a_markdown_that_reaches_another_calls_recording_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    other = tmp_path / "Other"
+    folders = ["--in", str(calls)]
+    if route == "unscanned folder":
+        stage(other, "call2", 2)
+        folders += ["--in", str(other)]
+    else:
+        scanned(calls, "call2", [axis(9), axis(8)], monkeypatch)
+    target = _rendered_call4(calls, monkeypatch)
+    recording = other / "call2.mp3"
+    link = recording
+    if route == "linked recording":
+        # call2's own link leads out of the folder to its recording.
+        other.mkdir()
+        link = calls / "call2.mp3"
+        link.rename(recording)
+        link.symlink_to(recording)
+    held = recording.read_bytes()
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(link)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", *folders])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} links into the library or a folder" in forgot.output
+    assert recording.read_bytes() == held
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
 def test_forget_unnamed_with_no_calibration_writes_no_enrolled_name_into_turns_or_md(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

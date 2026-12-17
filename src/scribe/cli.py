@@ -4075,16 +4075,19 @@ def _refuse_amiss(
     shut += [] if locked is None else [os.fstat(locked)]
     for label, target in outputs.items():
         _refuse_special(label, target)
-        # A destination that cannot be found takes no write.
-        with suppress(OSError):
-            landed = _destination(target)
-            parent = landed.parent.stat()
-            if target.is_symlink() and any(
-                (parent.st_dev, parent.st_ino) == (each.st_dev, each.st_ino) for each in shut
-            ):
-                raise InputValidationError(
-                    f"{label} {target} links into the library or a folder forget reads: {landed}"
-                )
+        hop = target
+        # Each step: another call's own link out of its folder leads to its recording.
+        for _ in range(_MAX_LINKS):
+            if not hop.is_symlink():
+                break
+            hop = hop.parent / os.readlink(hop)  # noqa: PTH115 - Path.readlink drops a trailing "/"
+            # A step that cannot be found takes no write.
+            with suppress(OSError):
+                parent = hop.parent.stat()
+                if any((parent.st_dev, parent.st_ino) == (it.st_dev, it.st_ino) for it in shut):
+                    raise InputValidationError(
+                        f"{label} {target} links into the library or a folder forget reads: {hop}"
+                    )
     if _read_turns(outputs["turns.json"]) != loaded:
         raise InputValidationError(f"{outputs['turns.json']} changed while forget read it")
     if _read_voices(path) != stored:
@@ -4138,12 +4141,13 @@ def _unrendered(
 
 def _clear_centroids(
     files: Sequence[Path],
+    folders: Collection[Path],
     reason: Literal["forgotten", "purged"],
     cuts: _Cuts | None,
     calibration: Calibration | None,
     folded: str | None = None,
 ) -> int:
-    """Null each centroid `_forgets` picks in `files`; return how many it nulled.
+    """Null each centroid `_forgets` picks in `files`, from `folders`; return how many it nulled.
 
     The cut is `forget_cut` of `calibration` in a file of its model, else of None: T is a
     score of that model alone. A record named as `folded` is marked with `reason` too, and
@@ -4156,7 +4160,6 @@ def _clear_centroids(
             still finds what it would clear.
     """
     cleared = 0
-    folders = {path.parent for path in files}
     # Links last: one to a file cleared before it then needs no rewrite, which a link refuses.
     for path in sorted(files, key=Path.is_symlink):
         data = read_regular_bytes(path, "the voices file")
@@ -4272,7 +4275,7 @@ def voices_forget(
             for path in left:
                 path.unlink(missing_ok=True)
             if name is None:
-                cleared = _clear_centroids(files, "purged", None, None)
+                cleared = _clear_centroids(files, folders, "purged", None, None)
                 _warn(f"voices forget: cleared {cleared} centroids")
                 return
             folded = fold(name.strip())
@@ -4305,7 +4308,7 @@ def voices_forget(
                     if key in means:
                         means[key].append(prototype)
             cuts = {key: (means[key], every) for key, (_, every) in grouped.items()}
-            cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
+            cleared = _clear_centroids(files, folders, "forgotten", cuts, calibration, folded)
             for path in paths:
                 with naming_folder(library):
                     os.unlink(path.name, dir_fd=locked)
