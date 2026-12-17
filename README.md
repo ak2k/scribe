@@ -332,7 +332,8 @@ labels (names it did not clear stay as they were shown), and the voices file
 keeps the scanned fingerprint. An output that links to a recording, into the
 library or into a folder it reads, or a voices file that is a link, stops it
 before it writes that call: exit 2. So does a `.turns.json` or voices file that
-changes while it writes them back. A forget leaves copies in
+changes while it writes them back, and each output it wrote that still holds
+what it wrote gets its earlier text back. A forget leaves copies in
 the synced folder's trash and version history, and the name where it was
 rendered in any other `.md` or `.turns.json` file.
 
