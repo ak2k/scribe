@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import typing
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -2056,6 +2057,49 @@ def test_transcribe_outside_call_finish_writes_out_made_a_link_loop_during_the_w
 
     assert result.exit_code == 0, result.output
     assert json.loads(elsewhere.read_text(encoding="utf-8"))["text"] == "hello there"
+
+
+def test_turns_outside_call_finish_writes_in_place_by_name_with_the_output_moved_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "transcript_two_speakers.json"
+    staged = tmp_path / fixture.name
+    staged.write_bytes(fixture.read_bytes())
+    output = staged.with_suffix(".turns.json")
+    output.write_text("{}\n", encoding="utf-8")
+    backup = output.with_name("backup.json")
+    first = output.stat()
+    real_open = io.open
+
+    def opened(
+        file: int | str | os.PathLike[str],
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+        closefd: bool = True,
+    ) -> typing.IO[bytes] | typing.IO[str]:
+        handle = real_open(file, mode, buffering, encoding, errors, newline, closefd)
+        found = os.fstat(handle.fileno())
+        # Moved aside once the in-place write has opened it to keep its bytes.
+        moved = (found.st_dev, found.st_ino) == (first.st_dev, first.st_ino)
+        if "rb" in mode and moved and not backup.exists():
+            output.rename(backup)
+        return handle
+
+    def same_access(*_given: object) -> bool:
+        # A new file that could not take the old one's owner, so the output is written in place.
+        return False
+
+    monkeypatch.setattr(scribe_cli, "_same_access", same_access)
+    monkeypatch.setattr(io, "open", opened)
+
+    result = cli.invoke(app, ["turns", "--no-llm-speakers", "--no-audio-speakers", str(staged)])
+
+    assert result.exit_code == 0, result.output
+    assert backup.read_text(encoding="utf-8") == "{}\n"
+    assert json.loads(output.read_text(encoding="utf-8"))["turns"]
 
 
 @pytest.mark.parametrize("side", ["MIC", "APP"])

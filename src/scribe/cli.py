@@ -1631,6 +1631,19 @@ def _rewrite(path: Path, text: str, existing: os.stat_result | None) -> None:
     A write that fails puts the file's bytes and times back: call-sweep counts
     an output newer than its recording as done.
     """
+    if not _HELD_ORIGINALS.get():
+        # Written by name: a file moved from `path` meanwhile keeps its bytes.
+        if existing is None:
+            path.write_text(text, encoding="utf-8")
+            return
+        previous = path.read_bytes()
+        try:
+            path.write_text(text, encoding="utf-8")
+        except OSError:
+            path.write_bytes(previous)
+            os.utime(path, ns=(existing.st_atime_ns, existing.st_mtime_ns))
+            raise
+        return
     # Opened untruncated and looked at as opened: a link made at `path` since the caller looked
     # can lead to an original call-finish holds, and only the file looked at is written.
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT if existing is None else os.O_RDWR, 0o666)
