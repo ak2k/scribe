@@ -4503,6 +4503,41 @@ def test_name_on_a_matched_label_reembeds_it_and_corrects_the_name(
     assert runner.invoke(app, ["voices", "show", str(target)]).exit_code == 0
 
 
+def test_name_takes_the_name_a_label_renders_as_for_that_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    assert {turn.speaker for turn in Transcript.load(target).turns} == {"Bob", "Speaker 2"}
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+
+    result = _name(target, "Bob", "Dan")
+
+    # At the base: exit 2, Bob has no stored voice.
+    assert result.exit_code == 0, result.output
+    stored = speakers_of(target)["Speaker 1"]
+    named = cast("dict[str, object]", stored["named"])
+    assert (named["name"], named["by"]) == ("Dan", "enrolled")
+    assert "Bob" not in speakers_of(target)
+    assert [made["name"] for made in entries(voices) if made["name"] == "Dan"] == ["Dan"]
+    md = target.with_name("call4.md").read_text(encoding="utf-8")
+    shown = {line.split("**")[1] for line in md.splitlines() if line.startswith("**")}
+    assert shown == {"Dan", "Speaker 2"}
+
+
+def test_readme_says_name_takes_the_name_a_label_renders_as() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        "LABEL is the record's label or the name a label renders as, such as `Bob` for "
+        "`Speaker 1` after `voices apply`; the record is the same."
+    ) in " ".join(readme.split())
+
+
 def test_name_on_a_matched_label_refuses_a_voice_that_embeds_thin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

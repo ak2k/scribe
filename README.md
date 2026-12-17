@@ -260,6 +260,8 @@ scribe voices forget --unnamed --in Calls/
 
 `scribe voices name TRANSCRIPT LABEL PERSON` enrolls the stored centroid of one
 speaker record; TRANSCRIPT is the `.md`, `.turns.json` or `.voices.json` path.
+LABEL is the record's label or the name a label renders as, such as `Bob` for
+`Speaker 1` after `voices apply`; the record is the same.
 It writes `SLUG.ID.voice.json` into the library folder, never rewriting a file,
 then rewrites the voices file with that record's `centroid` null,
 `reason: "named"` and `named`. A rerun after a failure between the two writes
