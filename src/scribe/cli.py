@@ -3805,6 +3805,24 @@ def _reembedded(source: Source, turns: Path, record: VoicesSpeaker) -> VoicesSpe
     return again
 
 
+def _refuse_linked_outputs(
+    folder: Path,
+    locked: int,
+    stored: VoicesFile,
+    loaded: Transcript,
+    outputs: Mapping[str, Path],
+    who: str,
+) -> None:
+    """Refuse an output a link lands on a recording, a library file or `who`'s new entry.
+
+    The markdown and turns.json are written through a link, as apply writes them.
+    """
+    library = {f"the library file {path}": path for path in library_files(folder)}
+    plan_outputs(outputs, {**_recordings(outputs["turns.json"], loaded), **library})
+    entry = entry_file_name(who, stored.audio.sha256, stored.model)
+    _refuse_entry_links(outputs, folder, locked, entry)
+
+
 def _corrected_turns(loaded: Transcript, stored: VoicesFile, current: VoicesFile) -> Transcript:
     """Return `loaded`, as `current`'s names render the turns `stored`'s names rendered."""
     back = rendered_labels(stored, loaded.turns)
@@ -3857,6 +3875,8 @@ def voices_name(
                 _refuse_special("the markdown", markdown)
                 _refuse_special("turns.json", turns)
                 record = _reembedded(scope.source, turns, record)
+                outputs = {"the voices file": target, "turns.json": turns, "the markdown": markdown}
+                _refuse_linked_outputs(folder, locked, stored, loaded, outputs, who)
             found = _library_entries(folder)
             _refuse_library_clash(found, stored, record, who, was)
             file_name = _enrolled_file(folder, locked, stored, target, record, who, found)

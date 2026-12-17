@@ -4525,6 +4525,47 @@ def test_name_on_a_matched_label_refuses_a_voice_that_embeds_thin(
     assert (voices_path(target).read_bytes(), target.read_bytes()) == before
 
 
+@pytest.mark.parametrize("linked", ["recording", "mic", "entry", "calibration", "voices", "new"])
+def test_name_on_a_matched_label_refuses_a_markdown_that_links_to_a_file_it_must_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    from scribe.voices import entry_file_name, model_key  # noqa: PLC0415 - see above
+
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    merged = linked == "mic"
+    target = stage_call(calls, "call", 1) if merged else stage(calls, "call", 2)
+    heard = [axis(5), axis(0)] if merged else [axis(0), axis(9)]
+    swap(monkeypatch, hearing(heard))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    stored = cast("dict[str, dict[str, str]]", json.loads(voices_path(target).read_bytes()))
+    sha = stored["audio"]["sha256"]
+    found = {
+        "recording": (calls / "call.mp3", "the recording"),
+        "mic": (calls / "call mic.mp3", "the recording"),
+        "entry": (next(voices.glob("bob.*.voice.json")), "the library file"),
+        "calibration": (next(voices.glob("calibration.*.json")), "the library file"),
+        "voices": (voices_path(target), "the same file as the voices file"),
+        # The entry this run would write: the link dangles till then.
+        "new": (voices / entry_file_name("Dan", sha, model_key()), "the library file"),
+    }
+    held, described = found[linked]
+    before = held.read_bytes() if held.exists() else None
+    listed = sorted(path.name for path in voices.iterdir())
+    md = target.with_name("call.md")
+    md.unlink()
+    md.symlink_to(held)
+    swap(monkeypatch, hearing(heard))
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: the markdown {md} is {described} {held}" in result.output
+    assert (held.read_bytes() if held.exists() else None) == before
+    assert sorted(path.name for path in voices.iterdir()) == listed
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool
