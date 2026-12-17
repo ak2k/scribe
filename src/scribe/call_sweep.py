@@ -8,7 +8,7 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, cast
 
 from pydantic import ValidationError
@@ -37,6 +37,9 @@ class Unfinished:
     stranded: bool
     # The receipt a published call was found by.
     receipt: Path | None = None
+    # Whether a published call's merge was done when it was found: only then does call-finish
+    # skip it, which leaves its failed speaker pass to run again, once a sweep, after it.
+    merge_done: bool = False
 
 
 def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
@@ -69,7 +72,8 @@ def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
             folder / ticket.mic.path, folder / ticket.app.path, stranded=False, receipt=path
         )
         if due(job, now_ns=now_ns, recording=recording):
-            found.append(job)
+            merged = finished(job.mic.with_suffix(".merged.json"), job.mic, path)
+            found.append(replace(job, merge_done=merged))
     return found
 
 
@@ -85,7 +89,11 @@ def due(job: Unfinished, *, now_ns: int, recording: bool) -> bool:
         return False
     if job.stranded:
         return not recording and now_ns - mtime >= AGE_SECONDS * 10**9
-    return job.receipt is not None and _receipt_due(job.receipt, now_ns=now_ns) and not _merged(job)
+    return (
+        job.receipt is not None
+        and _receipt_due(job.receipt, now_ns=now_ns)
+        and not _merged(job, retry=True)
+    )
 
 
 def _receipt_due(receipt: Path, *, now_ns: int) -> bool:
@@ -124,10 +132,11 @@ def _file_mtime(path: Path) -> int | None:
 
 def unrendered(job: Unfinished) -> bool:
     """Say whether `job`'s merge is done and its turns are not, a call call-finish skips."""
-    return finished(job.mic.with_suffix(".merged.json"), job.mic, job.receipt) and not _merged(job)
+    merged = job.mic.with_suffix(".merged.json")
+    return finished(merged, job.mic, job.receipt) and not _merged(job, retry=job.merge_done)
 
 
-def _merged(job: Unfinished) -> bool:
+def _merged(job: Unfinished, *, retry: bool) -> bool:
     output = job.mic.with_suffix(".merged.md")
     # A `.merged.md` rendered again from the old `.merged.json` after the mic was replaced is
     # newer than the mic, so only the `.merged.json` it came from shows the replacement. A
@@ -136,8 +145,8 @@ def _merged(job: Unfinished) -> bool:
     merged = job.mic.with_suffix(".merged.json")
     if _file_mtime(merged) is not None and not finished(merged, job.mic, job.receipt):
         return False
-    # A stranded pair has no 7-day bound to end the retries of its speaker pass.
-    if not job.stranded and _speakers_failed(job.mic.with_suffix(".merged.speakers.json")):
+    # `retry` says a failed speaker pass leaves the markdown not done.
+    if retry and _speakers_failed(job.mic.with_suffix(".merged.speakers.json")):
         return False
     return finished(output, job.mic, job.receipt) and not aliased(job, output)
 

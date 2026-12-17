@@ -3935,6 +3935,44 @@ def test_call_sweep_runs_no_turns_again_on_a_stranded_pair_whose_speaker_pass_fa
     assert calls == []
 
 
+def test_call_sweep_runs_a_failed_speaker_pass_again_once_a_sweep_from_the_next_sweep_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    _steps(monkeypatch, "transcribe", "merge")
+    signature = inspect.signature(scribe_cli.turns)
+    runs: list[object] = []
+
+    # Every turns run fails one chunk of the speaker pass.
+    def turns(*args: object, **kwargs: object) -> None:
+        runs.append(signature.bind(*args, **kwargs).arguments["input_path"])
+        stamp = time.time_ns() + 10**9
+        for suffix, text in (
+            (".merged.json", "{}"),
+            (".merged.md", "turns\n"),
+            (".merged.speakers.json", json.dumps({"chunks_failed": [1]})),
+        ):
+            mic.with_suffix(suffix).write_text(text)
+            os.utime(mic.with_suffix(suffix), ns=(stamp, stamp))
+
+    setattr(turns, "__signature__", signature)  # noqa: B010  # seen as the real command
+    monkeypatch.setattr(scribe_cli, "turns", turns)
+    merged = mic.with_suffix(".merged.json")
+
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert first.exit_code == 0, first.output
+    assert runs == [merged]
+
+    second = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert second.exit_code == 0, second.output
+    assert runs == [merged, merged]
+
+
 def test_the_readme_says_a_speakers_file_with_failed_chunks_makes_call_sweep_run_turns_again() -> (
     None
 ):
