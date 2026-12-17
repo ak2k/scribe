@@ -3935,6 +3935,42 @@ def test_apply_names_only_above_threshold_and_margin_and_never_twice(
     assert stored["Speaker 1"]["centroid"] is None
 
 
+def test_show_prints_each_labels_decision_after_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    first = scanned(calls, "call1", [axis(0), axis(2)], monkeypatch)
+    second = scanned(calls, "call2", [axis(1), axis(3)], monkeypatch)
+    for turns, person in [(first, "Bob"), (second, "Carol")]:
+        named = runner.invoke(app, ["voices", "name", str(turns), "Speaker 1", person])
+        assert named.exit_code == 0, named.output
+    calibrated = runner.invoke(app, ["voices", "calibrate", str(calls)])
+    assert calibrated.exit_code == 0, calibrated.output
+    target = stage(calls, "call4", 4)
+    near, between = blend((0, 1.0), (7, 0.3)), blend((0, 1.0), (1, 1.0))
+    swap(monkeypatch, hearing([axis(0), near, between, axis(9)]))
+    applied = runner.invoke(app, ["voices", "apply", str(target)])
+    assert applied.exit_code == 0, applied.output
+
+    result = runner.invoke(app, ["voices", "show", str(target)])
+
+    assert result.exit_code == 0, result.output
+    lines = result.stdout.splitlines()
+    assert len(lines) == 4
+    assert ", named Bob, decision named; top " in lines[0]
+    assert ", decision taken; top " in lines[1]
+    assert ", decision within_margin; top " in lines[2]
+    assert ", decision below_threshold; top " in lines[3]
+
+
+def test_readme_says_show_adds_the_decision_apply_stored() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    flat = " ".join(readme.split())
+
+    assert "its state, then `, decision D` when `apply` stored a decision for it," in flat
+
+
 def test_apply_with_no_calibration_decides_uncalibrated_and_leaves_turns_and_md_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
