@@ -1528,6 +1528,79 @@ def test_call_finish_refuses_a_link_to_the_held_original_at_the_turns_file_befor
     assert held.read_bytes() == before
 
 
+# Private to cli: the writer under test, the refusal a real command ends with, and the call
+# call-finish makes of each step.
+_write_whole = scribe_cli._write_whole  # pyright: ignore[reportPrivateUsage]  # see above
+_fail = scribe_cli._fail  # pyright: ignore[reportPrivateUsage]  # see above
+_with_defaults = scribe_cli._call_with_defaults  # pyright: ignore[reportPrivateUsage]  # see above
+
+
+def _ends_as_a_command_does(write: Callable[[], object]) -> None:
+    """Run a step's write, which a real command ends with its message and exit 2 on a refusal."""
+    try:
+        write()
+    except AppError as exc:
+        _fail(exc)
+
+
+def test_call_finish_transcript_writer_keeps_the_held_mic_linked_during_a_transcribe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    before = mic.read_bytes()
+    wrote: list[Path] = []
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        # The link is made during the MIC step, after the plan, at the APP transcript's path.
+        alias = (out / far.name).with_suffix(".transcript.json")
+        if audio_path.name == mic.name:
+            alias.symlink_to(held)
+            return
+        wrote.append(alias)
+        _ends_as_a_command_does(lambda: _write_whole("replaced\n", alias))
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert len(wrote) == 1
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{wrote[0]} is the held MIC" in result.output
+
+
+def test_call_finish_turns_writer_keeps_the_held_app_linked_during_the_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    before = far.read_bytes()
+    alias = (out / mic.name).with_suffix(".merged.turns.json")
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    real_merge = scribe_cli.merge
+
+    def merge(mic_path: Path, app_path: Path) -> None:
+        # The real merge; the link is made after it, past the plan that precedes the merge.
+        _with_defaults(real_merge, mic_path=mic_path, app_path=app_path)
+        alias.symlink_to(held)
+
+    monkeypatch.setattr(scribe_cli, "merge", merge)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held APP" in result.output
+
+
 @pytest.mark.parametrize("side", ["MIC", "APP"])
 @pytest.mark.parametrize("output", [".merged.json", ".merged.md"])
 def test_call_finish_refuses_a_link_to_either_held_original_at_a_merge_output_before_any_step(
@@ -1835,6 +1908,16 @@ def test_call_finish_documents_the_held_original_it_refuses_a_link_to() -> None:
     assert 'the original this publish held under "published/"' in docstring
     assert "link to the original its own publish just moved into `published/`" in " ".join(
         readme.split()
+    )
+
+
+def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+
+    assert "is not written: the step exits 2 and the original is as it was" in docstring
+    assert "at an output while a step runs makes the step that would write through it exit 2" in (
+        " ".join(readme.split())
     )
 
 
