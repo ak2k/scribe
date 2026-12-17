@@ -1648,6 +1648,31 @@ def test_call_finish_writes_nothing_over_an_app_stem_linked_at_an_output_while_i
     assert far.read_bytes() == said
 
 
+@pytest.mark.parametrize("merged", [False, True])
+def test_call_finish_refuses_an_app_stem_at_the_turns_file_whose_transcript_name_is_too_long(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    folder = tmp_path / "rec"
+    folder.mkdir()
+    # The app's transcript name is one byte too long; the app's own name fits.
+    base = "m" * (os.pathconf(folder, "PC_NAME_MAX") + 1 - len(".merged.turns.transcript.json"))
+    mic, far = recorded(folder, f"{base}.wav", f"{base}.merged.turns.json")
+    said = far.read_bytes()
+    if merged:
+        done = mic.with_suffix(".merged.json")
+        done.write_text("{}")
+        os.utime(done, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {far} is APP" in result.output
+    assert calls == []
+    assert far.read_bytes() == said
+
+
 def test_call_finish_after_a_move_skips_on_the_published_mic_stems_merged_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

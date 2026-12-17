@@ -4441,8 +4441,14 @@ def _plan_call_outputs(mic_path: Path, app_path: Path, *, merged: bool) -> None:
         "the merged markdown": mic_path.with_suffix(".merged.md"),
         "the turns file": mic_path.with_suffix(".merged.turns.json"),
     }
+    stems = {"MIC": mic_path, "APP": app_path}
     try:
-        plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})
+        # Each output alone first: one that cannot be looked up, such as a name too
+        # long, would stop the joint plan before it reached a stem at another.
+        for label, path in outputs.items():
+            with suppress(OSError):
+                plan_outputs({label: path}, stems)
+        plan_outputs(outputs, stems)
     except AppError as exc:
         _fail(exc)
     # A link the plan cannot follow is no reason to stop a merged call, which
