@@ -13,8 +13,10 @@ import resource
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import typing
 from collections.abc import Mapping
 from datetime import datetime
 from functools import partial
@@ -38,6 +40,7 @@ from scribe.errors import (
     InputValidationError,
     PublishBusyError,
 )
+from scribe.pick import ChunkPick, Picking
 from scribe.schema import Engine, Source, Transcript, Word
 from scribe.writers import to_markdown
 
@@ -47,6 +50,8 @@ if TYPE_CHECKING:
     from typer.testing import Result
 
 cli = CliRunner()
+# A file's device and inode.
+type _Id = tuple[int, int]
 
 
 @pytest.fixture(autouse=True)
@@ -1529,6 +1534,575 @@ def test_call_finish_refuses_a_link_to_the_held_original_at_the_turns_file_befor
     assert held.read_bytes() == before
 
 
+# Private to cli: the writer under test, the refusal a real command ends with, and the call
+# call-finish makes of each step.
+_write_whole = scribe_cli._write_whole  # pyright: ignore[reportPrivateUsage]  # see above
+_fail = scribe_cli._fail  # pyright: ignore[reportPrivateUsage]  # see above
+_with_defaults = scribe_cli._call_with_defaults  # pyright: ignore[reportPrivateUsage]  # see above
+
+
+def _ends_as_a_command_does(write: Callable[[], object]) -> None:
+    """Run a step's write, which a real command ends with its message and exit 2 on a refusal."""
+    try:
+        write()
+    except AppError as exc:
+        _fail(exc)
+
+
+def test_call_finish_transcript_writer_keeps_the_held_mic_linked_during_a_transcribe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    before = mic.read_bytes()
+    wrote: list[Path] = []
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        # The link is made during the MIC step, after the plan, at the APP transcript's path.
+        alias = (out / far.name).with_suffix(".transcript.json")
+        if audio_path.name == mic.name:
+            alias.symlink_to(held)
+            return
+        wrote.append(alias)
+        _ends_as_a_command_does(lambda: _write_whole("replaced\n", alias))
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert len(wrote) == 1
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{wrote[0]} is the held MIC" in result.output
+
+
+def test_call_finish_turns_writer_keeps_the_held_app_linked_during_the_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    before = far.read_bytes()
+    alias = (out / mic.name).with_suffix(".merged.turns.json")
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    real_merge = scribe_cli.merge
+
+    def merge(mic_path: Path, app_path: Path) -> None:
+        # The real merge; the link is made after it, past the plan that precedes the merge.
+        _with_defaults(real_merge, mic_path=mic_path, app_path=app_path)
+        alias.symlink_to(held)
+
+    monkeypatch.setattr(scribe_cli, "merge", merge)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held APP" in result.output
+
+
+class _Xai:
+    """xAI, answering every upload with the same two words."""
+
+    def __init__(self, api_key: str) -> None:
+        self.api_key = api_key
+
+    def transcribe(self, _path: Path, **_options: object) -> dict[str, object]:
+        words = [
+            {"text": "hello", "start": 0.0, "end": 0.4},
+            {"text": "there", "start": 0.5, "end": 0.9},
+        ]
+        return {"text": "hello there", "duration": SECONDS, "words": words}
+
+
+class _Ear:
+    """A local Parakeet hearing the words xAI did, which runs `during` before it answers."""
+
+    pace = "at once"
+
+    def __init__(self, during: Callable[[Path], None]) -> None:
+        self.during = during
+
+    def inputs(self) -> dict[str, Path]:
+        return {}
+
+    def resolve(self) -> str:
+        return "parakeet"
+
+    def transcribe(self, audio: Path, *, source: Source) -> Transcript:
+        self.during(audio)
+        said = [Word(text="hello", start=0.0, end=0.4), Word(text="there", start=0.5, end=0.9)]
+        return Transcript(
+            source=source, engine=Engine(name="parakeet"), duration=SECONDS, text="", words=said
+        )
+
+
+class _Claude:
+    """The pick's backend, which pick_readings, stood in for, never calls."""
+
+    def __init__(self, *, model: str, disable_tools: bool) -> None:
+        self.model = model
+        self.disable_tools = disable_tools
+
+    def resolve(self) -> str:
+        return "claude"
+
+
+def _cross_checked(monkeypatch: pytest.MonkeyPatch, during: Callable[[Path], None]) -> None:
+    """Have the real transcribe upload to `_Xai` and cross-check against `_Ear(during)`."""
+    monkeypatch.setattr("scribe.cli.XaiStt", _Xai)
+    monkeypatch.setattr("scribe.cli.parakeet_backend", lambda: _Ear(during))
+    monkeypatch.setenv("XAI_API_KEY", "xai-key")
+
+
+def test_call_finish_cross_check_fill_keeps_the_held_mic_linked_during_the_parakeet_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    before = mic.read_bytes()
+    alias = (out / mic.name).with_suffix(".transcript.json")
+
+    def during(_audio: Path) -> None:
+        # Made after xAI's words were written, before the fill writes its own over them.
+        alias.unlink()
+        alias.symlink_to(held)
+
+    _cross_checked(monkeypatch, during)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held MIC" in result.output
+
+
+def test_call_finish_pick_keeps_the_held_app_linked_during_the_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    before = far.read_bytes()
+    alias = (out / far.name).with_suffix(".transcript.json")
+
+    def spots(*_words: object) -> list[object]:
+        return [object()]
+
+    def pick_readings(filled: Transcript, *_args: object, **_kwargs: object) -> Picking:
+        # The MIC's pick fails; the APP's link is made after the fill wrote its transcript.
+        if Path(filled.source.ref).name != far.name:
+            return Picking(filled, (), (), (ChunkPick(0, (0,), "failed"),), {})
+        alias.unlink()
+        alias.symlink_to(held)
+        return Picking(filled, (), (), (ChunkPick(0, (0,)),), {})
+
+    _cross_checked(monkeypatch, lambda _audio: None)
+    monkeypatch.setattr("scribe.cli.find_spots", spots)
+    monkeypatch.setattr("scribe.cli.ClaudeCliBackend", _Claude)
+    monkeypatch.setattr("scribe.cli.pick_readings", pick_readings)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held APP" in result.output
+
+
+def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_while_the_fill_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    aside = held.with_name(f"{held.name}.aside")
+    before = mic.read_bytes()
+    alias = (out / mic.name).with_suffix(".transcript.json")
+    real_mkstemp = tempfile.mkstemp
+
+    def during(audio: Path) -> None:
+        # Aside, as a release has it while it reads; the fill's first look finds no file.
+        if audio.name == mic.name:
+            held.rename(aside)
+            alias.unlink()
+            alias.symlink_to(held)
+
+    def mkstemp(prefix: str, dir: Path) -> tuple[int, str]:
+        # Put back before the fill renames its temporary file over the name.
+        if aside.exists():
+            aside.rename(held)
+        return real_mkstemp(prefix=prefix, dir=dir)
+
+    _cross_checked(monkeypatch, during)
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    # Still aside when the fill was refused at its first look.
+    if aside.exists():
+        aside.rename(held)
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held MIC" in result.output
+
+
+def test_call_finish_refuses_a_held_mic_gone_from_its_name_just_after_the_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    aside = held.with_name(f"{held.name}.aside")
+    before = mic.read_bytes()
+    alias = (out / far.name).with_suffix(".transcript.json")
+    real = scribe_cli._held_by_publish  # pyright: ignore[reportPrivateUsage]  # the hook after it
+
+    def held_by_publish(
+        held_paths: Mapping[str, Path], before: Mapping[str, tuple[_Id | None, _Id | None]]
+    ) -> tuple[dict[str, Path], dict[str, Path], dict[_Id, str]]:
+        kept = real(held_paths, before)
+        # Aside, as a release has it while it reads, from the publish's look to the steps.
+        held.rename(aside)
+        return kept
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        if audio_path.name == mic.name:
+            aside.rename(held)
+            alias.symlink_to(held)
+            return
+        _ends_as_a_command_does(lambda: _write_whole("replaced\n", alias))
+
+    monkeypatch.setattr(scribe_cli, "_held_by_publish", held_by_publish)
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    if aside.exists():
+        aside.rename(held)
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"cannot look up the held MIC {held}" in result.output
+
+
+def test_call_finish_turns_in_place_write_keeps_the_held_app_linked_as_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    before = far.read_bytes()
+    alias = (out / mic.name).with_suffix(".merged.turns.json")
+    alias.write_text("{}\n", encoding="utf-8")
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    real = scribe_cli._rewrite  # pyright: ignore[reportPrivateUsage]  # the hook before it
+
+    def rewrite(path: Path, text: str, existing: os.stat_result | None) -> None:
+        # Made once every look before the in-place write has passed.
+        if path == alias:
+            alias.unlink()
+            alias.symlink_to(held)
+        real(path, text, existing)
+
+    def same_access(*_given: object) -> bool:
+        # A new file that could not take the old one's owner, so the output is written in place.
+        return False
+
+    monkeypatch.setattr(scribe_cli, "_same_access", same_access)
+    monkeypatch.setattr(scribe_cli, "_rewrite", rewrite)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held APP" in result.output
+
+
+def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_behind_an_output_made_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    aside = held.with_name(f"{held.name}.aside")
+    before = mic.read_bytes()
+    alias = (out / mic.name).with_suffix(".transcript.json")
+    saved: list[bytes] = []
+    real_mkstemp = tempfile.mkstemp
+
+    def during(audio: Path) -> None:
+        # Aside, as a release has it while it reads; the link names its vacant name.
+        if audio.name == mic.name:
+            saved.append(alias.read_bytes())
+            held.rename(aside)
+            alias.unlink()
+            alias.symlink_to(held)
+
+    def mkstemp(prefix: str, dir: Path) -> tuple[int, str]:
+        # Put back, and the output a file again, before the fill's last look and its rename.
+        if aside.exists():
+            aside.rename(held)
+            alias.unlink()
+            alias.write_bytes(saved[0])
+        return real_mkstemp(prefix=prefix, dir=dir)
+
+    _cross_checked(monkeypatch, during)
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    if aside.exists():
+        aside.rename(held)
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held MIC" in result.output
+
+
+def test_call_finish_turns_writer_keeps_the_held_app_put_back_just_before_its_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    aside = held.with_name(f"{held.name}.aside")
+    before = far.read_bytes()
+    alias = (out / mic.name).with_suffix(".merged.turns.json")
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    real_merge = scribe_cli.merge
+    real_replace = os.replace
+
+    def merge(mic_path: Path, app_path: Path) -> None:
+        _with_defaults(real_merge, mic_path=mic_path, app_path=app_path)
+        # Aside, as a release has it while it reads; the link names its vacant name.
+        held.rename(aside)
+        alias.symlink_to(held)
+
+    def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        # Put back as a release puts it back, once the writer has made its last look.
+        if Path(dst) == held and aside.exists():
+            os.link(aside, held)
+            aside.unlink()
+        real_replace(src, dst)
+
+    monkeypatch.setattr(scribe_cli, "merge", merge)
+    monkeypatch.setattr(os, "replace", replace)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    if aside.exists():
+        aside.rename(held)
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held APP" in result.output
+
+
+def test_call_finish_transcript_writer_fills_no_vacant_name_of_a_held_mic_set_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    aside = held.with_name(f"{held.name}.aside")
+    before = mic.read_bytes()
+    alias = (out / far.name).with_suffix(".transcript.json")
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        # Aside, as a release has it while it reads; the link names its vacant name.
+        if audio_path.name == mic.name:
+            held.rename(aside)
+            alias.symlink_to(held)
+            return
+        _ends_as_a_command_does(lambda: _write_whole("replaced\n", alias))
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    # Put back as a release puts it back: a file made at the name meanwhile keeps it out.
+    with contextlib.suppress(FileExistsError):
+        os.link(aside, held)
+        aside.unlink()
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held MIC" in result.output
+
+
+@pytest.mark.parametrize("now", ["the held APP", "a longer file"])
+def test_call_finish_turns_stream_write_keeps_the_held_app_linked_after_its_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    before = far.read_bytes()
+    longer = out / "longer.json"
+    longer.write_text("x" * 100_000, encoding="utf-8")
+    swapped = held if now == "the held APP" else longer
+    alias = (out / mic.name).with_suffix(".merged.turns.json")
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    real_merge = scribe_cli.merge
+    real_write = scribe_cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # the hook
+    real_stat = Path.stat
+
+    def merge(mic_path: Path, app_path: Path) -> None:
+        _with_defaults(real_merge, mic_path=mic_path, app_path=app_path)
+        alias.symlink_to(os.devnull)
+
+    def looked(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        found = real_stat(self, follow_symlinks=follow_symlinks)
+        # The writer's look finds the device; the link is changed just after it.
+        if self == alias and alias.readlink() == Path(os.devnull):
+            alias.unlink()
+            alias.symlink_to(swapped)
+        return found
+
+    def write_artifact(path: Path, text: str) -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "stat", looked)
+            real_write(path, text)
+
+    monkeypatch.setattr(scribe_cli, "merge", merge)
+    monkeypatch.setattr(scribe_cli, "_write_artifact", write_artifact)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    if swapped == held:
+        assert result.exit_code == 2, result.output
+        assert f"{alias} is the held APP" in result.output
+    else:
+        assert result.exit_code == 0, result.output
+        assert longer.read_text(encoding="utf-8").endswith("}\n")
+        assert json.loads(longer.read_text(encoding="utf-8"))["turns"]
+
+
+def test_turns_outside_call_finish_writes_an_output_made_a_link_loop_during_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "transcript_two_speakers.json"
+    staged = tmp_path / fixture.name
+    staged.write_bytes(fixture.read_bytes())
+    output = staged.with_suffix(".turns.json")
+    output.write_text("{}\n", encoding="utf-8")
+    real = scribe_cli._same_access  # pyright: ignore[reportPrivateUsage]  # the hook in the write
+
+    def same_access(descriptor: int, existing: os.stat_result, target: Path) -> bool:
+        answer = real(descriptor, existing, target)
+        # Once the text is written, before the rename.
+        if not output.is_symlink():
+            output.unlink()
+            output.symlink_to(output.name)
+        return answer
+
+    monkeypatch.setattr(scribe_cli, "_same_access", same_access)
+
+    result = cli.invoke(app, ["turns", "--no-llm-speakers", "--no-audio-speakers", str(staged)])
+
+    assert result.exit_code == 0, result.output
+    assert not output.is_symlink()
+    assert json.loads(output.read_text(encoding="utf-8"))["turns"]
+
+
+def test_transcribe_outside_call_finish_writes_out_made_a_link_loop_during_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(b"pretend this is audio")
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text("old\n", encoding="utf-8")
+    out = tmp_path / "out.json"
+    out.symlink_to(elsewhere)
+    real = scribe_cli._open_special  # pyright: ignore[reportPrivateUsage]  # the hook in the write
+
+    def open_special(path: Path) -> int | None:
+        # Looked at once the text is written, before the rename.
+        if path == elsewhere and out.readlink() == elsewhere:
+            out.unlink()
+            out.symlink_to(out.name)
+        return real(path)
+
+    monkeypatch.setattr(scribe_cli, "_open_special", open_special)
+    _cross_checked(monkeypatch, lambda _audio: None)
+
+    result = cli.invoke(app, ["transcribe", str(audio), "--out", str(out), "--no-cross-check"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(elsewhere.read_text(encoding="utf-8"))["text"] == "hello there"
+
+
+def test_turns_outside_call_finish_writes_in_place_by_name_with_the_output_moved_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "transcript_two_speakers.json"
+    staged = tmp_path / fixture.name
+    staged.write_bytes(fixture.read_bytes())
+    output = staged.with_suffix(".turns.json")
+    output.write_text("{}\n", encoding="utf-8")
+    backup = output.with_name("backup.json")
+    first = output.stat()
+    real_open = io.open
+
+    def opened(
+        file: int | str | os.PathLike[str],
+        mode: str = "r",
+        buffering: int = -1,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+        closefd: bool = True,
+    ) -> typing.IO[bytes] | typing.IO[str]:
+        handle = real_open(file, mode, buffering, encoding, errors, newline, closefd)
+        found = os.fstat(handle.fileno())
+        # Moved aside once the in-place write has opened it to keep its bytes.
+        moved = (found.st_dev, found.st_ino) == (first.st_dev, first.st_ino)
+        if "rb" in mode and moved and not backup.exists():
+            output.rename(backup)
+        return handle
+
+    def same_access(*_given: object) -> bool:
+        # A new file that could not take the old one's owner, so the output is written in place.
+        return False
+
+    monkeypatch.setattr(scribe_cli, "_same_access", same_access)
+    monkeypatch.setattr(io, "open", opened)
+
+    result = cli.invoke(app, ["turns", "--no-llm-speakers", "--no-audio-speakers", str(staged)])
+
+    assert result.exit_code == 0, result.output
+    assert backup.read_text(encoding="utf-8") == "{}\n"
+    assert json.loads(output.read_text(encoding="utf-8"))["turns"]
+
+
 @pytest.mark.parametrize("side", ["MIC", "APP"])
 @pytest.mark.parametrize("output", [".merged.json", ".merged.md"])
 def test_call_finish_refuses_a_link_to_either_held_original_at_a_merge_output_before_any_step(
@@ -1958,7 +2532,7 @@ def test_call_finish_refuses_a_link_to_the_held_mic_whose_name_no_lookup_reaches
 
 
 @pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
-def test_call_finish_refuses_a_speakers_file_linked_to_the_held_mic_after_its_second_lookup_fails(
+def test_call_finish_refuses_a_speakers_file_linked_to_the_held_mic_whose_plan_lookup_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: bool
 ) -> None:
     monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
@@ -1985,20 +2559,21 @@ def test_call_finish_refuses_a_speakers_file_linked_to_the_held_mic_after_its_se
 
     stat = Path.stat
 
-    def stat_failing_second(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
-        # Of cli's lookups of the held path after the publish, only the second fails.
+    def stat_failing_at_the_plan(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Of cli's lookups of the held path after the publish, only the output plan's fails:
+        # the two before it find the file.
         if (
             lookups
             and self == held
             and inspect.stack()[1].frame.f_globals["__name__"] == "scribe.cli"
         ):
             lookups.append(self)
-            if len(lookups) == 3:
+            if len(lookups) == 4:
                 raise OSError(errno.EIO, "Input/output error")
         return stat(self, *args, **kwargs)
 
     monkeypatch.setattr(call_publish, "publish", publish_then_count)
-    monkeypatch.setattr(Path, "stat", stat_failing_second)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_the_plan)
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
 
@@ -2247,6 +2822,22 @@ def test_call_finish_documents_the_held_original_it_refuses_a_link_to() -> None:
     assert "link to the original its own publish just moved into `published/`" in " ".join(
         readme.split()
     )
+
+
+def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+
+    assert "is not written: the step exits 2 and the original is as it was" in docstring
+    assert (
+        "A held original that cannot be looked up again just after the publish makes the command"
+        " exit 2 before any step."
+    ) in docstring
+    # Named one by one: a sidecar such as the Parakeet transcript is still written through.
+    assert (
+        "made at a transcript, `.merged.json`, `.merged.md` or `.merged.turns.json` while a step"
+        " runs makes the step that would write through it exit 2"
+    ) in " ".join(readme.split())
 
 
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(

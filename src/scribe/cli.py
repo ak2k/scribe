@@ -641,6 +641,7 @@ def _prove_room(out: Path) -> None:
 def _replace(transcript: Transcript, path: Path) -> None:
     """Write `transcript` over `path` whole: a write that fails leaves `path` as it was."""
     target = path.resolve()
+    _refuse_held(path, target)
     handle, name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
     os.close(handle)
     temporary = Path(name)
@@ -648,6 +649,8 @@ def _replace(transcript: Transcript, path: Path) -> None:
         # mkstemp's owner-only mode would otherwise replace the file's own.
         temporary.chmod(stat.S_IMODE(target.stat().st_mode))
         transcript.dump(temporary)
+        # Looked at again: a held original can be put back at the name during the write.
+        _refuse_held(path)
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
@@ -656,7 +659,7 @@ def _replace(transcript: Transcript, path: Path) -> None:
 def _cross_check(
     audio: Path, transcript: Transcript, out: Path, inputs: dict[str, Path]
 ) -> tuple[Transcript, Transcript] | None:
-    """Fill `out`'s holes from Parakeet, or check them by loudness; never fail the run.
+    """Fill `out`'s holes from Parakeet, or check them by loudness; exit 2 only on a refused write.
 
     Returns:
         The filled transcript and Parakeet's, when the filled one was written
@@ -706,13 +709,16 @@ def _cross_check(
     except (OSError, ValueError) as exc:
         _warn(f"cannot write the filled transcript to {out}: {exc}; it keeps xAI's words")
         return None
+    # A refusal by the writer, such as an output linked to an original call-finish holds.
+    except AppError as exc:
+        _fail(exc)
     return filled, reference
 
 
 def _pick(
     filled: Transcript, reference: Transcript, out: Path, *, model: str, context: str | None
 ) -> Transcript | None:
-    """Pick between `filled`'s words and `reference`'s where they disagree; never fail the run.
+    """Pick `filled`'s or `reference`'s words where they disagree; exit 2 only on a refused write.
 
     Returns:
         The picked transcript, when it was written to `out`; otherwise None.
@@ -743,6 +749,9 @@ def _pick(
     except (OSError, ValueError) as exc:
         _warn(f"cannot write the picked transcript to {out}: {exc}; {kept}")
         return None
+    # A refusal by the writer, such as an output linked to an original call-finish holds.
+    except AppError as exc:
+        _fail(exc)
     _report_pick(picking, backend.model)
     return picking.transcript
 
@@ -1379,6 +1388,33 @@ def _without_naming(engine: Engine) -> Engine:
 # Set while call-finish or call-sweep runs turns, whose voices step reads the same library
 # setting: turns adds the refusal it printed, and the step, which would print it again, is skipped.
 _REFUSALS_SAID: ContextVar[list[AppError] | None] = ContextVar("refusals_said", default=None)
+# The originals a call-finish publish holds, by file and by resolved path, each with the label
+# its refusal names.
+_HELD_ORIGINALS: ContextVar[Mapping[_FileId | Path, str] | None] = ContextVar(
+    "held_originals", default=None
+)
+
+
+def _refuse_held(path: Path, target: Path | int | None = None) -> None:
+    """Refuse a write at `path` whose file, `target` (a path or an open file) or `path`'s, is held.
+
+    A resolved `target` is refused by its name as well. Only call-finish holds originals.
+    `path` is followed as a write follows it, so a link loop there leads to no file.
+    """
+    held = _HELD_ORIGINALS.get()
+    if not held:
+        return
+    if isinstance(target, int):
+        opened = os.fstat(target)
+        keys: list[_FileId | Path | None] = [(opened.st_dev, opened.st_ino)]
+    elif target is None:
+        keys = [_file_id(path)]
+    else:
+        # A held original a release has moved aside while it reads is back at its name later.
+        keys = [_file_id(target), target]
+    for key in keys:
+        if key is not None and key in held:
+            raise InputValidationError(f"{path} is {held[key]}")
 
 
 def _rendered_by_voices(built: Transcript, directory: Path, stem: str) -> Transcript:
@@ -1595,16 +1631,46 @@ def _rewrite(path: Path, text: str, existing: os.stat_result | None) -> None:
     A write that fails puts the file's bytes and times back: call-sweep counts
     an output newer than its recording as done.
     """
-    if existing is None:
-        path.write_text(text, encoding="utf-8")
+    if not _HELD_ORIGINALS.get():
+        # Written by name: a file moved from `path` meanwhile keeps its bytes.
+        if existing is None:
+            path.write_text(text, encoding="utf-8")
+            return
+        previous = path.read_bytes()
+        try:
+            path.write_text(text, encoding="utf-8")
+        except OSError:
+            path.write_bytes(previous)
+            os.utime(path, ns=(existing.st_atime_ns, existing.st_mtime_ns))
+            raise
         return
-    previous = path.read_bytes()
+    # Opened untruncated and looked at as opened: a link made at `path` since the caller looked
+    # can lead to an original call-finish holds, and only the file looked at is written.
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT if existing is None else os.O_RDWR, 0o666)
     try:
-        path.write_text(text, encoding="utf-8")
-    except OSError:
-        path.write_bytes(previous)
-        os.utime(path, ns=(existing.st_atime_ns, existing.st_mtime_ns))
-        raise
+        _refuse_held(path, descriptor)
+        previous = b""
+        if existing is not None:
+            with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                previous = handle.read()
+        try:
+            _put_bytes(descriptor, text.encode("utf-8"))
+        except OSError:
+            if existing is not None:
+                _put_bytes(descriptor, previous)
+                os.utime(descriptor, ns=(existing.st_atime_ns, existing.st_mtime_ns))
+            raise
+    finally:
+        os.close(descriptor)
+
+
+def _put_bytes(descriptor: int, data: bytes) -> None:
+    """Make the file open at `descriptor` hold `data` and nothing else."""
+    os.ftruncate(descriptor, 0)
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    view = memoryview(data)
+    while view:
+        view = view[os.write(descriptor, view) :]
 
 
 def _write_artifact(path: Path, text: str) -> None:
@@ -1615,10 +1681,25 @@ def _write_artifact(path: Path, text: str) -> None:
         existing = None
     # A FIFO or a device takes the text as a stream, which replacing it would end.
     if existing is not None and not stat.S_ISREG(existing.st_mode):
-        path.write_text(text, encoding="utf-8")
+        if not _HELD_ORIGINALS.get():
+            path.write_text(text, encoding="utf-8")
+            return
+        # Opened untruncated and looked at as opened: a link changed since the look above can
+        # lead to an original call-finish holds.
+        descriptor = os.open(path, os.O_WRONLY)
+        try:
+            _refuse_held(path, descriptor)
+            # A file put in the device's place takes the text alone, as a truncating open leaves it.
+            if stat.S_ISREG(os.fstat(descriptor).st_mode):
+                os.ftruncate(descriptor, 0)
+            with os.fdopen(descriptor, "w", encoding="utf-8", closefd=False) as stream:
+                stream.write(text)
+        finally:
+            os.close(descriptor)
         return
     # A link keeps pointing where it did; its target takes the text.
     target = _destination(path)
+    _refuse_held(path, target)
     if existing is not None:
         # A rename never asks whether the file itself may be written, as a write does.
         os.close(os.open(target, os.O_WRONLY))
@@ -1641,6 +1722,8 @@ def _write_artifact(path: Path, text: str) -> None:
             return
         if existing is not None:
             temporary.chmod(stat.S_IMODE(existing.st_mode))
+        # Looked at again: a link made at `path` during the write names a held original.
+        _refuse_held(path)
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
@@ -1681,6 +1764,9 @@ def _write_turn_artifacts(
             )
     except OSError as exc:
         _fail(InputValidationError(f"cannot write artifacts to {directory}: {exc}"))
+    # A refusal by the writer, such as an output linked to an original call-finish holds.
+    except AppError as exc:
+        _fail(exc)
 
 
 def _finish_speakers(
@@ -2105,6 +2191,7 @@ def _write_whole(text: str, path: Path) -> int | None:
     Returns None, or, replacing nothing, an open special file found at `path` after the write.
     """
     target = path.resolve()
+    _refuse_held(path, target)
     # Not named for `target`: a name near the limit would have no room for a longer one.
     temporary = target.with_name(f".{secrets.token_hex(8)}")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
@@ -2123,6 +2210,7 @@ def _write_whole(text: str, path: Path) -> int | None:
         # Looked at again: a FIFO put at the path during the write takes the transcript.
         special = _open_special(target)
         if special is None:
+            _refuse_held(path)
             temporary.replace(target)
         return special
     finally:
@@ -4550,7 +4638,10 @@ def call_finish_command(
     when one has become so while the stems were transcribed. A call that would exit
     0 at once exits 2 when its merged file, markdown or turns file is one of these.
     The same checks exit 2 when a Parakeet transcript, disputes list or speakers file a
-    step would write is the original this publish held.
+    step would write is the original this publish held. A transcript, merged file, markdown
+    or turns file that a step finds linked to that original, made after those checks, is not
+    written: the step exits 2 and the original is as it was. A held original that cannot be
+    looked up again just after the publish makes the command exit 2 before any step.
     A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
@@ -4589,48 +4680,74 @@ def call_finish_command(
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
     held, unreadable, files = _held_by_publish(held, before)
+    # The writers each step runs refuse these, whatever link is made at an output meanwhile.
+    ids: dict[_FileId | Path, str] = {}
+    for label, path in held.items():
+        # Just found: one out of sight now, such as moved aside by a release, can be back while
+        # a step writes, and the writers could not tell it.
+        if (found := _file_id(path)) is None:
+            _fail(InputValidationError(f"cannot look up {label} {path}"))
+        ids[found] = label
+        ids[path.resolve()] = label
+    token = _HELD_ORIGINALS.set(ids)
     try:
-        # Only a file is a merge's output; anything else there is refused below.
-        skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
-    # A stem with no name, or a missing file, is not merged: the mic transcribe
-    # reports what is wrong with it.
-    except (OSError, ValueError):
-        skip = False
-    # Planned before the transcribes, which are paid for, and on a call already merged
-    # too, so a stem at an output path is refused either way.
-    _plan_call_outputs(
-        mic_path, app_path, merged=skip, held=held, unreadable=unreadable, files=files
-    )
-    if skip:
-        typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
-        return
-    note = _wordless_note(mic_path, app_path)
-    # Only this run's transcripts can say the call has no words: a note an earlier run left
-    # would end call-sweep's retries even when this run fails or hears a word.
-    if note is not None and _holds_wordless_note(note):
-        with suppress(OSError):
-            note.unlink()
-    mic_before = _fingerprint(mic_path)
-    _call_with_defaults(transcribe, audio_path=mic_path, diarize=False)
-    _call_with_defaults(transcribe, audio_path=app_path)
-    # A mic replaced meanwhile would be merged from its old words and then look finished to
-    # call-sweep, which compares the merge's mtime to the mic's: stop, and the sweep redoes it.
-    if mic_before is None or _fingerprint(mic_path) != mic_before:
-        typer.echo(f"scribe: {mic_path} changed while it was transcribed; nothing merged", err=True)
-        raise typer.Exit(1)
-    # A link made at an output during the transcribes would have the merge or turns write a stem.
-    _plan_call_outputs(
-        mic_path, app_path, merged=False, held=held, unreadable=unreadable, files=files
-    )
-    mic_transcript = mic_path.with_suffix(".transcript.json")
-    app_transcript = app_path.with_suffix(".transcript.json")
-    if note is not None:
-        _mark_wordless_call(note, mic_path, app_path)
-    _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
-    # A caption an earlier `turns --format srt` or `--format vtt` wrote from an old merge holds
-    # its words, so a redo renders it again; one that is absent is not created.
-    formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
-    _turns_and_voices(mic_path, formats=formats)
+        try:
+            # Only a file is a merge's output; anything else there is refused below.
+            skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
+        # A stem with no name, or a missing file, is not merged: the mic transcribe
+        # reports what is wrong with it.
+        except (OSError, ValueError):
+            skip = False
+        # Planned before the transcribes, which are paid for, and on a call already merged
+        # too, so a stem at an output path is refused either way.
+        _plan_call_outputs(
+            mic_path,
+            app_path,
+            merged=skip,
+            held=held,
+            unreadable=unreadable,
+            files=files,
+        )
+        if skip:
+            typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
+            return
+        note = _wordless_note(mic_path, app_path)
+        # Only this run's transcripts can say the call has no words: a note an earlier run left
+        # would end call-sweep's retries even when this run fails or hears a word.
+        if note is not None and _holds_wordless_note(note):
+            with suppress(OSError):
+                note.unlink()
+        mic_before = _fingerprint(mic_path)
+        _call_with_defaults(transcribe, audio_path=mic_path, diarize=False)
+        _call_with_defaults(transcribe, audio_path=app_path)
+        # A mic replaced meanwhile would be merged from its old words and then look finished to
+        # call-sweep, which compares the merge's mtime to the mic's: stop, and the sweep redoes it.
+        if mic_before is None or _fingerprint(mic_path) != mic_before:
+            typer.echo(
+                f"scribe: {mic_path} changed while it was transcribed; nothing merged", err=True
+            )
+            raise typer.Exit(1)
+        # A link made at an output during the transcribes would have the merge or turns write
+        # a stem.
+        _plan_call_outputs(
+            mic_path,
+            app_path,
+            merged=False,
+            held=held,
+            unreadable=unreadable,
+            files=files,
+        )
+        mic_transcript = mic_path.with_suffix(".transcript.json")
+        app_transcript = app_path.with_suffix(".transcript.json")
+        if note is not None:
+            _mark_wordless_call(note, mic_path, app_path)
+        _call_with_defaults(merge, mic_path=mic_transcript, app_path=app_transcript)
+        # A caption an earlier `turns --format srt` or `--format vtt` wrote from an old merge holds
+        # its words, so a redo renders it again; one that is absent is not created.
+        formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
+        _turns_and_voices(mic_path, formats=formats)
+    finally:
+        _HELD_ORIGINALS.reset(token)
 
 
 def _plan_call_outputs(
