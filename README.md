@@ -529,8 +529,9 @@ no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
 stderr and goes on. A direct `call-finish` whose mic or app stem is at the
 `.merged.md` or `.merged.turns.json` path exits 2 before any step, and so does one whose
 output path is a link to the original its own publish just moved into `published/`. A link to
-that original made at an output while a step runs makes the step that would write through it exit 2
-and leaves the original as it was. One call's failure
+that original made at a transcript, `.merged.json`, `.merged.md` or `.merged.turns.json` while a
+step runs makes the step that would write through it exit 2 and leaves the original as it was.
+One call's failure
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless

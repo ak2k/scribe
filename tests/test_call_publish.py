@@ -2086,9 +2086,11 @@ def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it()
     docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
 
     assert "is not written: the step exits 2 and the original is as it was" in docstring
-    assert "at an output while a step runs makes the step that would write through it exit 2" in (
-        " ".join(readme.split())
-    )
+    # Named one by one: a sidecar such as the Parakeet transcript is still written through.
+    assert (
+        "made at a transcript, `.merged.json`, `.merged.md` or `.merged.turns.json` while a step"
+        " runs makes the step that would write through it exit 2"
+    ) in " ".join(readme.split())
 
 
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
