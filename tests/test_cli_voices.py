@@ -5594,6 +5594,38 @@ def test_forget_refuses_a_voices_file_link_whose_own_turns_show_the_name_and_wri
     assert runner.invoke(app, ["voices", "show", str(copy)]).exit_code == 0
 
 
+@pytest.mark.parametrize("change", ["turns put back", "voices edited"])
+def test_forget_refuses_a_change_made_while_it_wrote_the_turns_and_keeps_the_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    path = voices_path(target)
+    rendered = target.read_bytes()
+    data = cast("dict[str, list[dict[str, int]]]", json.loads(path.read_bytes()))
+    data["speakers"][2]["segments"] += 1
+    edited = (json.dumps(data, indent=2) + "\n").encode()
+    kept = path.read_bytes() if change == "turns put back" else edited
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    # A sync client puts back the turns, or edits the voices file, once the turns are written.
+    def artifact_written(written: Path, text: str) -> None:
+        real_write(written, text)
+        if written == target and change == "turns put back":
+            target.write_bytes(rendered)
+        elif written == target:
+            path.write_bytes(edited)
+
+    monkeypatch.setattr("scribe.cli._write_artifact", artifact_written)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: cannot rewrite {path}: " in forgot.output
+    assert path.read_bytes() == kept
+
+
 def test_forget_unnamed_with_no_calibration_writes_no_enrolled_name_into_turns_or_md(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

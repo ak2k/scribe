@@ -4203,6 +4203,12 @@ def _clear_centroids(
                 for target, text in unrendered.items():
                     # Where the check found it lands: a link made since takes no write.
                     _write_artifact(check()[target], text)
+                # A change made since would leave the outputs stale, or be undone.
+                for target, text in unrendered.items():
+                    if read_regular_bytes(target, "the output") != text.encode():
+                        raise InputValidationError(f"{target} changed while forget wrote it")
+                if _read_voices(path) != stored:
+                    raise InputValidationError(f"{path} changed while forget wrote it")
                 _rewrite_voices(path, kept)
             except (AppError, OSError) as exc:
                 raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc
