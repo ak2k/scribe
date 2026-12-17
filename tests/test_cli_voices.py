@@ -5032,6 +5032,117 @@ def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_
     assert [stored[label]["centroid"] for label in ("Speaker 1", "Speaker 2")] == [None, None]
 
 
+def test_forget_of_a_rendered_name_writes_the_turns_and_markdown_back_to_the_scanned_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    voices = [axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]
+    swap(monkeypatch, hearing(voices))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    assert "Bob" in {turn.speaker for turn in Transcript.load(target).turns}
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 0, forgot.output
+    written = Transcript.load(target)
+    assert {turn.speaker for turn in written.turns} == {"Speaker 1", "Speaker 2", "Speaker 3"}
+    markdown = target.with_name("call4.md").read_text(encoding="utf-8")
+    assert "Bob" not in markdown
+    assert "Speaker 1" in markdown
+    assert [key for key in written.engine.params if key.startswith("voices")] == []
+    fake = hearing(voices)
+    swap(monkeypatch, fake)
+    shown = runner.invoke(app, ["voices", "show", str(target)])
+    assert shown.exit_code == 0, shown.output
+    assert fake.calls == []
+
+
+def test_forget_refuses_a_markdown_that_links_to_a_recording_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    swap(monkeypatch, hearing([axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    audio = calls / "call4.mp3"
+    recording = audio.read_bytes()
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(audio.name)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} is the recording {audio}" in forgot.output
+    assert audio.read_bytes() == recording
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
+def test_forget_refuses_a_markdown_that_links_to_a_library_file_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    swap(monkeypatch, hearing([axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    held = next(voices.glob("calibration.*.json"))
+    calibration = held.read_bytes()
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(held)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} is the library file {held}" in forgot.output
+    assert held.read_bytes() == calibration
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through any mode bits")
+@pytest.mark.parametrize("output", ["call4.md", "call4.turns.json"])
+def test_forget_that_fails_writing_an_output_leaves_the_call_current_for_a_rerun_to_clear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    voices = [axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]
+    swap(monkeypatch, hearing(voices))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    locked = target.with_name(output)
+    locked.chmod(0o444)
+    try:
+        failed = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+    finally:
+        locked.chmod(0o644)
+    fake = hearing(voices)
+    swap(monkeypatch, fake)
+    between = runner.invoke(app, ["voices", "show", str(target)])
+
+    again = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert failed.exit_code == 2, failed.output
+    assert between.exit_code == 0, between.output
+    assert again.exit_code == 0, again.output
+    written = Transcript.load(target)
+    assert {turn.speaker for turn in written.turns} == {"Speaker 1", "Speaker 2", "Speaker 3"}
+    assert "Bob" not in target.with_name("call4.md").read_text(encoding="utf-8")
+    shown = runner.invoke(app, ["voices", "show", str(target)])
+    assert shown.exit_code == 0, shown.output
+    assert fake.calls == []
+
+
 def test_forget_leaves_a_voices_file_stale_for_turns_changed_since_its_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5171,16 +5282,16 @@ def test_forget_lists_voices_files_under_the_lock_so_an_apply_meanwhile_writes_n
     assert not voices_path(target).exists()
 
 
-def _apply_unblocked(target: Path) -> Result:
-    """Run voices apply on `target`; a wait of 10 s on a pipe fails the test."""
+def _unblocked(*args: str) -> Result:
+    """Run scribe with `args`; a wait of 10 s on a pipe fails the test."""
 
     def blocked(*_: object) -> NoReturn:
-        raise AssertionError("apply blocked on the pipe")
+        raise AssertionError(f"{' '.join(args[:2])} blocked on the pipe")
 
     previous = signal.signal(signal.SIGALRM, blocked)
     signal.setitimer(signal.ITIMER_REAL, 10)
     try:
-        return runner.invoke(app, ["voices", "apply", str(target)])
+        return runner.invoke(app, list(args))
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
@@ -5211,7 +5322,7 @@ def test_apply_refuses_turns_that_are_a_pipe_rather_than_wait_on_it_holding_the_
 
     monkeypatch.setattr(f"scribe.cli.{step}", piping)
 
-    result = _apply_unblocked(target)
+    result = _unblocked("voices", "apply", str(target))
     for writer in writers:
         os.close(writer)
 
@@ -5232,11 +5343,341 @@ def test_apply_refuses_a_markdown_that_is_a_pipe_before_it_writes_anything(
     os.mkfifo(md)
     before = (voices_path(target).read_bytes(), target.read_bytes())
 
-    result = _apply_unblocked(target)
+    result = _unblocked("voices", "apply", str(target))
 
     assert result.exit_code == 2, result.output
     assert f"scribe: cannot write the markdown {md}: not a regular file" in result.output
     assert (voices_path(target).read_bytes(), target.read_bytes()) == before
+
+
+def test_forget_refuses_a_markdown_that_is_a_pipe_and_leaves_its_call_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    swap(monkeypatch, hearing([axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    md = target.with_name("call4.md")
+    md.unlink()
+    # Nobody reads it: a write to it waits.
+    os.mkfifo(md)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = _unblocked("voices", "forget", "Bob", "--in", str(calls))
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: cannot write the markdown {md}: not a regular file" in forgot.output
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
+def _rendered_call4(calls: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Return call4's turns, three speakers, its Speaker 1 rendered as Bob by apply."""
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    swap(monkeypatch, hearing([axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    return target
+
+
+@pytest.mark.parametrize("linked", ["call2.voices.json", "call2.turns.json", "call2.mp3"])
+def test_forget_refuses_a_markdown_that_links_to_another_calls_file_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    # No voice of Bob's: the forget leaves call2's files as they are.
+    scanned(calls, "call2", [axis(9), axis(8)], monkeypatch)
+    target = _rendered_call4(calls, monkeypatch)
+    other = calls / linked
+    held = other.read_bytes()
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(other.name)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} links into the library or a folder" in forgot.output
+    assert other.read_bytes() == held
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
+def test_forget_refuses_a_markdown_that_links_to_a_library_conflict_copy_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    # A sync client's copy can be the only file left of Carol's entry.
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    copy.write_text('{"name": "Carol"}\n', encoding="utf-8")
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(copy)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} links into the library or a folder" in forgot.output
+    assert copy.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
+def test_forget_refuses_a_markdown_that_links_to_a_missing_self_entry_and_creates_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage_call(calls, "call", 1)
+    swap(monkeypatch, hearing([axis(5), axis(0)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    assert "Bob" in {turn.speaker for turn in Transcript.load(target).turns}
+    # Gone from the library, its name is still the voices file's self entry.
+    entry = voices / mic_entry_name(calls, "self")
+    entry.unlink()
+    markdown = target.with_name("call.md")
+    markdown.unlink()
+    markdown.symlink_to(entry)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} links into the library or a folder" in forgot.output
+    assert not entry.exists()
+
+
+def test_forget_refuses_a_voices_file_that_is_a_link_before_it_writes_the_turns_or_markdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    path = voices_path(target)
+    away = tmp_path / "away"
+    away.mkdir()
+    moved = away / path.name
+    path.rename(moved)
+    path.symlink_to(moved)
+    outputs = (moved, target, target.with_name("call4.md"))
+    kept = [each.read_bytes() for each in outputs]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"the voices file {path} is not a regular file" in forgot.output
+    assert [each.read_bytes() for each in outputs] == kept
+
+
+@pytest.mark.parametrize("change", ["linked", "edited"])
+def test_forget_refuses_turns_changed_after_it_wrote_the_markdown_and_leaves_the_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    audio = calls / "call4.mp3"
+    recording = audio.read_bytes()
+    markdown = target.with_name("call4.md")
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(target.read_bytes()))
+    data["turns"][0]["text"] = f"{data['turns'][0]['text']} edited"
+    edited = (json.dumps(data, indent=2) + "\n").encode()
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    # A sync client or an editor replaces turns.json once the markdown is written.
+    def artifact_written(path: Path, text: str) -> None:
+        real_write(path, text)
+        if path == markdown and change == "linked":
+            target.unlink()
+            target.symlink_to(audio.name)
+        elif path == markdown:
+            target.write_bytes(edited)
+
+    monkeypatch.setattr("scribe.cli._write_artifact", artifact_written)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert audio.read_bytes() == recording
+    if change == "edited":
+        assert f"scribe: cannot rewrite {voices_path(target)}: {target} changed" in forgot.output
+        assert target.read_bytes() == edited
+
+
+@pytest.mark.parametrize("route", ["unscanned folder", "linked recording"])
+def test_forget_refuses_a_markdown_that_reaches_another_calls_recording_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    other = tmp_path / "Other"
+    folders = ["--in", str(calls)]
+    if route == "unscanned folder":
+        stage(other, "call2", 2)
+        folders += ["--in", str(other)]
+    else:
+        scanned(calls, "call2", [axis(9), axis(8)], monkeypatch)
+    target = _rendered_call4(calls, monkeypatch)
+    recording = other / "call2.mp3"
+    link = recording
+    if route == "linked recording":
+        # call2's own link leads out of the folder to its recording.
+        other.mkdir()
+        link = calls / "call2.mp3"
+        link.rename(recording)
+        link.symlink_to(recording)
+    held = recording.read_bytes()
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(link)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", *folders])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} links into the library or a folder" in forgot.output
+    assert recording.read_bytes() == held
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
+def test_forget_refuses_a_markdown_linked_to_the_recording_while_its_check_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    audio = calls / "call4.mp3"
+    recording = audio.read_bytes()
+    markdown = target.with_name("call4.md")
+    real_read: Callable[[Path], object] = cli._read_voices  # pyright: ignore[reportPrivateUsage]  # test seam
+    reads: list[Path] = []
+
+    # A sync client links the markdown to the recording during the check before its write.
+    def voices_read(path: Path) -> object:
+        reads.append(path)
+        if len(reads) == 2:
+            markdown.unlink()
+            markdown.symlink_to(audio.name)
+        return real_read(path)
+
+    monkeypatch.setattr("scribe.cli._read_voices", voices_read)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert len(reads) >= 2
+    assert forgot.exit_code == 2, forgot.output
+    assert audio.read_bytes() == recording
+
+
+def test_forget_refuses_a_voices_file_link_whose_own_turns_show_the_name_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    copy = calls / "copy.turns.json"
+    copy.write_bytes(target.read_bytes())
+    calls.joinpath("copy.md").write_bytes(target.with_name("call4.md").read_bytes())
+    calls.joinpath("copy.voices.json").symlink_to(voices_path(target).name)
+    outputs = [voices_path(target), target, target.with_name("call4.md"), copy, calls / "copy.md"]
+    kept = [each.read_bytes() for each in outputs]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"the voices file {calls / 'copy.voices.json'} is not a regular file" in forgot.output
+    assert [each.read_bytes() for each in outputs] == kept
+    assert runner.invoke(app, ["voices", "show", str(copy)]).exit_code == 0
+
+
+@pytest.mark.parametrize("change", ["turns put back", "voices edited"])
+def test_forget_refuses_a_change_made_while_it_wrote_the_turns_and_keeps_the_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    path = voices_path(target)
+    rendered = target.read_bytes()
+    data = cast("dict[str, list[dict[str, int]]]", json.loads(path.read_bytes()))
+    data["speakers"][2]["segments"] += 1
+    edited = (json.dumps(data, indent=2) + "\n").encode()
+    kept = path.read_bytes() if change == "turns put back" else edited
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    # A sync client puts back the turns, or edits the voices file, once the turns are written.
+    def artifact_written(written: Path, text: str) -> None:
+        real_write(written, text)
+        if written == target and change == "turns put back":
+            target.write_bytes(rendered)
+        elif written == target:
+            path.write_bytes(edited)
+
+    monkeypatch.setattr("scribe.cli._write_artifact", artifact_written)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: cannot rewrite {path}: " in forgot.output
+    assert path.read_bytes() == kept
+
+
+@pytest.mark.parametrize("stop", ["turns edited", "turns unwritable", "new md", "voices edited"])
+def test_forget_that_stops_after_it_wrote_an_output_puts_its_own_writes_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    markdown = target.with_name("call4.md")
+    path = voices_path(target)
+    if stop == "new md":
+        markdown.unlink()
+    shown = [markdown.read_bytes() if markdown.exists() else None, target.read_bytes()]
+    data = cast("dict[str, list[dict[str, int]]]", json.loads(path.read_bytes()))
+    data["speakers"][2]["segments"] += 1
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    # The turns change after the markdown is written, or cannot be written, or the voices
+    # file changes after both are.
+    def artifact_written(written: Path, text: str) -> None:
+        if written == target and stop in {"turns unwritable", "new md"}:
+            raise PermissionError(f"{written}: Permission denied")
+        real_write(written, text)
+        if written == markdown and stop == "turns edited":
+            target.write_bytes(target.read_bytes().replace(b"Bob", b"Dana"))
+        elif written == target and stop == "voices edited":
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr("scribe.cli._write_artifact", artifact_written)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert (markdown.read_bytes() if markdown.exists() else None) == shown[0]
+    if stop != "turns edited":
+        assert target.read_bytes() == shown[1]
+
+
+def test_forget_unnamed_with_no_calibration_writes_no_enrolled_name_into_turns_or_md(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = scanned(calls, "call4", [axis(0), axis(2), axis(4)], monkeypatch)
+    assert _name(target, "Speaker 1", "Alice").exit_code == 0
+    outputs = (target, target.with_name("call4.md"))
+    kept = [path.read_bytes() for path in outputs]
+    assert "Alice" not in {turn.speaker for turn in Transcript.load(target).turns}
+
+    forgot = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(calls)])
+
+    assert forgot.exit_code == 0, forgot.output
+    assert [path.read_bytes() for path in outputs] == kept
 
 
 def test_readme_says_apply_holds_the_library_lock() -> None:
