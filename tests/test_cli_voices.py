@@ -4525,7 +4525,9 @@ def test_name_on_a_matched_label_refuses_a_voice_that_embeds_thin(
     assert (voices_path(target).read_bytes(), target.read_bytes()) == before
 
 
-@pytest.mark.parametrize("linked", ["recording", "mic", "entry", "calibration", "voices", "new"])
+@pytest.mark.parametrize(
+    "linked", ["recording", "mic", "entry", "conflict", "calibration", "voices", "new"]
+)
 def test_name_on_a_matched_label_refuses_a_markdown_that_links_to_a_file_it_must_not_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
 ) -> None:
@@ -4541,10 +4543,15 @@ def test_name_on_a_matched_label_refuses_a_markdown_that_links_to_a_file_it_must
     assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
     stored = cast("dict[str, dict[str, str]]", json.loads(voices_path(target).read_bytes()))
     sha = stored["audio"]["sha256"]
+    bob = next(voices.glob("bob.*.voice.json"))
+    if linked == "conflict":
+        # A sync client's copy, the only file left of Bob's entry.
+        bob = bob.rename(bob.with_name(bob.name.replace(".voice.json", " (1).voice.json")))
     found = {
         "recording": (calls / "call.mp3", "the recording"),
         "mic": (calls / "call mic.mp3", "the recording"),
-        "entry": (next(voices.glob("bob.*.voice.json")), "the library file"),
+        "entry": (bob, "the library file"),
+        "conflict": (bob, "the library file"),
         "calibration": (next(voices.glob("calibration.*.json")), "the library file"),
         "voices": (voices_path(target), "the same file as the voices file"),
         # The entry this run would write: the link dangles till then.

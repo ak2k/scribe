@@ -3836,7 +3836,9 @@ def _refuse_linked_outputs(
 
     The markdown and turns.json are written through a link, as apply writes them.
     """
-    library = {f"the library file {path}": path for path in library_files(folder)}
+    # Conflict copies too: a sync client's copy can be the only file left of an entry.
+    held = sorted({*library_files(folder), *_library_files(folder)})
+    library = {f"the library file {path}": path for path in held}
     plan_outputs(outputs, {**_recordings(outputs["turns.json"], loaded), **library})
     entry = entry_file_name(who, stored.audio.sha256, stored.model)
     _refuse_entry_links(outputs, folder, locked, entry)
