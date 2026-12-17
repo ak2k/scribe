@@ -3857,7 +3857,12 @@ def _corrected_turns(loaded: Transcript, stored: VoicesFile, current: VoicesFile
         turn.model_copy(update={"speaker": back.get(turn.speaker, turn.speaker)})
         for turn in loaded.turns
     ]
-    unrendered = loaded.model_copy(update={"turns": scanned})
+    # The render's params go with its names: one that renders none leaves no count of them.
+    params = {
+        key: value for key, value in loaded.engine.params.items() if not key.startswith("voices")
+    }
+    engine = loaded.engine.model_copy(update={"params": params})
+    unrendered = loaded.model_copy(update={"turns": scanned, "engine": engine})
     return render(unrendered, current) or unrendered
 
 

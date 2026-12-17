@@ -4722,6 +4722,31 @@ def test_name_on_a_matched_label_refuses_a_file_changed_while_it_reads_the_libra
         assert edited.read_text(encoding="utf-8") == text
 
 
+def test_name_on_a_matched_label_another_speaker_already_reads_as_keeps_no_render_params(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    data = cast("dict[str, list[dict[str, str]]]", json.loads(target.read_bytes()))
+    for turn in data["turns"]:
+        turn["speaker"] = {"Speaker 2": "Dan"}.get(turn["speaker"], turn["speaker"])
+    target.write_text(json.dumps(data), encoding="utf-8")
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    assert Transcript.load(target).engine.params["voices_named"] == 1
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 0, result.output
+    shown = Transcript.load(target)
+    assert {turn.speaker for turn in shown.turns} == {"Speaker 1", "Dan"}
+    # No name of the voice library is rendered in these turns any more.
+    assert not {"voices", "voices_named"} & set(shown.engine.params)
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool
