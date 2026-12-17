@@ -1668,7 +1668,21 @@ def _write_artifact(path: Path, text: str) -> None:
         existing = None
     # A FIFO or a device takes the text as a stream, which replacing it would end.
     if existing is not None and not stat.S_ISREG(existing.st_mode):
-        path.write_text(text, encoding="utf-8")
+        if not _HELD_ORIGINALS.get():
+            path.write_text(text, encoding="utf-8")
+            return
+        # Opened untruncated and looked at as opened: a link changed since the look above can
+        # lead to an original call-finish holds.
+        descriptor = os.open(path, os.O_WRONLY)
+        try:
+            _refuse_held(path, descriptor)
+            # A file put in the device's place takes the text alone, as a truncating open leaves it.
+            if stat.S_ISREG(os.fstat(descriptor).st_mode):
+                os.ftruncate(descriptor, 0)
+            with os.fdopen(descriptor, "w", encoding="utf-8", closefd=False) as stream:
+                stream.write(text)
+        finally:
+            os.close(descriptor)
         return
     # A link keeps pointing where it did; its target takes the text.
     target = _destination(path)

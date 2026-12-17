@@ -1953,6 +1953,57 @@ def test_call_finish_transcript_writer_fills_no_vacant_name_of_a_held_mic_set_as
     assert f"{alias} is the held MIC" in result.output
 
 
+@pytest.mark.parametrize("now", ["the held APP", "a longer file"])
+def test_call_finish_turns_stream_write_keeps_the_held_app_linked_after_its_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    before = far.read_bytes()
+    longer = out / "longer.json"
+    longer.write_text("x" * 100_000, encoding="utf-8")
+    swapped = held if now == "the held APP" else longer
+    alias = (out / mic.name).with_suffix(".merged.turns.json")
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    real_merge = scribe_cli.merge
+    real_write = scribe_cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # the hook
+    real_stat = Path.stat
+
+    def merge(mic_path: Path, app_path: Path) -> None:
+        _with_defaults(real_merge, mic_path=mic_path, app_path=app_path)
+        alias.symlink_to(os.devnull)
+
+    def looked(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        found = real_stat(self, follow_symlinks=follow_symlinks)
+        # The writer's look finds the device; the link is changed just after it.
+        if self == alias and alias.readlink() == Path(os.devnull):
+            alias.unlink()
+            alias.symlink_to(swapped)
+        return found
+
+    def write_artifact(path: Path, text: str) -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "stat", looked)
+            real_write(path, text)
+
+    monkeypatch.setattr(scribe_cli, "merge", merge)
+    monkeypatch.setattr(scribe_cli, "_write_artifact", write_artifact)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    if swapped == held:
+        assert result.exit_code == 2, result.output
+        assert f"{alias} is the held APP" in result.output
+    else:
+        assert result.exit_code == 0, result.output
+        assert longer.read_text(encoding="utf-8").endswith("}\n")
+        assert json.loads(longer.read_text(encoding="utf-8"))["turns"]
+
+
 def test_turns_outside_call_finish_writes_an_output_made_a_link_loop_during_the_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
