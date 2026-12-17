@@ -726,6 +726,28 @@ def _md5_at(folder: int, name: str) -> tuple[str, os.stat_result]:
         os.close(descriptor)
 
 
+def held_by_receipt(receipt: Path) -> dict[Side, Path]:
+    """Return each held original of `receipt`'s call that is under `published/` beside it.
+
+    A side is found as reinstall finds it: a regular file named for the receipt's call whose
+    md5 is the receipt's. A receipt that cannot be read or names no call, and a side with no
+    such file, add nothing. Nothing is changed.
+    """
+    base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
+    if base is None:
+        return {}
+    try:
+        ticket = _read_receipt(receipt)
+        stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+        found: dict[Side, Path] = {}
+        for side in SIDES:
+            if path := _held_original(receipt.parent / HELD, base, side, stems[side].md5):
+                found[side] = path
+    except (PublishError, OSError):
+        return {}
+    return found
+
+
 def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> Path | None:
     return next(_held_originals(folder, call, side, md5), None)
 
