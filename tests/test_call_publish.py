@@ -2202,6 +2202,10 @@ def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it()
     docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
 
     assert "is not written: the step exits 2 and the original is as it was" in docstring
+    assert (
+        "A held original that cannot be looked up again just after the publish makes the command"
+        " exit 2 before any step."
+    ) in docstring
     # Named one by one: a sidecar such as the Parakeet transcript is still written through.
     assert (
         "made at a transcript, `.merged.json`, `.merged.md` or `.merged.turns.json` while a step"

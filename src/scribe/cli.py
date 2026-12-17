@@ -4606,7 +4606,8 @@ def call_finish_command(
     The same checks exit 2 when a Parakeet transcript, disputes list or speakers file a
     step would write is the original this publish held. A transcript, merged file, markdown
     or turns file that a step finds linked to that original, made after those checks, is not
-    written: the step exits 2 and the original is as it was.
+    written: the step exits 2 and the original is as it was. A held original that cannot be
+    looked up again just after the publish makes the command exit 2 before any step.
     A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
