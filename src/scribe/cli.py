@@ -3824,7 +3824,7 @@ def _refuse_linked_outputs(
     outputs: Mapping[str, Path],
     who: str,
 ) -> None:
-    """Refuse an output a link lands on a recording, a library file or `who`'s new entry.
+    """Refuse an output whose write lands on a recording, a library file or `who`'s new entry.
 
     The markdown and turns.json are written through a link, as apply writes them.
     """
