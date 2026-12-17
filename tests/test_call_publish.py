@@ -1528,6 +1528,40 @@ def test_call_finish_refuses_a_link_to_the_held_original_at_the_turns_file_befor
     assert held.read_bytes() == before
 
 
+@pytest.mark.parametrize("held", ["looped", "folder-looped", "unsearchable"])
+def test_call_finish_runs_a_call_whose_held_path_cannot_be_looked_up(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    held: Literal["looped", "folder-looped", "unsearchable"],
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    published = mic.parent / "published"
+    match held:
+        case "looped":
+            published.mkdir()
+            (published / mic.name).symlink_to(mic.name)
+        case "folder-looped":
+            published.symlink_to(published.name)
+        case "unsearchable":
+            published.mkdir(mode=0o600)
+            # An output that exists has the plan look the held path up.
+            (out / mic.with_suffix(".transcript.json").name).write_text("{}")
+        case _:
+            assert_never(held)
+    try:
+        result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    finally:
+        if not published.is_symlink():
+            published.chmod(0o700)
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
 @pytest.mark.parametrize("link", ["hard", "sym"])
 def test_call_finish_refuses_a_mic_stem_linked_at_the_turns_file_before_any_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str
