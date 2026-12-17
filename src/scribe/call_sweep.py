@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 import os
 import re
 import stat
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from pydantic import ValidationError
 
@@ -135,7 +136,25 @@ def _merged(job: Unfinished) -> bool:
     merged = job.mic.with_suffix(".merged.json")
     if _file_mtime(merged) is not None and not finished(merged, job.mic, job.receipt):
         return False
+    if _speakers_failed(job.mic.with_suffix(".merged.speakers.json")):
+        return False
     return finished(output, job.mic, job.receipt) and not aliased(job, output)
+
+
+def _speakers_failed(path: Path) -> bool:
+    """Say whether the speakers file `path` lists chunks of the speaker pass that failed.
+
+    One that is absent, unreadable or not such a list says none failed, as a call whose pass
+    never ran does.
+    """
+    try:
+        loaded = cast("object", json.loads(_read_file(path)))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(loaded, dict):
+        return False
+    failed = cast("dict[str, object]", loaded).get("chunks_failed")
+    return isinstance(failed, list) and len(cast("list[object]", failed)) > 0
 
 
 def aliased(job: Unfinished, output: Path) -> str | None:
