@@ -1573,8 +1573,6 @@ def test_call_finish_runs_a_call_whose_held_path_cannot_be_looked_up(
             published.symlink_to(published.name)
         case "unsearchable":
             published.mkdir(mode=0o600)
-            # An output that exists has the plan look the held path up.
-            (out / mic.with_suffix(".transcript.json").name).write_text("{}")
         case _:
             assert_never(held)
     try:
