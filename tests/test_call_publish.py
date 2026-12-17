@@ -1779,8 +1779,8 @@ def test_call_finish_refuses_a_link_to_the_held_mic_whose_lookup_after_the_publi
     stat = Path.stat
 
     def stat_failing_at_held(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
-        # One EIO on cli's lookup of the held path once the publish is done; the plan's own
-        # reads of it, through the link at the output, still work.
+        # Every lookup cli makes of the held path fails once the publish is done; the plan's
+        # own reads of it, through the link at the output, still work.
         if (
             published
             and self == held
@@ -1865,8 +1865,9 @@ def test_call_finish_refuses_a_link_made_while_it_transcribes_to_a_held_mic_it_c
     assert held.read_bytes() == before
 
 
+@pytest.mark.parametrize("taken", ["source", "replacement"])
 def test_call_finish_refuses_a_link_to_the_held_mic_whose_first_lookup_after_the_publish_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: Literal["source", "replacement"]
 ) -> None:
     monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
     calls = _steps(monkeypatch, "transcribe", "merge", "turns")
@@ -1883,8 +1884,14 @@ def test_call_finish_refuses_a_link_to_the_held_mic_whose_first_lookup_after_the
     publish = call_publish.publish
 
     def replace_then_publish(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
-        # Another MIC takes the name after call-finish read the source, so the publish holds it.
-        spare.replace(mic)
+        match taken:
+            case "source":
+                pass
+            case "replacement":
+                # Another MIC takes the name after call-finish read the source; it is held.
+                spare.replace(mic)
+            case _:
+                assert_never(taken)
         found = publish(*args, **kwargs)
         failing.append(held)
         return found
