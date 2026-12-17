@@ -1621,6 +1621,33 @@ def test_call_finish_skips_a_merged_call_whose_markdown_links_into_an_unsearchab
     assert calls == []
 
 
+@pytest.mark.parametrize("suffix", [".merged.json", ".merged.md", ".merged.turns.json"])
+def test_call_finish_writes_nothing_over_an_app_stem_linked_at_an_output_while_it_transcribes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    said = far.read_bytes()
+    alias = mic.with_suffix(suffix)
+    transcribed = _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    transcribe = scribe_cli.transcribe
+
+    def linked_during_the_app(audio_path: Path, diarize: bool = True) -> None:
+        transcribe(audio_path=audio_path, diarize=diarize)
+        if audio_path == far:
+            alias.symlink_to(far.name)
+
+    monkeypatch.setattr(scribe_cli, "transcribe", linked_during_the_app)
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is APP" in result.output
+    assert len(transcribed) == 2
+    assert far.read_bytes() == said
+
+
 def test_call_finish_after_a_move_skips_on_the_published_mic_stems_merged_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

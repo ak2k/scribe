@@ -4352,7 +4352,8 @@ def call_finish_command(
     with nothing done, when another publish holds the lock. Exits 2 before any
     step, a call that would exit 0 at once included, when a transcript, the merged
     file, or the merged markdown and turns file it would write is a directory, a
-    stem, or another's path. A publish that fails
+    stem, or another's path, and before the merge when one has become so while the
+    stems were transcribed. A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
     With SCRIBE_VOICES_DIR set, voices apply then runs on the turns, and its failure does not
@@ -4392,27 +4393,8 @@ def call_finish_command(
     except (OSError, ValueError):
         skip = False
     # Planned before the transcribes, which are paid for, and on a call already merged
-    # too, so a stem at an output path is refused either way. A mic with no name has
-    # no outputs: its transcribe reports it before any upload. An app with no name
-    # has no transcript, but the mic's outputs are still checked.
-    if mic_path.name:
-        outputs = {"the mic transcript": mic_path.with_suffix(".transcript.json")}
-        if app_path.name:
-            outputs["the app transcript"] = app_path.with_suffix(".transcript.json")
-        outputs |= {
-            "the merged transcript": mic_path.with_suffix(".merged.json"),
-            "the merged markdown": mic_path.with_suffix(".merged.md"),
-            "the turns file": mic_path.with_suffix(".merged.turns.json"),
-        }
-        try:
-            plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})
-        except AppError as exc:
-            _fail(exc)
-        # A link the plan cannot follow is no reason to stop a merged call, which
-        # writes nothing.
-        except OSError:
-            if not skip:
-                raise
+    # too, so a stem at an output path is refused either way.
+    _plan_call_outputs(mic_path, app_path, merged=skip)
     if skip:
         typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
         return
@@ -4430,6 +4412,8 @@ def call_finish_command(
     if mic_before is None or _fingerprint(mic_path) != mic_before:
         typer.echo(f"scribe: {mic_path} changed while it was transcribed; nothing merged", err=True)
         raise typer.Exit(1)
+    # A link made at an output during the transcribes would have the merge or turns write a stem.
+    _plan_call_outputs(mic_path, app_path, merged=False)
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
     if note is not None:
@@ -4439,6 +4423,33 @@ def call_finish_command(
     # its words, so a redo renders it again; one that is absent is not created.
     formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
     _turns_and_voices(mic_path, formats=formats)
+
+
+def _plan_call_outputs(mic_path: Path, app_path: Path, *, merged: bool) -> None:
+    """Exit 2 when an output of call-finish is a directory, a stem, or another output's path.
+
+    A mic with no name has no outputs: its transcribe reports it before any upload. An
+    app with no name has no transcript, but the mic's outputs are still checked.
+    """
+    if not mic_path.name:
+        return
+    outputs = {"the mic transcript": mic_path.with_suffix(".transcript.json")}
+    if app_path.name:
+        outputs["the app transcript"] = app_path.with_suffix(".transcript.json")
+    outputs |= {
+        "the merged transcript": mic_path.with_suffix(".merged.json"),
+        "the merged markdown": mic_path.with_suffix(".merged.md"),
+        "the turns file": mic_path.with_suffix(".merged.turns.json"),
+    }
+    try:
+        plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})
+    except AppError as exc:
+        _fail(exc)
+    # A link the plan cannot follow is no reason to stop a merged call, which
+    # writes nothing.
+    except OSError:
+        if not merged:
+            raise
 
 
 def _turns_and_voices(mic_path: Path, **given: object) -> None:
