@@ -3693,6 +3693,129 @@ def _refuse_held_name(stored: VoicesFile, target: Path, who: str) -> None:
             )
 
 
+def _enrolled_file(
+    folder: Path,
+    locked: int,
+    stored: VoicesFile,
+    target: Path,
+    record: VoicesSpeaker,
+    who: str,
+    found: Sequence[tuple[str, VoiceEntry]],
+) -> str:
+    """Return the library file name of `who`'s entry of `record`, written unless one is held."""
+    label = record.label
+    vector = record.centroid
+    if vector is None:
+        raise InputValidationError(f"{label} has no stored voice in {target}")
+    source = VoiceSource(
+        transcript=target.name,
+        audio_sha256=stored.audio.sha256,
+        label=label,
+        intervals=record.intervals,
+    )
+    entry = VoiceEntry(
+        schema_version=1,
+        name=who,
+        kind="named",
+        model=stored.model,
+        package=stored.package,
+        dimension=stored.dimension,
+        vector=vector,
+        seconds=record.seconds,
+        segments=record.segments,
+        source=source,
+        enrolled_at=now(),
+        host=this_host(),
+    )
+    # An earlier run's entry is kept, never rewritten, though it or the transcript
+    # was renamed since: when, where and from which file it was written may differ.
+    written = {"enrolled_at": True, "host": True, "source": {"transcript": True}}
+    file_name = next(
+        (
+            each
+            for each, held in found
+            if is_entry_name(each)
+            and held.model_dump(exclude=written) == entry.model_dump(exclude=written)
+        ),
+        None,
+    )
+    if file_name is None:
+        file_name, wrote = write_entry(folder, entry, dir_fd=locked)
+        # Anything else at the name would leave the cleared centroid with no readable copy.
+        if not wrote:
+            raise InputValidationError(
+                f"{folder / file_name} exists and is no entry of {who} from {label} "
+                "of this recording; nothing was changed"
+            )
+    return file_name
+
+
+def _refuse_library_clash(
+    found: Sequence[tuple[str, VoiceEntry]],
+    stored: VoicesFile,
+    record: VoicesSpeaker,
+    who: str,
+    was: str | None,
+) -> None:
+    """Refuse `who` for `record` when the library's entries clash with it.
+
+    `was` is the name a match gave the record: its entries hold the voice it matched.
+    """
+    if any(held.kind == "self" and fold(held.name) == fold(who) for _, held in found):
+        raise InputValidationError(f"{who} is the name of a self entry")
+    for _, held in found:
+        if fold(held.name) != fold(who):
+            if was is not None and fold(held.name) == fold(was):
+                continue
+            # A run stopped before its voices file write leaves the centroid stored.
+            if held.model == stored.model and held.vector == record.centroid:
+                raise InputValidationError(f"{record.label} is already enrolled as {held.name}")
+            continue
+        if unicodedata.normalize("NFC", held.name) != who:
+            raise InputValidationError(f"{who} differs from the library's {held.name} only in case")
+        if held.source.audio_sha256 == stored.audio.sha256 and held.source.label != record.label:
+            raise InputValidationError(f"{who} already has an entry from this recording")
+
+
+def _matched_name(record: VoicesSpeaker) -> str | None:
+    """Return the name a match gave `record`, which then holds no voice; None otherwise."""
+    named = record.named
+    if record.centroid is not None or named is None:
+        return None
+    match named.by:
+        case "matched":
+            return named.name
+        case "enrolled":
+            return None
+        case _:
+            assert_never(named.by)
+
+
+def _reembedded(source: Source, turns: Path, record: VoicesSpeaker) -> VoicesSpeaker:
+    """Return `record`'s label with its stored intervals embedded again, in one worker run.
+
+    Raises:
+        InputValidationError: The recording is gone or changed, or the voice is thin.
+    """
+    audio, sha256 = _scan_audio(source, turns)
+    heard = _embed_private(audio, sha256, record.intervals)
+    again = speaker_record(record.label, record.intervals, heard.embeddings)
+    if again.centroid is None:
+        raise InputValidationError(f"{record.label} is thin")
+    return again
+
+
+def _corrected_turns(loaded: Transcript, stored: VoicesFile, current: VoicesFile) -> Transcript:
+    """Return `loaded`, as `current`'s names render the turns `stored`'s names rendered."""
+    back = rendered_labels(stored, loaded.turns)
+    scanned = [
+        turn.model_copy(update={"speaker": back.get(turn.speaker, turn.speaker)})
+        for turn in loaded.turns
+    ]
+    unrendered = loaded.model_copy(update={"turns": scanned})
+    return render(unrendered, current) or unrendered
+
+
 @voices_app.command(name="name")
 def voices_name(
     transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
@@ -3700,6 +3823,9 @@ def voices_name(
     person: str = typer.Argument(..., help="Who the speaker is."),
 ) -> None:
     """Enroll one speaker's stored voice as PERSON, then clear it from the voices file.
+
+    A label a match named holds no voice: its intervals are embedded again, and the
+    turns and markdown are rendered with PERSON.
 
     Run again after a failure between the two writes, it keeps the entry written
     and finishes the voices file.
@@ -3720,70 +3846,38 @@ def voices_name(
             if scope is None or scope.source.sha256 != stored.audio.sha256:
                 raise InputValidationError(f"{target} is of other audio than {turns}")
             record = next((each for each in stored.speakers if each.label == label), None)
-            if record is None or record.centroid is None:
+            was = None if record is None else _matched_name(record)
+            if record is None or (record.centroid is None and was is None):
                 raise InputValidationError(f"{label} has no stored voice in {target}")
             _refuse_held_name(stored, target, who)
+            markdown = companion(transcript, ".md")
+            matched = record.match
+            if was is not None:
+                # A name a match gave holds no voice: embed its stored intervals again.
+                _refuse_special("the markdown", markdown)
+                _refuse_special("turns.json", turns)
+                record = _reembedded(scope.source, turns, record)
             found = _library_entries(folder)
-            if any(held.kind == "self" and fold(held.name) == fold(who) for _, held in found):
-                raise InputValidationError(f"{who} is the name of a self entry")
-            for _, held in found:
-                if fold(held.name) != fold(who):
-                    # A run stopped before its voices file write leaves the centroid stored.
-                    if held.model == stored.model and held.vector == record.centroid:
-                        raise InputValidationError(f"{label} is already enrolled as {held.name}")
-                    continue
-                if unicodedata.normalize("NFC", held.name) != who:
-                    raise InputValidationError(
-                        f"{who} differs from the library's {held.name} only in case"
-                    )
-                if held.source.audio_sha256 == stored.audio.sha256 and held.source.label != label:
-                    raise InputValidationError(f"{who} already has an entry from this recording")
-            source = VoiceSource(
-                transcript=target.name,
-                audio_sha256=stored.audio.sha256,
-                label=label,
-                intervals=record.intervals,
-            )
-            entry = VoiceEntry(
-                schema_version=1,
-                name=who,
-                kind="named",
-                model=stored.model,
-                package=stored.package,
-                dimension=stored.dimension,
-                vector=record.centroid,
-                seconds=record.seconds,
-                segments=record.segments,
-                source=source,
-                enrolled_at=now(),
-                host=this_host(),
-            )
-            # An earlier run's entry is kept, never rewritten, though it or the transcript
-            # was renamed since: when, where and from which file it was written may differ.
-            written = {"enrolled_at": True, "host": True, "source": {"transcript": True}}
-            file_name = next(
-                (
-                    each
-                    for each, held in found
-                    if is_entry_name(each)
-                    and held.model_dump(exclude=written) == entry.model_dump(exclude=written)
-                ),
-                None,
-            )
-            if file_name is None:
-                file_name, wrote = write_entry(folder, entry, dir_fd=locked)
-                # Anything else at the name would leave the cleared centroid with no readable copy.
-                if not wrote:
-                    raise InputValidationError(
-                        f"{folder / file_name} exists and is no entry of {who} from {label} "
-                        "of this recording; nothing was changed"
-                    )
+            _refuse_library_clash(found, stored, record, who, was)
+            file_name = _enrolled_file(folder, locked, stored, target, record, who, found)
             named = VoicesNamed(name=who, by="enrolled", entry=file_name)
+            # A corrected name keeps how it was scored, now as an enrolled name.
+            match = (
+                matched.model_copy(update={"decision": "enrolled", "name": who})
+                if was is not None and matched is not None
+                else None
+            )
             cleared = record.model_copy(
-                update={"centroid": None, "reason": "named", "named": named, "match": None}
+                update={"centroid": None, "reason": "named", "named": named, "match": match}
             )
             speakers = [cleared if each.label == label else each for each in stored.speakers]
-            _rewrite_voices(target, stored.model_copy(update={"speakers": speakers}))
+            current = stored.model_copy(update={"speakers": speakers})
+            _rewrite_voices(target, current)
+            if was is not None:
+                shown = _corrected_turns(loaded, stored, current)
+                # The markdown first, in apply's order.
+                _write_artifact(markdown, to_markdown(shown))
+                _write_artifact(turns, shown.model_dump_json(indent=2) + "\n")
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
     spoken = f"{record.segments} segments, {record.seconds:.1f} s"
