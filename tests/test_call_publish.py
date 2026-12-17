@@ -3888,6 +3888,52 @@ def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_repl
     assert len(transcribed) == 4
 
 
+def test_call_sweep_renders_the_captions_of_a_redone_merge_whose_turns_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    # Captions a `turns --format srt --format vtt` run wrote from the old merge.
+    captions = [mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")]
+    for caption in captions:
+        caption.write_text("ORIGINAL")
+    suffixes = {"json": ".turns.json", "md": ".md", "srt": ".srt", "vtt": ".vtt"}
+
+    def fails(input_path: Path, formats: Sequence[str] = ("json", "md")) -> None:
+        raise typer.Exit(1)
+
+    def turns(input_path: Path, formats: Sequence[str] = ("json", "md")) -> None:
+        words = " ".join(word.text for word in Transcript.load(input_path).words)
+        for suffix in (*(suffixes[str(written)] for written in formats), ".speakers.json"):
+            input_path.with_name(f"{input_path.stem}{suffix}").write_text(words)
+
+    monkeypatch.setattr(scribe_cli, "turns", fails)
+
+    cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    # The merge was built from the corrected mic; its turns step failed, so the captions stay.
+    assert len(transcribed) == 4
+    assert [caption.read_text() for caption in captions] == ["ORIGINAL", "ORIGINAL"]
+    monkeypatch.setattr(scribe_cli, "turns", turns)
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert [caption.read_text() for caption in captions] == ["CORRECTED", "CORRECTED"]
+    assert len(transcribed) == 4
+    readme = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
+    assert (
+        "A sweep that runs `turns` on a merge `call-finish` left undone renders those captions"
+        " again the same way." in readme
+    )
+    sweep = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
+    assert (
+        "turns runs on that merged.json, and renders again the srt and vtt captions that are"
+        " beside it" in sweep
+    )
+
+
 @pytest.mark.parametrize("link", ["to-the-held-mic", "to-the-receipt", "to-the-sidecar", "hard"])
 def test_call_sweep_renders_no_caption_that_links_to_a_held_recording_or_a_publish_record(
     tmp_path: Path,
