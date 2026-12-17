@@ -4049,8 +4049,38 @@ def _still_current(path: Path, stored: VoicesFile, cleared: VoicesFile) -> Voice
     return cleared.model_copy(update={"turns_fingerprint": fingerprint})
 
 
+def _refuse_amiss(
+    path: Path, loaded: Transcript, outputs: Mapping[str, Path], folders: Collection[Path]
+) -> None:
+    """Refuse a write to `outputs` that lands amiss.
+
+    Amiss is on a recording, a pipe, or through a link into the library or one of `folders`,
+    where the other calls' files and every entry, a missing one too, are.
+    """
+    library = library_dir(os.environ)
+    held = {f"the library file {each}": each for each in library_files(library)}
+    plan_outputs(
+        {"the voices file": path, **outputs}, {**_recordings(outputs["turns.json"], loaded), **held}
+    )
+    locked = _HELD_LIBRARY.get()
+    shut = [each.stat() for each in (library, *folders)]
+    shut += [] if locked is None else [os.fstat(locked)]
+    for label, target in outputs.items():
+        _refuse_special(label, target)
+        # A destination that cannot be found takes no write.
+        with suppress(OSError):
+            landed = _destination(target)
+            parent = landed.parent.stat()
+            if target.is_symlink() and any(
+                (parent.st_dev, parent.st_ino) == (each.st_dev, each.st_ino) for each in shut
+            ):
+                raise InputValidationError(
+                    f"{label} {target} links into the library or a folder forget reads: {landed}"
+                )
+
+
 def _unrendered(
-    path: Path, stored: VoicesFile, kept: VoicesFile
+    path: Path, stored: VoicesFile, kept: VoicesFile, folders: Collection[Path]
 ) -> tuple[VoicesFile, dict[Path, str]]:
     """Return `kept` and each output beside `path` that it changes, with its text, markdown first.
 
@@ -4060,7 +4090,8 @@ def _unrendered(
     not read or are not the ones `stored` was scanned from, or `kept` leaves them as they are.
 
     Raises:
-        InputValidationError: An output is a recording, a library file, a link loop or a pipe.
+        InputValidationError: An output is a recording, a library file, a link loop, a pipe, or
+            a link into the library or one of `folders`.
     """
     try:
         turns_path = companion(path, ".turns.json")
@@ -4073,13 +4104,7 @@ def _unrendered(
     if shown == loaded:
         return kept, {}
     outputs = {"turns.json": turns_path, "the markdown": companion(turns_path, ".md")}
-    # The refusals apply makes before it writes the same two outputs.
-    library = {f"the library file {held}": held for held in library_files(library_dir(os.environ))}
-    plan_outputs(
-        {"the voices file": path, **outputs}, {**_recordings(turns_path, loaded), **library}
-    )
-    for label, target in outputs.items():
-        _refuse_special(label, target)
+    _refuse_amiss(path, loaded, outputs, folders)
     # The markdown first, in apply's order.
     fingerprint = turns_fingerprint(shown.turns, rendered_labels(kept, shown.turns))
     return kept.model_copy(update={"turns_fingerprint": fingerprint}), {
@@ -4108,6 +4133,7 @@ def _clear_centroids(
             still finds what it would clear.
     """
     cleared = 0
+    folders = {path.parent for path in files}
     # Links last: one to a file cleared before it then needs no rewrite, which a link refuses.
     for path in sorted(files, key=Path.is_symlink):
         data = read_regular_bytes(path, "the voices file")
@@ -4136,7 +4162,7 @@ def _clear_centroids(
         if changed:
             kept = _still_current(path, stored, stored.model_copy(update={"speakers": speakers}))
             # Before any write: a refused output leaves the call as it was.
-            kept, unrendered = _unrendered(path, stored, kept)
+            kept, unrendered = _unrendered(path, stored, kept, folders)
             try:
                 # The voices file last: until it is written, a rerun finds the name to clear
                 # and writes the outputs again.

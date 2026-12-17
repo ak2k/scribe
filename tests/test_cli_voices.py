@@ -5372,6 +5372,85 @@ def test_forget_refuses_a_markdown_that_is_a_pipe_and_leaves_its_call_as_it_was(
     assert [path.read_bytes() for path in (voices_path(target), target)] == kept
 
 
+def _rendered_call4(calls: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Return call4's turns, three speakers, its Speaker 1 rendered as Bob by apply."""
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    swap(monkeypatch, hearing([axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    return target
+
+
+@pytest.mark.parametrize("linked", ["call2.voices.json", "call2.turns.json", "call2.mp3"])
+def test_forget_refuses_a_markdown_that_links_to_another_calls_file_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    # No voice of Bob's: the forget leaves call2's files as they are.
+    scanned(calls, "call2", [axis(9), axis(8)], monkeypatch)
+    target = _rendered_call4(calls, monkeypatch)
+    other = calls / linked
+    held = other.read_bytes()
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(other.name)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} links into the library or a folder" in forgot.output
+    assert other.read_bytes() == held
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
+def test_forget_refuses_a_markdown_that_links_to_a_library_conflict_copy_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    # A sync client's copy can be the only file left of Carol's entry.
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    copy.write_text('{"name": "Carol"}\n', encoding="utf-8")
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(copy)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} links into the library or a folder" in forgot.output
+    assert copy.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
+def test_forget_refuses_a_markdown_that_links_to_a_missing_self_entry_and_creates_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage_call(calls, "call", 1)
+    swap(monkeypatch, hearing([axis(5), axis(0)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    assert "Bob" in {turn.speaker for turn in Transcript.load(target).turns}
+    # Gone from the library, its name is still the voices file's self entry.
+    entry = voices / mic_entry_name(calls, "self")
+    entry.unlink()
+    markdown = target.with_name("call.md")
+    markdown.unlink()
+    markdown.symlink_to(entry)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} links into the library or a folder" in forgot.output
+    assert not entry.exists()
+
+
 def test_readme_says_apply_holds_the_library_lock() -> None:
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())
