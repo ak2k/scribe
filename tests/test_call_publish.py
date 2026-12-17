@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -2085,6 +2086,83 @@ def test_call_finish_refuses_a_link_into_a_held_folder_it_cannot_search_after_th
     assert f"the turns file {alias} is the held MIC" in result.output
     assert calls == []
     assert held.read_bytes() == body
+
+
+class _ReadOnly[K, V](Mapping[K, V]):
+    """A mapping that is not a dict, which the output plan's signature accepts."""
+
+    def __init__(self, items: Mapping[K, V]) -> None:
+        self._items = dict(items)
+
+    @override
+    def __getitem__(self, key: K) -> V:
+        return self._items[key]
+
+    @override
+    def __iter__(self) -> Iterator[K]:
+        return iter(self._items)
+
+    @override
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+def test_call_finish_plans_against_held_paths_given_as_mappings_that_are_not_dicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    failing: list[Path] = []
+    publish = call_publish.publish
+
+    def publish_then_fail(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        found = publish(*args, **kwargs)
+        failing.append(held)
+        return found
+
+    stat = Path.stat
+
+    def stat_failing_at_held(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # The held MIC is unreadable and the held APP is kept, so each map holds a path.
+        if self in failing:
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    plan = scribe_cli._plan_call_outputs  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def plan_read_only(
+        mic_path: Path,
+        app_path: Path,
+        *,
+        merged: bool,
+        held: Mapping[str, Path],
+        unreadable: Mapping[str, Path],
+        files: Mapping[tuple[int, int], str],
+    ) -> None:
+        plan(
+            mic_path,
+            app_path,
+            merged=merged,
+            held=_ReadOnly(held),
+            unreadable=_ReadOnly(unreadable),
+            files=_ReadOnly(files),
+        )
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_fail)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_held)
+    monkeypatch.setattr(scribe_cli, "_plan_call_outputs", plan_read_only)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert calls == []
 
 
 @pytest.mark.parametrize("turns_file", [True, False], ids=["link", "dangling-link"])
