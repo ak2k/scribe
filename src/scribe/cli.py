@@ -4381,10 +4381,11 @@ def call_finish_command(
 
     configure()
     # A publish holds each moved source under `published/` beside it, a recording that the
-    # outputs, named after the published stems, must not reach through a link.
+    # outputs, named after the published stems, must not reach through a link. The file
+    # each source is now tells that recording from another file under its held name.
     held = {
-        "the held MIC": mic_path.parent / call_publish.HELD / mic_path.name,
-        "the held APP": app_path.parent / call_publish.HELD / app_path.name,
+        "the held MIC": (mic_path.parent / call_publish.HELD / mic_path.name, _file_id(mic_path)),
+        "the held APP": (app_path.parent / call_publish.HELD / app_path.name, _file_id(app_path)),
     }
     try:
         mic_path, app_path = call_publish.publish(mic_path, app_path, to)
@@ -4395,14 +4396,6 @@ def call_finish_command(
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
-    # A source still in place was not held: the publish keeps one whose held name another
-    # file already has, and that file is no original of this call.
-    held = {
-        label: path
-        for label, path in held.items()
-        # DIVERGE: os.path.lexists answers False where Path.exists would raise.
-        if not os.path.lexists(path.parent.parent / path.name)
-    }
     try:
         # Only a file is a merge's output; anything else there is refused below.
         skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
@@ -4444,11 +4437,12 @@ def call_finish_command(
 
 
 def _plan_call_outputs(
-    mic_path: Path, app_path: Path, *, merged: bool, held: Mapping[str, Path]
+    mic_path: Path, app_path: Path, *, merged: bool, held: Mapping[str, tuple[Path, _FileId | None]]
 ) -> None:
     """Exit 2 when an output of call-finish is a directory, a stem, a held stem or another output.
 
-    `held` names the originals a publish keeps under `published/` beside the sources.
+    `held` names the paths a publish holds the sources at under `published/`, each with the
+    file its source was before the publish.
 
     A mic with no name has no outputs: its transcribe reports it before any upload. An
     app with no name has no transcript, but the mic's outputs are still checked. A
@@ -4483,22 +4477,29 @@ def _plan_call_outputs(
             raise
 
 
-def _held_inputs(held: Mapping[str, Path]) -> dict[str, Path]:
-    """Keep each held path that exists or is absent; drop one that cannot be looked up.
+def _held_inputs(held: Mapping[str, tuple[Path, _FileId | None]]) -> dict[str, Path]:
+    """Keep each held path that is the file its source was before the publish.
 
-    A link loop or a folder that cannot be searched is no place a publish can hold a source,
-    and the plan would stop the call on it with an error that refuses nothing.
+    The publish keeps a source whose held name another file has, a source gone before it
+    holds nothing, and a held path that cannot be looked up, such as a link loop, holds no file.
     """
-    kept: dict[str, Path] = {}
-    for label, path in held.items():
-        try:
-            path.stat()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            continue
-        kept[label] = path
-    return kept
+    return {
+        label: path
+        for label, (path, source) in held.items()
+        if source is not None and _file_id(path) == source
+    }
+
+
+type _FileId = tuple[int, int]
+
+
+def _file_id(path: Path) -> _FileId | None:
+    """Return the device and inode of the file at `path`, or None when it cannot be looked up."""
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
 
 
 def _turns_and_voices(mic_path: Path, **given: object) -> None:

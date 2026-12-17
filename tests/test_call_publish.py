@@ -1563,18 +1563,16 @@ def test_call_finish_runs_a_call_whose_held_path_cannot_be_looked_up(
     mic, far = recorded(tmp_path / "rec")
     out = tmp_path / "Calls"
     out.mkdir()
-    # Published before, so the sources are gone and their held paths are the plan's inputs.
-    publish(mic, far, out, run=ffprobe())
+    # The publish cannot hold a source here, so it keeps both and the plan looks each up.
     published = mic.parent / "published"
     match held:
         case "looped":
-            (published / mic.name).unlink()
+            published.mkdir()
             (published / mic.name).symlink_to(mic.name)
         case "folder-looped":
-            published.rename(published.with_name("aside"))
             published.symlink_to(published.name)
         case "unsearchable":
-            published.chmod(0o600)
+            published.mkdir(mode=0o600)
             # An output that exists has the plan look the held path up.
             (out / mic.with_suffix(".transcript.json").name).write_text("{}")
         case _:
@@ -1616,6 +1614,71 @@ def test_call_finish_runs_a_call_whose_publish_kept_the_source_beside_a_link_at_
     assert result.exit_code == 0, result.output
     assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
     assert mic.exists()
+
+
+@pytest.mark.parametrize("unlink", ["failed", "recreated"])
+def test_call_finish_refuses_a_link_to_a_held_original_whose_source_name_still_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unlink: Literal["failed", "recreated"]
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    before = far.read_bytes()
+    real = Path.unlink
+
+    # The publish links the source at its held name, then removes the source.
+    def unlink_far(self: Path, *, missing_ok: bool = False) -> None:
+        if self != far:
+            real(self, missing_ok=missing_ok)
+            return
+        match unlink:
+            case "failed":
+                raise PermissionError(1, "Operation not permitted")
+            case "recreated":
+                real(self)
+                self.write_bytes(b"the next recording")
+            case _:
+                assert_never(unlink)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", unlink_far)
+        result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {out / alias.name} is the held APP" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
+@pytest.mark.parametrize("turns_file", [True, False], ids=["link", "dangling-link"])
+def test_call_finish_skips_a_merged_call_whose_gone_app_has_another_file_at_its_held_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns_file: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    os.utime(merged, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+    turns = mic.with_suffix(".merged.turns.json")
+    if turns_file:
+        turns.write_text("{}")
+    taken = far.parent / "published" / far.name
+    taken.parent.mkdir()
+    taken.symlink_to(turns)
+    # A source gone before the call is held by no publish of it.
+    far.unlink()
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert f"scribe: skip: {mic} is already merged" in result.output
+    assert calls == []
 
 
 @pytest.mark.parametrize("link", ["hard", "sym"])
