@@ -4468,6 +4468,63 @@ def test_name_refuses_a_person_another_record_of_the_file_holds_by_a_match(
     assert close(speakers_of(target)["Speaker 2"]["centroid"], axis(9))
 
 
+def test_name_on_a_matched_label_reembeds_it_and_corrects_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    fake = hearing([axis(0), axis(9)])
+    swap(monkeypatch, fake)
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    # At the base: exit 2, Speaker 1 has no stored voice.
+    assert result.exit_code == 0, result.output
+    # One embed-only worker run, after its ffmpeg decode.
+    assert [Path(call[0]).name for call in fake.calls] == ["ffmpeg", "uvx"]
+    stored = speakers_of(target)["Speaker 1"]
+    named = cast("dict[str, object]", stored["named"])
+    assert (named["name"], named["by"]) == ("Dan", "enrolled")
+    assert stored["centroid"] is None
+    dans = [made for made in entries(voices) if made["name"] == "Dan"]
+    assert len(dans) == 1
+    assert close(dans[0]["vector"], axis(0))
+    md = target.with_name("call4.md").read_text(encoding="utf-8")
+    shown = {line.split("**")[1] for line in md.splitlines() if line.startswith("**")}
+    assert shown == {"Dan", "Speaker 2"}
+    rendered = Transcript.load(target)
+    assert {turn.speaker for turn in rendered.turns} == {"Dan", "Speaker 2"}
+    decision = cast("dict[str, object]", stored["match"])
+    assert (decision["decision"], decision["name"]) == ("enrolled", "Dan")
+    assert runner.invoke(app, ["voices", "show", str(target)]).exit_code == 0
+
+
+def test_name_on_a_matched_label_refuses_a_voice_that_embeds_thin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    held = sorted(path.name for path in voices.iterdir())
+    before = (voices_path(target).read_bytes(), target.read_bytes())
+    silent = FakeWorker(lambda intervals: answer(intervals, embeddings=[None] * len(intervals)))
+    swap(monkeypatch, silent)
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2
+    assert "scribe: Speaker 1 is thin" in result.output
+    assert sorted(path.name for path in voices.iterdir()) == held
+    assert (voices_path(target).read_bytes(), target.read_bytes()) == before
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool
