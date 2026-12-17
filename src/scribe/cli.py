@@ -1392,10 +1392,17 @@ _HELD_ORIGINALS: ContextVar[Mapping[_FileId, str] | None] = ContextVar(
 )
 
 
-def _refuse_held(path: Path, target: Path) -> None:
-    """Refuse a write at `path` whose file, `target`, is an original call-finish holds."""
+def _refuse_held(path: Path, target: Path | None = None) -> None:
+    """Refuse a write at `path` whose file, `target` or else the one `path` leads to, is held.
+
+    Only call-finish holds originals. `path` is followed as a write follows it, so a link loop
+    there leads to no file.
+    """
     held = _HELD_ORIGINALS.get()
-    if held and (found := _file_id(target)) is not None and found in held:
+    if not held:
+        return
+    found = _file_id(path if target is None else target)
+    if found is not None and found in held:
         raise InputValidationError(f"{path} is {held[found]}")
 
 
@@ -1663,7 +1670,7 @@ def _write_artifact(path: Path, text: str) -> None:
         if existing is not None:
             temporary.chmod(stat.S_IMODE(existing.st_mode))
         # Looked at again: a link made at `path` during the write names a held original.
-        _refuse_held(path, path.resolve())
+        _refuse_held(path)
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
@@ -2150,7 +2157,7 @@ def _write_whole(text: str, path: Path) -> int | None:
         # Looked at again: a FIFO put at the path during the write takes the transcript.
         special = _open_special(target)
         if special is None:
-            _refuse_held(path, path.resolve())
+            _refuse_held(path)
             temporary.replace(target)
         return special
     finally:

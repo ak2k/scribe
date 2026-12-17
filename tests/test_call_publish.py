@@ -1717,6 +1717,60 @@ def test_call_finish_pick_keeps_the_held_app_linked_during_the_pick(
     assert f"{alias} is the held APP" in result.output
 
 
+def test_turns_outside_call_finish_writes_an_output_made_a_link_loop_during_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "transcript_two_speakers.json"
+    staged = tmp_path / fixture.name
+    staged.write_bytes(fixture.read_bytes())
+    output = staged.with_suffix(".turns.json")
+    output.write_text("{}\n", encoding="utf-8")
+    real = scribe_cli._same_access  # pyright: ignore[reportPrivateUsage]  # the hook in the write
+
+    def same_access(descriptor: int, existing: os.stat_result, target: Path) -> bool:
+        answer = real(descriptor, existing, target)
+        # Once the text is written, before the rename.
+        if not output.is_symlink():
+            output.unlink()
+            output.symlink_to(output.name)
+        return answer
+
+    monkeypatch.setattr(scribe_cli, "_same_access", same_access)
+
+    result = cli.invoke(app, ["turns", "--no-llm-speakers", "--no-audio-speakers", str(staged)])
+
+    assert result.exit_code == 0, result.output
+    assert not output.is_symlink()
+    assert json.loads(output.read_text(encoding="utf-8"))["turns"]
+
+
+def test_transcribe_outside_call_finish_writes_out_made_a_link_loop_during_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(b"pretend this is audio")
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text("old\n", encoding="utf-8")
+    out = tmp_path / "out.json"
+    out.symlink_to(elsewhere)
+    real = scribe_cli._open_special  # pyright: ignore[reportPrivateUsage]  # the hook in the write
+
+    def open_special(path: Path) -> int | None:
+        # Looked at once the text is written, before the rename.
+        if path == elsewhere and out.readlink() == elsewhere:
+            out.unlink()
+            out.symlink_to(out.name)
+        return real(path)
+
+    monkeypatch.setattr(scribe_cli, "_open_special", open_special)
+    _cross_checked(monkeypatch, lambda _audio: None)
+
+    result = cli.invoke(app, ["transcribe", str(audio), "--out", str(out), "--no-cross-check"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(elsewhere.read_text(encoding="utf-8"))["text"] == "hello there"
+
+
 @pytest.mark.parametrize("side", ["MIC", "APP"])
 @pytest.mark.parametrize("output", [".merged.json", ".merged.md"])
 def test_call_finish_refuses_a_link_to_either_held_original_at_a_merge_output_before_any_step(
