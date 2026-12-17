@@ -4168,6 +4168,49 @@ def test_call_sweep_runs_no_turns_on_a_call_whose_turns_file_is_its_mic_or_app_s
     assert f"{alias} is {who}" in result.output
 
 
+@pytest.mark.parametrize("fault", ["directory", "loop"])
+@pytest.mark.parametrize("side", ["mic", "app"])
+def test_call_sweep_runs_turns_on_a_merged_call_past_a_fault_at_a_transcript_path_it_never_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    side: Literal["mic", "app"],
+    fault: Literal["directory", "loop"],
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    published = time.time_ns() - 600 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    # A finish whose turns step did not run leaves a done merge and no markdown.
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    _steps(monkeypatch, "turns")
+    assert cli.invoke(app, ["call-finish", str(mic), str(far)]).exit_code == 0
+    match side:
+        case "mic":
+            transcript = mic.with_suffix(".transcript.json")
+        case "app":
+            transcript = far.with_suffix(".transcript.json")
+        case _:
+            assert_never(side)
+    transcript.unlink()
+    match fault:
+        case "directory":
+            transcript.mkdir()
+        case "loop":
+            transcript.symlink_to(transcript.name)
+        case _:
+            assert_never(fault)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args["input_path"]) for name, args in calls] == [
+        ("turns", mic.with_suffix(".merged.json"))
+    ], result.output
+
+
 def test_call_sweep_deletes_the_held_originals_only_once_drive_confirms_both_stems(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

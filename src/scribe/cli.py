@@ -4350,10 +4350,11 @@ def call_finish_command(
     one the file was built from: its sha256 is the one in the file's mic track, or, when
     the file has none, its md5 is the receipt's). Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
-    step, a call that would exit 0 at once included, when a transcript, the merged
-    file, or the merged markdown and turns file it would write is a directory, a
-    stem, or another's path, and before the merge when one has become so while the
-    stems were transcribed. A publish that fails
+    step when a transcript, the merged file, or the merged markdown and turns file
+    it would write is a directory, a stem, or another's path, and before the merge
+    when one has become so while the stems were transcribed. A call that would exit
+    0 at once exits 2 when its merged file, markdown or turns file is one of these.
+    A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
     With SCRIBE_VOICES_DIR set, voices apply then runs on the turns, and its failure does not
@@ -4429,13 +4430,16 @@ def _plan_call_outputs(mic_path: Path, app_path: Path, *, merged: bool) -> None:
     """Exit 2 when an output of call-finish is a directory, a stem, or another output's path.
 
     A mic with no name has no outputs: its transcribe reports it before any upload. An
-    app with no name has no transcript, but the mic's outputs are still checked.
+    app with no name has no transcript, but the mic's outputs are still checked. A
+    merged call writes no transcript, so its transcript paths are not checked.
     """
     if not mic_path.name:
         return
-    outputs = {"the mic transcript": mic_path.with_suffix(".transcript.json")}
-    if app_path.name:
-        outputs["the app transcript"] = app_path.with_suffix(".transcript.json")
+    outputs: dict[str, Path] = {}
+    if not merged:
+        outputs["the mic transcript"] = mic_path.with_suffix(".transcript.json")
+        if app_path.name:
+            outputs["the app transcript"] = app_path.with_suffix(".transcript.json")
     outputs |= {
         "the merged transcript": mic_path.with_suffix(".merged.json"),
         "the merged markdown": mic_path.with_suffix(".merged.md"),
