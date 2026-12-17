@@ -5626,6 +5626,41 @@ def test_forget_refuses_a_change_made_while_it_wrote_the_turns_and_keeps_the_cha
     assert path.read_bytes() == kept
 
 
+@pytest.mark.parametrize("stop", ["turns edited", "turns unwritable", "voices edited"])
+def test_forget_that_stops_after_it_wrote_an_output_puts_its_own_writes_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    markdown = target.with_name("call4.md")
+    path = voices_path(target)
+    shown = [markdown.read_bytes(), target.read_bytes()]
+    data = cast("dict[str, list[dict[str, int]]]", json.loads(path.read_bytes()))
+    data["speakers"][2]["segments"] += 1
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    # The turns change after the markdown is written, or cannot be written, or the voices
+    # file changes after both are.
+    def artifact_written(written: Path, text: str) -> None:
+        if written == target and stop == "turns unwritable":
+            raise PermissionError(f"{written}: Permission denied")
+        real_write(written, text)
+        if written == markdown and stop == "turns edited":
+            target.write_bytes(target.read_bytes().replace(b"Bob", b"Dana"))
+        elif written == target and stop == "voices edited":
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr("scribe.cli._write_artifact", artifact_written)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert markdown.read_bytes() == shown[0]
+    if stop != "turns edited":
+        assert target.read_bytes() == shown[1]
+
+
 def test_forget_unnamed_with_no_calibration_writes_no_enrolled_name_into_turns_or_md(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

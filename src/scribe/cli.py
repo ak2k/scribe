@@ -4142,6 +4142,22 @@ def _unrendered(
     )
 
 
+def _put_back(written: Mapping[Path, tuple[bytes | None, str]]) -> None:
+    """Return each file `written` names to the bytes it held, or remove it if it held none.
+
+    Only one that still holds the text this run wrote: a change made since is kept. One that
+    held text that is not UTF-8 is left.
+    """
+    for landed, (previous, text) in written.items():
+        with suppress(OSError, ValueError):
+            if landed.read_bytes() != text.encode():
+                continue
+            if previous is None:
+                landed.unlink()
+            else:
+                _write_artifact(landed, previous.decode())
+
+
 def _clear_centroids(
     files: Sequence[Path],
     folders: Collection[Path],
@@ -4197,12 +4213,18 @@ def _clear_centroids(
                 if alias.is_symlink() and alias.samefile(path):
                     _unrendered(alias, stored, kept, folders)
             kept, unrendered, check = _unrendered(path, stored, kept, folders)
+            written: dict[Path, tuple[bytes | None, str]] = {}
             try:
                 # The voices file last: until it is written, a rerun finds the name to clear
                 # and writes the outputs again.
                 for target, text in unrendered.items():
                     # Where the check found it lands: a link made since takes no write.
-                    _write_artifact(check()[target], text)
+                    landed = check()[target]
+                    previous = None
+                    with suppress(FileNotFoundError):
+                        previous = landed.read_bytes()
+                    written[landed] = previous, text
+                    _write_artifact(landed, text)
                 # A change made since would leave the outputs stale, or be undone.
                 for target, text in unrendered.items():
                     if read_regular_bytes(target, "the output") != text.encode():
@@ -4211,6 +4233,7 @@ def _clear_centroids(
                     raise InputValidationError(f"{path} changed while forget wrote it")
                 _rewrite_voices(path, kept)
             except (AppError, OSError) as exc:
+                _put_back(written)
                 raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc
             cleared += sum(old.centroid is not None for old in changed)
     return cleared
