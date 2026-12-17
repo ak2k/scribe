@@ -1602,6 +1602,40 @@ def test_call_finish_retry_with_the_receipt_holds_the_mic_when_the_held_app_cann
     assert held.read_bytes() == before
 
 
+@pytest.mark.parametrize("receipt", ["missing", "malformed", "folder", "no-call"])
+def test_call_finish_retry_runs_every_step_with_a_receipt_unreadable_or_naming_no_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    receipt: Literal["missing", "malformed", "folder", "no-call"],
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    published = publish(mic, far, out, run=ffprobe())
+    given = mic.parent / RECEIPT
+    match receipt:
+        case "missing":
+            given.unlink()
+        case "malformed":
+            given.write_text("{")
+        case "folder":
+            given.unlink()
+            given.mkdir()
+        case "no-call":
+            given = given.rename(given.with_name("receipt.json"))
+        case _:
+            assert_never(receipt)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(
+        app, ["call-finish", str(published[0]), str(published[1]), "--receipt", str(given)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
 # Private to cli: the writer under test, the refusal a real command ends with, and the call
 # call-finish makes of each step.
 _write_whole = scribe_cli._write_whole  # pyright: ignore[reportPrivateUsage]  # see above
