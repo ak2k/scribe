@@ -731,20 +731,25 @@ def held_by_receipt(receipt: Path) -> dict[Side, Path]:
 
     A side is found as reinstall finds it: a regular file named for the receipt's call whose
     md5 is the receipt's. A receipt that cannot be read or names no call, and a side with no
-    such file, add nothing. Nothing is changed.
+    such file or whose lookup fails, add nothing. Nothing is changed.
     """
     base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
     if base is None:
         return {}
     try:
         ticket = _read_receipt(receipt)
-        stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
-        found: dict[Side, Path] = {}
-        for side in SIDES:
-            if path := _held_original(receipt.parent / HELD, base, side, stems[side].md5):
-                found[side] = path
-    except (PublishError, OSError):
+    except PublishError:
         return {}
+    stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
+    found: dict[Side, Path] = {}
+    for side in SIDES:
+        # Each side on its own, so one that cannot be read does not drop the other.
+        try:
+            path = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
+        except (PublishError, OSError):
+            continue
+        if path is not None:
+            found[side] = path
     return found
 
 

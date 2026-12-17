@@ -1567,6 +1567,41 @@ def test_call_finish_retry_with_the_receipt_refuses_a_link_to_the_receipt_folder
     assert held.read_bytes() == before
 
 
+def test_call_finish_retry_with_the_receipt_holds_the_mic_when_the_held_app_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    published = publish(mic, far, out, run=ffprobe())
+    held = mic.parent / "published" / mic.name
+    alias = out / published[1].with_suffix(".transcript.json").name
+    alias.symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+    unreadable = far.parent / "published" / far.name
+    unreadable.chmod(0o000)
+    try:
+        result = cli.invoke(
+            app,
+            [
+                "call-finish",
+                str(published[0]),
+                str(published[1]),
+                "--receipt",
+                str(mic.parent / RECEIPT),
+            ],
+        )
+    finally:
+        unreadable.chmod(0o600)
+
+    assert result.exit_code == 2, result.output
+    assert "is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 # Private to cli: the writer under test, the refusal a real command ends with, and the call
 # call-finish makes of each step.
 _write_whole = scribe_cli._write_whole  # pyright: ignore[reportPrivateUsage]  # see above
