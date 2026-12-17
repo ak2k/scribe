@@ -4137,14 +4137,124 @@ def _still_current(path: Path, stored: VoicesFile, cleared: VoicesFile) -> Voice
     return cleared.model_copy(update={"turns_fingerprint": fingerprint})
 
 
+def _refuse_amiss(
+    path: Path,
+    stored: VoicesFile,
+    loaded: Transcript,
+    outputs: Mapping[str, Path],
+    folders: Collection[Path],
+) -> dict[Path, Path]:
+    """Refuse a write to `outputs` that lands amiss, or the turns or `path` changed since read.
+
+    Amiss is on a recording, a pipe, or through a link into the library or one of `folders`,
+    where the other calls' files and every entry, a missing one too, are. A change since
+    `loaded` and `stored` were read would be undone. Return the file each output lands on.
+    """
+    # Read first: a link made while they read is still looked at below.
+    if _read_turns(outputs["turns.json"]) != loaded:
+        raise InputValidationError(f"{outputs['turns.json']} changed while forget read it")
+    if _read_voices(path) != stored:
+        raise InputValidationError(f"{path} changed while forget read it")
+    library = library_dir(os.environ)
+    held = {f"the library file {each}": each for each in library_files(library)}
+    plan_outputs(
+        {"the voices file": path, **outputs}, {**_recordings(outputs["turns.json"], loaded), **held}
+    )
+    # Written last, it refuses a link: the outputs written before would show a name it keeps.
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise InputValidationError(f"the voices file {path} is not a regular file")
+    locked = _HELD_LIBRARY.get()
+    shut = [each.stat() for each in (library, *folders)]
+    shut += [] if locked is None else [os.fstat(locked)]
+    for label, target in outputs.items():
+        _refuse_special(label, target)
+        hop = target
+        # Each step: another call's own link out of its folder leads to its recording.
+        for _ in range(_MAX_LINKS):
+            if not hop.is_symlink():
+                break
+            hop = hop.parent / os.readlink(hop)  # noqa: PTH115 - Path.readlink drops a trailing "/"
+            # A step that cannot be found takes no write.
+            with suppress(OSError):
+                parent = hop.parent.stat()
+                if any((parent.st_dev, parent.st_ino) == (it.st_dev, it.st_ino) for it in shut):
+                    raise InputValidationError(
+                        f"{label} {target} links into the library or a folder forget reads: {hop}"
+                    )
+    return {target: _destination(target) for target in outputs.values()}
+
+
+def _unrendered(
+    path: Path, stored: VoicesFile, kept: VoicesFile, folders: Collection[Path]
+) -> tuple[VoicesFile, dict[Path, str], Callable[[], Mapping[Path, Path]]]:
+    """Return `kept`, each output beside `path` it changes with its text, and the outputs' check.
+
+    The markdown comes first, and each write runs the check, `_refuse_amiss`, before it and
+    goes to the file the check found it lands on. The turns that `stored` rendered take their
+    scanned labels again where `kept` renders no name for them; the names it still renders
+    stay, and `kept` takes the fingerprint of the turns so written, which is the scan's where
+    no name renders. No output where the turns do not read or are not the ones `stored` was
+    scanned from, or `kept` leaves them as they are.
+
+    Raises:
+        InputValidationError: `_refuse_amiss` refuses the writes.
+    """
+    try:
+        turns_path = companion(path, ".turns.json")
+        loaded = _read_turns(turns_path)
+    except AppError:
+        return kept, {}, dict
+    if not same_turns(stored, loaded.turns):
+        return kept, {}, dict
+    # Only a name the turns show is shown again: with no calibration, apply and name show none.
+    showing = set(rendered_labels(stored, loaded.turns).values())
+    speakers = [
+        each if each.label in showing else each.model_copy(update={"named": None})
+        for each in kept.speakers
+    ]
+    shown = _corrected_turns(loaded, stored, kept.model_copy(update={"speakers": speakers}))
+    if shown == loaded:
+        return kept, {}, dict
+    outputs = {"turns.json": turns_path, "the markdown": companion(turns_path, ".md")}
+    check = partial(_refuse_amiss, path, stored, loaded, outputs, folders)
+    check()
+    # The markdown first, in apply's order.
+    fingerprint = turns_fingerprint(shown.turns, rendered_labels(kept, shown.turns))
+    return (
+        kept.model_copy(update={"turns_fingerprint": fingerprint}),
+        {
+            outputs["the markdown"]: to_markdown(shown),
+            turns_path: shown.model_dump_json(indent=2) + "\n",
+        },
+        check,
+    )
+
+
+def _put_back(written: Mapping[Path, tuple[bytes | None, str]]) -> None:
+    """Return each file `written` names to the bytes it held, or remove it if it held none.
+
+    Only one that still holds the text this run wrote: a change made since is kept. One that
+    held text that is not UTF-8 is left.
+    """
+    for landed, (previous, text) in written.items():
+        with suppress(OSError, ValueError):
+            if landed.read_bytes() != text.encode():
+                continue
+            if previous is None:
+                landed.unlink()
+            else:
+                _write_artifact(landed, previous.decode())
+
+
 def _clear_centroids(
     files: Sequence[Path],
+    folders: Collection[Path],
     reason: Literal["forgotten", "purged"],
     cuts: _Cuts | None,
     calibration: Calibration | None,
     folded: str | None = None,
 ) -> int:
-    """Null each centroid `_forgets` picks in `files`; return how many it nulled.
+    """Null each centroid `_forgets` picks in `files`, from `folders`; return how many it nulled.
 
     The cut is `forget_cut` of `calibration` in a file of its model, else of None: T is a
     score of that model alone. A record named as `folded` is marked with `reason` too, and
@@ -4184,9 +4294,34 @@ def _clear_centroids(
         ]
         if changed:
             kept = _still_current(path, stored, stored.model_copy(update={"speakers": speakers}))
+            # Before any write: a refused output leaves the call as it was.
+            for alias in files:
+                # A link to this file reads it cleared, so its own turns would keep the name:
+                # `_unrendered` refuses a link whose turns it would write back.
+                if alias.is_symlink() and alias.samefile(path):
+                    _unrendered(alias, stored, kept, folders)
+            kept, unrendered, check = _unrendered(path, stored, kept, folders)
+            written: dict[Path, tuple[bytes | None, str]] = {}
             try:
+                # The voices file last: until it is written, a rerun finds the name to clear
+                # and writes the outputs again.
+                for target, text in unrendered.items():
+                    # Where the check found it lands: a link made since takes no write.
+                    landed = check()[target]
+                    previous = None
+                    with suppress(FileNotFoundError):
+                        previous = landed.read_bytes()
+                    written[landed] = previous, text
+                    _write_artifact(landed, text)
+                # A change made since would leave the outputs stale, or be undone.
+                for target, text in unrendered.items():
+                    if read_regular_bytes(target, "the output") != text.encode():
+                        raise InputValidationError(f"{target} changed while forget wrote it")
+                if _read_voices(path) != stored:
+                    raise InputValidationError(f"{path} changed while forget wrote it")
                 _rewrite_voices(path, kept)
             except (AppError, OSError) as exc:
+                _put_back(written)
                 raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc
             cleared += sum(old.centroid is not None for old in changed)
     return cleared
@@ -4264,7 +4399,7 @@ def voices_forget(
             for path in left:
                 path.unlink(missing_ok=True)
             if name is None:
-                cleared = _clear_centroids(files, "purged", None, None)
+                cleared = _clear_centroids(files, folders, "purged", None, None)
                 _warn(f"voices forget: cleared {cleared} centroids")
                 return
             folded = fold(name.strip())
@@ -4297,7 +4432,7 @@ def voices_forget(
                     if key in means:
                         means[key].append(prototype)
             cuts = {key: (means[key], every) for key, (_, every) in grouped.items()}
-            cleared = _clear_centroids(files, "forgotten", cuts, calibration, folded)
+            cleared = _clear_centroids(files, folders, "forgotten", cuts, calibration, folded)
             for path in paths:
                 with naming_folder(library):
                     os.unlink(path.name, dir_fd=locked)
