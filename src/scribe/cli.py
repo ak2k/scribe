@@ -4049,6 +4049,45 @@ def _still_current(path: Path, stored: VoicesFile, cleared: VoicesFile) -> Voice
     return cleared.model_copy(update={"turns_fingerprint": fingerprint})
 
 
+def _unrendered(
+    path: Path, stored: VoicesFile, kept: VoicesFile
+) -> tuple[VoicesFile, dict[Path, str]]:
+    """Return `kept` and each output beside `path` that it changes, with its text, markdown first.
+
+    The turns that `stored` rendered take their scanned labels again where `kept` renders no
+    name for them; the names it still renders stay, and `kept` takes the fingerprint of the
+    turns so written, which is the scan's where no name renders. No output where the turns do
+    not read or are not the ones `stored` was scanned from, or `kept` leaves them as they are.
+
+    Raises:
+        InputValidationError: An output is a recording, a library file, a link loop or a pipe.
+    """
+    try:
+        turns_path = companion(path, ".turns.json")
+        loaded = _read_turns(turns_path)
+    except AppError:
+        return kept, {}
+    if not same_turns(stored, loaded.turns):
+        return kept, {}
+    shown = _corrected_turns(loaded, stored, kept)
+    if shown == loaded:
+        return kept, {}
+    outputs = {"turns.json": turns_path, "the markdown": companion(turns_path, ".md")}
+    # The refusals apply makes before it writes the same two outputs.
+    library = {f"the library file {held}": held for held in library_files(library_dir(os.environ))}
+    plan_outputs(
+        {"the voices file": path, **outputs}, {**_recordings(turns_path, loaded), **library}
+    )
+    for label, target in outputs.items():
+        _refuse_special(label, target)
+    # The markdown first, in apply's order.
+    fingerprint = turns_fingerprint(shown.turns, rendered_labels(kept, shown.turns))
+    return kept.model_copy(update={"turns_fingerprint": fingerprint}), {
+        outputs["the markdown"]: to_markdown(shown),
+        turns_path: shown.model_dump_json(indent=2) + "\n",
+    }
+
+
 def _clear_centroids(
     files: Sequence[Path],
     reason: Literal["forgotten", "purged"],
@@ -4096,8 +4135,12 @@ def _clear_centroids(
         ]
         if changed:
             kept = _still_current(path, stored, stored.model_copy(update={"speakers": speakers}))
+            # Before the voices file: a refused output leaves it as it was.
+            kept, unrendered = _unrendered(path, stored, kept)
             try:
                 _rewrite_voices(path, kept)
+                for target, text in unrendered.items():
+                    _write_artifact(target, text)
             except (AppError, OSError) as exc:
                 raise InputValidationError(f"cannot rewrite {path}: {exc}") from exc
             cleared += sum(old.centroid is not None for old in changed)
