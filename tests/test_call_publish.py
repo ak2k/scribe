@@ -3861,6 +3861,48 @@ def test_call_sweep_runs_turns_on_a_published_pair_whose_merge_is_done_and_turns
     assert [(name, args["input_path"]) for name, args in calls] == [("turns", merged)]
 
 
+def test_call_sweep_finds_again_a_published_call_whose_speaker_pass_failed_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    stamp = (rec / RECEIPT).stat().st_mtime_ns + 10**9
+    outputs = {
+        ".merged.json": "{}",
+        ".merged.md": "turns\n",
+        ".merged.speakers.json": json.dumps({"chunks_failed": []}),
+    }
+    for suffix, text in outputs.items():
+        mic.with_suffix(suffix).write_text(text)
+        os.utime(mic.with_suffix(suffix), ns=(stamp, stamp))
+    now = time.time_ns()
+
+    # Every chunk of the speaker pass worked: the call is finished.
+    assert call_sweep.find(rec, now_ns=now, recording=False) == []
+
+    # The pass fell back to the diarizer's speakers on every chunk, as with claude logged out.
+    mic.with_suffix(".merged.speakers.json").write_text(
+        json.dumps({"chunks_failed": list(range(7))})
+    )
+    os.utime(mic.with_suffix(".merged.speakers.json"), ns=(stamp, stamp))
+
+    found = call_sweep.find(rec, now_ns=now, recording=False)
+
+    assert [job.mic for job in found] == [mic]
+
+
+def test_the_readme_says_a_speakers_file_with_failed_chunks_makes_call_sweep_run_turns_again() -> (
+    None
+):
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        "A published call whose `.merged.speakers.json` lists failed chunks in `chunks_failed`"
+    ) in " ".join(readme.split())
+
+
 def test_call_sweep_runs_voices_after_turns_on_a_call_whose_merge_is_done_and_turns_are_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
