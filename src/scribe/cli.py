@@ -4105,8 +4105,8 @@ def _unrendered(
     goes to the file the check found it lands on. The turns that `stored` rendered take their
     scanned labels again where `kept` renders no name for them; the names it still renders
     stay, and `kept` takes the fingerprint of the turns so written, which is the scan's where
-    no name renders. No output where the turns do not read
-    or are not the ones `stored` was scanned from, or `kept` leaves them as they are.
+    no name renders. No output where the turns do not read or are not the ones `stored` was
+    scanned from, or `kept` leaves them as they are.
 
     Raises:
         InputValidationError: `_refuse_amiss` refuses the writes.
