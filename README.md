@@ -274,9 +274,10 @@ exit 2, one line. `list` and `show` read only `SLUG.ID.voice.json` files.
 `scribe voices list` prints one line per name: its entries and seconds of
 speech, and on a self line `; K held: REASON` per reason a self entry does not
 count (see the self entries below). `scribe voices show TRANSCRIPT` prints one
-line per speaker record: its speech, its state, the three closest names among
-entries of other recordings, and the start of its longest turn; it exits 2
-after a relabel, as `name` does.
+line per speaker record: its speech, its state, then `, decision D` when `apply`
+stored a decision for it, the three closest names among entries of other
+recordings, and the start of its longest turn; it exits 2 after a relabel, as
+`name` does.
 
 `scribe voices calibrate FOLDER...` measures the library and the voices files
 directly in each FOLDER and writes `calibration.STAMP.SHA8.json` into the
