@@ -2050,6 +2050,43 @@ def test_call_finish_refuses_a_link_by_name_to_a_replaced_held_mic_whose_lookup_
     assert held.read_bytes() == body
 
 
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+def test_call_finish_refuses_a_link_into_a_held_folder_it_cannot_search_after_the_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    if merged:
+        newer = out / mic.with_suffix(".merged.json").name
+        newer.write_text("{}")
+        os.utime(newer, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+    body = mic.read_bytes()
+    publish = call_publish.publish
+
+    def publish_then_lock(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        found = publish(*args, **kwargs)
+        # Neither the held name nor the link at the turns file can be followed now.
+        held.parent.chmod(0o000)
+        return found
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_lock)
+    try:
+        result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    finally:
+        held.parent.chmod(0o700)
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == body
+
+
 @pytest.mark.parametrize("turns_file", [True, False], ids=["link", "dangling-link"])
 def test_call_finish_skips_a_merged_call_whose_gone_app_has_another_file_at_its_held_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns_file: bool
