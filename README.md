@@ -522,10 +522,11 @@ that a redo built the outputs from (same bytes) is not. `call-finish` skips a ca
 than its mic file), so when the mic file it leaves has such a `.merged.json`
 and no `.merged.md` that counts as done, the sweep runs `turns` on that
 `.merged.json`, then voices apply on its turns when `SCRIBE_VOICES_DIR` is set.
-A call whose `.merged.json` or
-`.merged.md` is the same file as its mic or app stem (a hard link or symlink) runs
+A call whose `.merged.json`, `.merged.md` or
+`.merged.turns.json` is the same file as its mic or app stem (a hard link or symlink) runs
 no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
-stderr and goes on. One call's failure
+stderr and goes on. A direct `call-finish` whose mic or app stem is at the
+`.merged.md` or `.merged.turns.json` path exits 2 before any step. One call's failure
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless
