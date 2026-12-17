@@ -1539,15 +1539,18 @@ def test_call_finish_runs_a_call_whose_held_path_cannot_be_looked_up(
     mic, far = recorded(tmp_path / "rec")
     out = tmp_path / "Calls"
     out.mkdir()
+    # Published before, so the sources are gone and their held paths are the plan's inputs.
+    publish(mic, far, out, run=ffprobe())
     published = mic.parent / "published"
     match held:
         case "looped":
-            published.mkdir()
+            (published / mic.name).unlink()
             (published / mic.name).symlink_to(mic.name)
         case "folder-looped":
+            published.rename(published.with_name("aside"))
             published.symlink_to(published.name)
         case "unsearchable":
-            published.mkdir(mode=0o600)
+            published.chmod(0o600)
             # An output that exists has the plan look the held path up.
             (out / mic.with_suffix(".transcript.json").name).write_text("{}")
         case _:
@@ -1560,6 +1563,35 @@ def test_call_finish_runs_a_call_whose_held_path_cannot_be_looked_up(
 
     assert result.exit_code == 0, result.output
     assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
+@pytest.mark.parametrize("link", ["hard", "sym"])
+def test_call_finish_runs_a_call_whose_publish_kept_the_source_beside_a_link_at_its_held_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: Literal["hard", "sym"]
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    turns = out / mic.with_suffix(".merged.turns.json").name
+    taken = mic.parent / "published" / mic.name
+    taken.parent.mkdir()
+    # Another file at the held name has the publish keep the source, so nothing was held.
+    match link:
+        case "hard":
+            turns.write_text("{}")
+            taken.hardlink_to(turns)
+        case "sym":
+            taken.symlink_to(turns)
+        case _:
+            assert_never(link)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+    assert mic.exists()
 
 
 @pytest.mark.parametrize("link", ["hard", "sym"])

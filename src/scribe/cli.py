@@ -4393,6 +4393,14 @@ def call_finish_command(
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
+    # A source still in place was not held: the publish keeps one whose held name another
+    # file already has, and that file is no original of this call.
+    held = {
+        label: path
+        for label, path in held.items()
+        # DIVERGE: os.path.lexists answers False where Path.exists would raise.
+        if not os.path.lexists(path.parent.parent / path.name)
+    }
     try:
         # Only a file is a merge's output; anything else there is refused below.
         skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
