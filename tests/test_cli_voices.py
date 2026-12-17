@@ -5282,16 +5282,16 @@ def test_forget_lists_voices_files_under_the_lock_so_an_apply_meanwhile_writes_n
     assert not voices_path(target).exists()
 
 
-def _apply_unblocked(target: Path) -> Result:
-    """Run voices apply on `target`; a wait of 10 s on a pipe fails the test."""
+def _unblocked(*args: str) -> Result:
+    """Run scribe with `args`; a wait of 10 s on a pipe fails the test."""
 
     def blocked(*_: object) -> NoReturn:
-        raise AssertionError("apply blocked on the pipe")
+        raise AssertionError(f"{' '.join(args[:2])} blocked on the pipe")
 
     previous = signal.signal(signal.SIGALRM, blocked)
     signal.setitimer(signal.ITIMER_REAL, 10)
     try:
-        return runner.invoke(app, ["voices", "apply", str(target)])
+        return runner.invoke(app, list(args))
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
@@ -5322,7 +5322,7 @@ def test_apply_refuses_turns_that_are_a_pipe_rather_than_wait_on_it_holding_the_
 
     monkeypatch.setattr(f"scribe.cli.{step}", piping)
 
-    result = _apply_unblocked(target)
+    result = _unblocked("voices", "apply", str(target))
     for writer in writers:
         os.close(writer)
 
@@ -5343,11 +5343,33 @@ def test_apply_refuses_a_markdown_that_is_a_pipe_before_it_writes_anything(
     os.mkfifo(md)
     before = (voices_path(target).read_bytes(), target.read_bytes())
 
-    result = _apply_unblocked(target)
+    result = _unblocked("voices", "apply", str(target))
 
     assert result.exit_code == 2, result.output
     assert f"scribe: cannot write the markdown {md}: not a regular file" in result.output
     assert (voices_path(target).read_bytes(), target.read_bytes()) == before
+
+
+def test_forget_refuses_a_markdown_that_is_a_pipe_and_leaves_its_call_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    swap(monkeypatch, hearing([axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    md = target.with_name("call4.md")
+    md.unlink()
+    # Nobody reads it: a write to it waits.
+    os.mkfifo(md)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = _unblocked("voices", "forget", "Bob", "--in", str(calls))
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: cannot write the markdown {md}: not a regular file" in forgot.output
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
 
 
 def test_readme_says_apply_holds_the_library_lock() -> None:
