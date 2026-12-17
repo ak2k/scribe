@@ -4752,7 +4752,14 @@ def test_show_quotes_the_longest_turn_of_a_speaker_whose_label_a_render_named(
     assert after.exit_code == 0, after.output
     assert after.output.splitlines()[0].startswith("Speaker 1: ")
     assert not after.output.splitlines()[0].endswith('""')
-    assert after.output == before.output
+    # apply stored a decision for each record: show adds it and changes nothing else.
+    lines = after.output.splitlines()
+    assert ", named Bob, decision enrolled; top " in lines[0]
+    assert ", unnamed, decision no_library; top " in lines[1]
+    decided = after.output.replace(", decision enrolled;", ";").replace(
+        ", decision no_library;", ";"
+    )
+    assert decided == before.output
 
 
 @pytest.mark.parametrize("linked", ["entry", "calibration", "self"])
