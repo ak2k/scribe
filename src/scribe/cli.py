@@ -4519,7 +4519,7 @@ def _held_by_publish(
         was, source = before[label]
         now = _file_id(path)
         if now is None:
-            # The first read hides why it failed; the file a second one finds is the one held.
+            # _file_id hides the cause: a second read tells absence from an error, or finds a file.
             try:
                 found = path.stat()
             except (FileNotFoundError, NotADirectoryError):
