@@ -4646,7 +4646,13 @@ def call_finish_command(
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
     held = _held_by_publish(held, before)
     # The writers each step runs refuse these, whatever link is made at an output meanwhile.
-    ids = {found: label for label, path in held.items() if (found := _file_id(path)) is not None}
+    ids: dict[_FileId, str] = {}
+    for label, path in held.items():
+        # Just found: one out of sight now, such as moved aside by a release, can be back while
+        # a step writes, and the writers could not tell it.
+        if (found := _file_id(path)) is None:
+            _fail(InputValidationError(f"cannot look up {label} {path}"))
+        ids[found] = label
     token = _HELD_ORIGINALS.set(ids)
     try:
         try:

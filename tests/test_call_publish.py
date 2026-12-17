@@ -43,11 +43,13 @@ from scribe.schema import Engine, Source, Transcript, Word
 from scribe.writers import to_markdown
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator, Sequence
+    from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 
     from typer.testing import Result
 
 cli = CliRunner()
+# A file's device and inode.
+type _Id = tuple[int, int]
 
 
 @pytest.fixture(autouse=True)
@@ -1753,6 +1755,47 @@ def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_while_the_fill
     assert held.read_bytes() == before
     assert result.exit_code == 2, result.output
     assert f"{alias} is the held MIC" in result.output
+
+
+def test_call_finish_refuses_a_held_mic_gone_from_its_name_just_after_the_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    aside = held.with_name(f"{held.name}.aside")
+    before = mic.read_bytes()
+    alias = (out / far.name).with_suffix(".transcript.json")
+    real = scribe_cli._held_by_publish  # pyright: ignore[reportPrivateUsage]  # the hook after it
+
+    def held_by_publish(
+        held_paths: Mapping[str, Path], before: Mapping[str, tuple[_Id | None, _Id | None]]
+    ) -> dict[str, Path]:
+        kept = real(held_paths, before)
+        # Aside, as a release has it while it reads, from the publish's look to the steps.
+        held.rename(aside)
+        return kept
+
+    def transcribe(audio_path: Path, diarize: bool = True) -> None:
+        if audio_path.name == mic.name:
+            aside.rename(held)
+            alias.symlink_to(held)
+            return
+        _ends_as_a_command_does(lambda: _write_whole("replaced\n", alias))
+
+    monkeypatch.setattr(scribe_cli, "_held_by_publish", held_by_publish)
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    if aside.exists():
+        aside.rename(held)
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"cannot look up the held MIC {held}" in result.output
 
 
 def test_call_finish_turns_in_place_write_keeps_the_held_app_linked_as_it_starts(
