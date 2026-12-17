@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -1752,6 +1753,416 @@ def test_call_finish_refuses_a_link_to_a_held_original_an_earlier_publish_linked
     assert f"the turns file {out / alias.name} is the held MIC" in result.output
     assert calls == []
     assert held.read_bytes() == before
+
+
+def test_call_finish_refuses_a_link_to_the_held_mic_whose_lookup_after_the_publish_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    before = mic.read_bytes()
+    published = False
+    publish = call_publish.publish
+
+    def publish_then_flag(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        nonlocal published
+        try:
+            return publish(*args, **kwargs)
+        finally:
+            published = True
+
+    stat = Path.stat
+
+    def stat_failing_at_held(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Every lookup cli makes of the held path fails once the publish is done; the plan's
+        # own reads of it, through the link at the output, still work.
+        if (
+            published
+            and self == held
+            and inspect.stack()[1].frame.f_globals["__name__"] == "scribe.cli"
+        ):
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_flag)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_held)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {out / alias.name} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
+def test_call_finish_runs_a_call_whose_held_mic_is_gone_after_the_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    # The source's file stays at the turns file once its held name is gone: absent, not unreadable.
+    (out / mic.with_suffix(".merged.turns.json").name).hardlink_to(mic)
+    publish = call_publish.publish
+
+    def publish_then_drop_held(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        found = publish(*args, **kwargs)
+        held.unlink()
+        return found
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_drop_held)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
+def test_call_finish_refuses_a_link_made_while_it_transcribes_to_a_held_mic_it_cannot_look_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    before = mic.read_bytes()
+    transcribed: list[tuple[str, bool]] = []
+
+    def transcribe_then_link(audio_path: Path, diarize: bool = True) -> None:
+        transcribed.append((audio_path.name, diarize))
+        if not alias.is_symlink():
+            alias.symlink_to(held)
+
+    stat = Path.stat
+
+    def stat_failing_at_held(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Only cli's own lookups of the held path fail; the publish's and the plan's read of
+        # the link at the output still work.
+        if self == held and inspect.stack()[1].frame.f_globals["__name__"] == "scribe.cli":
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe_then_link)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_held)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert transcribed == [(mic.name, False), (far.name, True)]
+    assert calls == []
+    assert held.read_bytes() == before
+
+
+@pytest.mark.parametrize("taken", ["source", "replacement"])
+def test_call_finish_refuses_a_link_to_the_held_mic_whose_first_lookup_after_the_publish_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, taken: Literal["source", "replacement"]
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    body = mic.read_bytes()
+    # Made while the MIC is still there, so it is another file.
+    spare = _stem(tmp_path, "spare", body, MIC_MTIME_NS)
+    failing: list[Path] = []
+    publish = call_publish.publish
+
+    def replace_then_publish(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        match taken:
+            case "source":
+                pass
+            case "replacement":
+                # Another MIC takes the name after call-finish read the source; it is held.
+                spare.replace(mic)
+            case _:
+                assert_never(taken)
+        found = publish(*args, **kwargs)
+        failing.append(held)
+        return found
+
+    stat = Path.stat
+
+    def stat_failing_once(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Only the first lookup of the held path after the publish fails.
+        if self in failing:
+            failing.remove(self)
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(call_publish, "publish", replace_then_publish)
+    monkeypatch.setattr(Path, "stat", stat_failing_once)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == body
+
+
+def test_call_finish_refuses_a_link_to_the_held_mic_whose_name_no_lookup_reaches_after_the_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    body = mic.read_bytes()
+    failing: list[Path] = []
+    publish = call_publish.publish
+
+    def publish_then_fail(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        found = publish(*args, **kwargs)
+        failing.append(held)
+        return found
+
+    stat = Path.stat
+
+    def stat_failing_at_held(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Every lookup by the held name fails, the output plan's included; one through the
+        # link at the output still reaches the file.
+        if self in failing:
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_fail)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_held)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == body
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+def test_call_finish_refuses_a_speakers_file_linked_to_the_held_mic_after_its_second_lookup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    speakers = out / mic.with_suffix(".merged.speakers.json").name
+    # The publish holds the source's own file, so a link to the source is one to the held MIC.
+    speakers.hardlink_to(mic)
+    if merged:
+        newer = out / mic.with_suffix(".merged.json").name
+        newer.write_text("{}")
+        os.utime(newer, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+    body = mic.read_bytes()
+    lookups: list[Path] = []
+    publish = call_publish.publish
+
+    def publish_then_count(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        found = publish(*args, **kwargs)
+        lookups.append(held)
+        return found
+
+    stat = Path.stat
+
+    def stat_failing_second(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Of cli's lookups of the held path after the publish, only the second fails.
+        if (
+            lookups
+            and self == held
+            and inspect.stack()[1].frame.f_globals["__name__"] == "scribe.cli"
+        ):
+            lookups.append(self)
+            if len(lookups) == 3:
+                raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_count)
+    monkeypatch.setattr(Path, "stat", stat_failing_second)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the speakers file {speakers} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == body
+
+
+def test_call_finish_refuses_a_link_by_name_to_a_replaced_held_mic_whose_lookup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    body = mic.read_bytes()
+    # Made while the MIC is still there, so it is another file.
+    spare = _stem(tmp_path, "spare", body, MIC_MTIME_NS)
+    failing: list[Path] = []
+    publish = call_publish.publish
+
+    def replace_then_publish(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        # Another MIC takes the name after call-finish read the source; it is held.
+        spare.replace(mic)
+        found = publish(*args, **kwargs)
+        failing.append(held)
+        return found
+
+    stat = Path.stat
+
+    def stat_failing_at_held(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Every lookup cli makes of the held path fails once the publish is done.
+        if self in failing and inspect.stack()[1].frame.f_globals["__name__"] == "scribe.cli":
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(call_publish, "publish", replace_then_publish)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_held)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == body
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+def test_call_finish_refuses_a_link_into_a_held_folder_it_cannot_search_after_the_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    if merged:
+        newer = out / mic.with_suffix(".merged.json").name
+        newer.write_text("{}")
+        os.utime(newer, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+    body = mic.read_bytes()
+    publish = call_publish.publish
+
+    def publish_then_lock(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        found = publish(*args, **kwargs)
+        # Neither the held name nor the link at the turns file can be followed now.
+        held.parent.chmod(0o000)
+        return found
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_lock)
+    try:
+        result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    finally:
+        held.parent.chmod(0o700)
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == body
+
+
+class _ReadOnly[K, V](Mapping[K, V]):
+    """A mapping that is not a dict, which the output plan's signature accepts."""
+
+    def __init__(self, items: Mapping[K, V]) -> None:
+        self._items = dict(items)
+
+    @override
+    def __getitem__(self, key: K) -> V:
+        return self._items[key]
+
+    @override
+    def __iter__(self) -> Iterator[K]:
+        return iter(self._items)
+
+    @override
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+def test_call_finish_plans_against_held_paths_given_as_mappings_that_are_not_dicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    failing: list[Path] = []
+    publish = call_publish.publish
+
+    def publish_then_fail(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        found = publish(*args, **kwargs)
+        failing.append(held)
+        return found
+
+    stat = Path.stat
+
+    def stat_failing_at_held(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # The held MIC is unreadable and the held APP is kept, so each map holds a path.
+        if self in failing:
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    plan = scribe_cli._plan_call_outputs  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def plan_read_only(
+        mic_path: Path,
+        app_path: Path,
+        *,
+        merged: bool,
+        held: Mapping[str, Path],
+        unreadable: Mapping[str, Path],
+        files: Mapping[tuple[int, int], str],
+    ) -> None:
+        plan(
+            mic_path,
+            app_path,
+            merged=merged,
+            held=_ReadOnly(held),
+            unreadable=_ReadOnly(unreadable),
+            files=_ReadOnly(files),
+        )
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_fail)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_held)
+    monkeypatch.setattr(scribe_cli, "_plan_call_outputs", plan_read_only)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert calls == []
 
 
 @pytest.mark.parametrize("turns_file", [True, False], ids=["link", "dangling-link"])
