@@ -5032,6 +5032,82 @@ def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_
     assert [stored[label]["centroid"] for label in ("Speaker 1", "Speaker 2")] == [None, None]
 
 
+def test_forget_of_a_rendered_name_writes_the_turns_and_markdown_back_to_the_scanned_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    voices = [axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]
+    swap(monkeypatch, hearing(voices))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    assert "Bob" in {turn.speaker for turn in Transcript.load(target).turns}
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 0, forgot.output
+    written = Transcript.load(target)
+    assert {turn.speaker for turn in written.turns} == {"Speaker 1", "Speaker 2", "Speaker 3"}
+    markdown = target.with_name("call4.md").read_text(encoding="utf-8")
+    assert "Bob" not in markdown
+    assert "Speaker 1" in markdown
+    assert [key for key in written.engine.params if key.startswith("voices")] == []
+    fake = hearing(voices)
+    swap(monkeypatch, fake)
+    shown = runner.invoke(app, ["voices", "show", str(target)])
+    assert shown.exit_code == 0, shown.output
+    assert fake.calls == []
+
+
+def test_forget_refuses_a_markdown_that_links_to_a_recording_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    swap(monkeypatch, hearing([axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    audio = calls / "call4.mp3"
+    recording = audio.read_bytes()
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(audio.name)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} is the recording {audio}" in forgot.output
+    assert audio.read_bytes() == recording
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
+def test_forget_refuses_a_markdown_that_links_to_a_library_file_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 3)
+    swap(monkeypatch, hearing([axis(0), blend((0, 1.0), (7, 0.3)), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    held = next(voices.glob("calibration.*.json"))
+    calibration = held.read_bytes()
+    markdown = target.with_name("call4.md")
+    markdown.unlink()
+    markdown.symlink_to(held)
+    kept = [path.read_bytes() for path in (voices_path(target), target)]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"scribe: the markdown {markdown} is the library file {held}" in forgot.output
+    assert held.read_bytes() == calibration
+    assert [path.read_bytes() for path in (voices_path(target), target)] == kept
+
+
 def test_forget_leaves_a_voices_file_stale_for_turns_changed_since_its_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
