@@ -1552,6 +1552,43 @@ def test_call_finish_refuses_a_link_to_either_held_original_at_a_merge_output_be
     assert held.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("stem", "output", "merged"),
+    [
+        (MIC, ".parakeet.json", False),
+        (APP, ".parakeet.json", False),
+        (MIC, ".disputes.md", False),
+        (APP, ".disputes.md", False),
+        (MIC, ".merged.speakers.json", False),
+        (MIC, ".merged.speakers.json", True),
+    ],
+)
+def test_call_finish_refuses_a_link_to_the_held_original_at_a_step_sidecar_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stem: str, output: str, merged: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / Path(stem).with_suffix(output).name
+    alias.symlink_to(held)
+    before = mic.read_bytes()
+    if merged:
+        # Newer than the mic, so the call is skipped; the sweep's turns run writes after it.
+        done = out / Path(MIC).with_suffix(".merged.json").name
+        done.write_text("{}")
+        os.utime(done, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"{out / alias.name} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 @pytest.mark.parametrize("held", ["looped", "folder-looped", "unsearchable"])
 def test_call_finish_runs_a_call_whose_held_path_cannot_be_looked_up(
     tmp_path: Path,

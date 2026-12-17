@@ -4357,6 +4357,8 @@ def call_finish_command(
     "published/", or another's path, and before the merge
     when one has become so while the stems were transcribed. A call that would exit
     0 at once exits 2 when its merged file, markdown or turns file is one of these.
+    The same checks exit 2 when a Parakeet transcript, disputes list or speakers file a
+    step would write is the original this publish held.
     A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
@@ -4440,7 +4442,9 @@ def _plan_call_outputs(
 ) -> None:
     """Exit 2 when an output of call-finish is a directory, a stem, a held stem or another output.
 
-    `held` names the originals this call's publish holds under `published/`.
+    `held` names the originals this call's publish holds under `published/`. A Parakeet
+    transcript, disputes list or speakers file a step writes is refused only when it is one
+    of them: the step plans it against its own inputs, which hold none.
 
     A mic with no name has no outputs: its transcribe reports it before any upload. An
     app with no name has no transcript, but the mic's outputs are still checked. A
@@ -4473,6 +4477,15 @@ def _plan_call_outputs(
     except OSError:
         if not merged:
             raise
+    sidecars = {"the speakers file": mic_path.with_suffix(".merged.speakers.json")}
+    for side in ("mic", "app"):
+        if (transcript := outputs.get(f"the {side} transcript")) is not None:
+            sidecars[f"the {side} Parakeet transcript"] = sibling(transcript, ".parakeet.json")
+            sidecars[f"the {side} disputes list"] = sibling(transcript, ".disputes.md")
+    originals = {_file_id(path): label for label, path in held.items()}
+    for label, path in sidecars.items():
+        if (found := _file_id(path)) is not None and found in originals:
+            _fail(InputValidationError(f"{label} {path} is {originals[found]}"))
 
 
 def _held_by_publish(
