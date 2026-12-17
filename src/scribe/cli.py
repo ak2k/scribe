@@ -4447,9 +4447,12 @@ def call_finish_command(
     the file has none, its md5 is the receipt's). Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
     step when a transcript, the merged file, or the merged markdown and turns file
-    it would write is a directory, a stem, or another's path, and before the merge
+    it would write is a directory, a stem, the original this publish held under
+    "published/", or another's path, and before the merge
     when one has become so while the stems were transcribed. A call that would exit
     0 at once exits 2 when its merged file, markdown or turns file is one of these.
+    The same checks exit 2 when a Parakeet transcript, disputes list or speakers file a
+    step would write is the original this publish held.
     A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
@@ -4473,6 +4476,11 @@ def call_finish_command(
     from scribe import call_publish, call_sweep  # noqa: PLC0415  # see above
 
     configure()
+    # A publish holds each moved source under `published/` beside it, a recording that the
+    # outputs, named after the published stems, must not reach through a link.
+    sources = {"the held MIC": mic_path, "the held APP": app_path}
+    held = {label: path.parent / call_publish.HELD / path.name for label, path in sources.items()}
+    before = {label: (_file_id(held[label]), _file_id(path)) for label, path in sources.items()}
     try:
         mic_path, app_path = call_publish.publish(mic_path, app_path, to)
     except PublishBusyError as exc:
@@ -4482,6 +4490,7 @@ def call_finish_command(
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
+    held = _held_by_publish(held, before)
     try:
         # Only a file is a merge's output; anything else there is refused below.
         skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
@@ -4491,7 +4500,7 @@ def call_finish_command(
         skip = False
     # Planned before the transcribes, which are paid for, and on a call already merged
     # too, so a stem at an output path is refused either way.
-    _plan_call_outputs(mic_path, app_path, merged=skip)
+    _plan_call_outputs(mic_path, app_path, merged=skip, held=held)
     if skip:
         typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
         return
@@ -4510,7 +4519,7 @@ def call_finish_command(
         typer.echo(f"scribe: {mic_path} changed while it was transcribed; nothing merged", err=True)
         raise typer.Exit(1)
     # A link made at an output during the transcribes would have the merge or turns write a stem.
-    _plan_call_outputs(mic_path, app_path, merged=False)
+    _plan_call_outputs(mic_path, app_path, merged=False, held=held)
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
     if note is not None:
@@ -4522,8 +4531,14 @@ def call_finish_command(
     _turns_and_voices(mic_path, formats=formats)
 
 
-def _plan_call_outputs(mic_path: Path, app_path: Path, *, merged: bool) -> None:
-    """Exit 2 when an output of call-finish is a directory, a stem, or another output's path.
+def _plan_call_outputs(
+    mic_path: Path, app_path: Path, *, merged: bool, held: Mapping[str, Path]
+) -> None:
+    """Exit 2 when an output of call-finish is a directory, a stem, a held stem or another output.
+
+    `held` names the originals this call's publish holds under `published/`. A Parakeet
+    transcript, disputes list or speakers file a step writes is refused only when it is one
+    of them: the step plans it against its own inputs, which hold none.
 
     A mic with no name has no outputs: its transcribe reports it before any upload. An
     app with no name has no transcript, but the mic's outputs are still checked. A
@@ -4541,7 +4556,7 @@ def _plan_call_outputs(mic_path: Path, app_path: Path, *, merged: bool) -> None:
         "the merged markdown": mic_path.with_suffix(".merged.md"),
         "the turns file": mic_path.with_suffix(".merged.turns.json"),
     }
-    stems = {"MIC": mic_path, "APP": app_path}
+    stems = {"MIC": mic_path, "APP": app_path, **held}
     try:
         # Each output alone first: one that cannot be looked up, such as a name too
         # long, would stop the joint plan before it reached a stem at another.
@@ -4556,6 +4571,48 @@ def _plan_call_outputs(mic_path: Path, app_path: Path, *, merged: bool) -> None:
     except OSError:
         if not merged:
             raise
+    sidecars = {"the speakers file": mic_path.with_suffix(".merged.speakers.json")}
+    for side in ("mic", "app"):
+        if (transcript := outputs.get(f"the {side} transcript")) is not None:
+            sidecars[f"the {side} Parakeet transcript"] = sibling(transcript, ".parakeet.json")
+            sidecars[f"the {side} disputes list"] = sibling(transcript, ".disputes.md")
+    originals = {_file_id(path): label for label, path in held.items()}
+    for label, path in sidecars.items():
+        if (found := _file_id(path)) is not None and found in originals:
+            _fail(InputValidationError(f"{label} {path} is {originals[found]}"))
+
+
+def _held_by_publish(
+    held: Mapping[str, Path], before: Mapping[str, tuple[_FileId | None, _FileId | None]]
+) -> dict[str, Path]:
+    """Keep each held path whose file the publish put there, or that is its source's file.
+
+    `before` gives the file at each held path and the file its source was, before the publish.
+    The publish keeps a source whose held name another file has, so a file already there
+    stays out, as does a held path that cannot be looked up, such as a link loop. The publish
+    holds whatever file has the source's name once it takes the lock, which need not be the
+    file read before.
+    """
+    kept: dict[str, Path] = {}
+    for label, path in held.items():
+        was, source = before[label]
+        now = _file_id(path)
+        # A publish that stopped after its link left the source's file at the held name.
+        if now is not None and (now != was or now == source):
+            kept[label] = path
+    return kept
+
+
+type _FileId = tuple[int, int]
+
+
+def _file_id(path: Path) -> _FileId | None:
+    """Return the device and inode of the file at `path`, or None when it cannot be looked up."""
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
 
 
 def _turns_and_voices(mic_path: Path, **given: object) -> None:

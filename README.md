@@ -527,7 +527,8 @@ A call whose `.merged.json`, `.merged.md` or
 `.merged.turns.json` is the same file as its mic or app stem (a hard link or symlink) runs
 no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
 stderr and goes on. A direct `call-finish` whose mic or app stem is at the
-`.merged.md` or `.merged.turns.json` path exits 2 before any step. One call's failure
+`.merged.md` or `.merged.turns.json` path exits 2 before any step, and so does one whose
+output path is a link to the original its own publish just moved into `published/`. One call's failure
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
 writes a one-line `.merged.md` saying so, which ends its retries; a wordless
