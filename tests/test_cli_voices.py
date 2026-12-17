@@ -5473,6 +5473,41 @@ def test_forget_refuses_a_voices_file_that_is_a_link_before_it_writes_the_turns_
     assert [each.read_bytes() for each in outputs] == kept
 
 
+@pytest.mark.parametrize("change", ["linked", "edited"])
+def test_forget_refuses_turns_changed_after_it_wrote_the_markdown_and_leaves_the_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    audio = calls / "call4.mp3"
+    recording = audio.read_bytes()
+    markdown = target.with_name("call4.md")
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(target.read_bytes()))
+    data["turns"][0]["text"] = f"{data['turns'][0]['text']} edited"
+    edited = (json.dumps(data, indent=2) + "\n").encode()
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    # A sync client or an editor replaces turns.json once the markdown is written.
+    def artifact_written(path: Path, text: str) -> None:
+        real_write(path, text)
+        if path == markdown and change == "linked":
+            target.unlink()
+            target.symlink_to(audio.name)
+        elif path == markdown:
+            target.write_bytes(edited)
+
+    monkeypatch.setattr("scribe.cli._write_artifact", artifact_written)
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert audio.read_bytes() == recording
+    if change == "edited":
+        assert f"scribe: cannot rewrite {voices_path(target)}: {target} changed" in forgot.output
+        assert target.read_bytes() == edited
+
+
 def test_readme_says_apply_holds_the_library_lock() -> None:
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())
