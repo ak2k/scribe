@@ -1394,8 +1394,8 @@ _HELD_ORIGINALS: ContextVar[Mapping[_FileId, str] | None] = ContextVar(
 )
 
 
-def _refuse_held(path: Path, target: Path | None = None) -> None:
-    """Refuse a write at `path` whose file, `target` or else the one `path` leads to, is held.
+def _refuse_held(path: Path, target: Path | int | None = None) -> None:
+    """Refuse a write at `path` whose file, `target` (a path or an open file) or `path`'s, is held.
 
     Only call-finish holds originals. `path` is followed as a write follows it, so a link loop
     there leads to no file.
@@ -1403,7 +1403,11 @@ def _refuse_held(path: Path, target: Path | None = None) -> None:
     held = _HELD_ORIGINALS.get()
     if not held:
         return
-    found = _file_id(path if target is None else target)
+    if isinstance(target, int):
+        opened = os.fstat(target)
+        found: _FileId | None = (opened.st_dev, opened.st_ino)
+    else:
+        found = _file_id(path if target is None else target)
     if found is not None and found in held:
         raise InputValidationError(f"{path} is {held[found]}")
 
@@ -1622,16 +1626,33 @@ def _rewrite(path: Path, text: str, existing: os.stat_result | None) -> None:
     A write that fails puts the file's bytes and times back: call-sweep counts
     an output newer than its recording as done.
     """
-    if existing is None:
-        path.write_text(text, encoding="utf-8")
-        return
-    previous = path.read_bytes()
+    # Opened untruncated and looked at as opened: a link made at `path` since the caller looked
+    # can lead to an original call-finish holds, and only the file looked at is written.
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT if existing is None else os.O_RDWR, 0o666)
     try:
-        path.write_text(text, encoding="utf-8")
-    except OSError:
-        path.write_bytes(previous)
-        os.utime(path, ns=(existing.st_atime_ns, existing.st_mtime_ns))
-        raise
+        _refuse_held(path, descriptor)
+        previous = b""
+        if existing is not None:
+            with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                previous = handle.read()
+        try:
+            _put_bytes(descriptor, text.encode("utf-8"))
+        except OSError:
+            if existing is not None:
+                _put_bytes(descriptor, previous)
+                os.utime(descriptor, ns=(existing.st_atime_ns, existing.st_mtime_ns))
+            raise
+    finally:
+        os.close(descriptor)
+
+
+def _put_bytes(descriptor: int, data: bytes) -> None:
+    """Make the file open at `descriptor` hold `data` and nothing else."""
+    os.ftruncate(descriptor, 0)
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    view = memoryview(data)
+    while view:
+        view = view[os.write(descriptor, view) :]
 
 
 def _write_artifact(path: Path, text: str) -> None:
@@ -1656,7 +1677,6 @@ def _write_artifact(path: Path, text: str) -> None:
         descriptor, temporary = _new_sibling(target, mode)
     except PermissionError:
         # A directory that takes no new file can still hold a writable output.
-        _refuse_held(path, target)
         _rewrite(target, text, existing)
         return
     try:
@@ -1666,7 +1686,6 @@ def _write_artifact(path: Path, text: str) -> None:
                 handle.write(text)
         if not replacing:
             # A new file cannot take another owner's or group's place, or an ACL's.
-            _refuse_held(path, target)
             _rewrite(target, text, existing)
             return
         if existing is not None:

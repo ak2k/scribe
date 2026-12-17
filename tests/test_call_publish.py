@@ -1755,6 +1755,38 @@ def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_while_the_fill
     assert f"{alias} is the held MIC" in result.output
 
 
+def test_call_finish_turns_in_place_write_keeps_the_held_app_linked_as_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = far.parent / "published" / far.name
+    before = far.read_bytes()
+    alias = (out / mic.name).with_suffix(".merged.turns.json")
+    alias.write_text("{}\n", encoding="utf-8")
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    real = scribe_cli._rewrite  # pyright: ignore[reportPrivateUsage]  # the hook before it
+
+    def rewrite(path: Path, text: str, existing: os.stat_result | None) -> None:
+        # Made once every look before the in-place write has passed.
+        if path == alias:
+            alias.unlink()
+            alias.symlink_to(held)
+        real(path, text, existing)
+
+    # A new file that could not take the old one's owner, so the output is written in place.
+    monkeypatch.setattr(scribe_cli, "_same_access", lambda *_given: False)
+    monkeypatch.setattr(scribe_cli, "_rewrite", rewrite)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held APP" in result.output
+
+
 def test_turns_outside_call_finish_writes_an_output_made_a_link_loop_during_the_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
