@@ -1486,6 +1486,73 @@ def test_call_finish_refuses_a_directory_at_the_merged_path_before_any_step(
     assert calls == []
 
 
+def test_call_finish_refuses_an_app_stem_at_a_turns_output_path_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    for suffix in (".merged.md", ".merged.turns.json"):
+        folder = tmp_path / suffix[1:]
+        mic, far = recorded(folder, "meeting.wav", "meeting" + suffix)
+        before = far.read_bytes()
+
+        result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+        assert result.exit_code == 2, result.output
+        assert "APP" in result.output
+        assert calls == []
+        assert far.read_bytes() == before
+
+
+@pytest.mark.parametrize("link", ["hard", "sym"])
+def test_call_finish_refuses_a_mic_stem_linked_at_the_turns_file_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    alias = mic.with_suffix(".merged.turns.json")
+    if link == "hard":
+        os.link(mic, alias)
+    else:
+        alias.symlink_to(mic.name)
+    before = mic.read_bytes()
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is MIC" in result.output
+    assert calls == []
+    assert mic.read_bytes() == before
+
+
+@pytest.mark.parametrize("suffix", [".merged.md", ".merged.turns.json"])
+def test_call_finish_refuses_a_mic_stem_at_a_turns_output_path_when_the_app_has_no_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    monkeypatch.chdir(tmp_path)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, _ = recorded(tmp_path / "rec")
+    alias = mic.with_suffix(suffix)
+    os.link(mic, alias)
+
+    result = cli.invoke(app, ["call-finish", str(mic), "."])
+
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is MIC" in result.output
+    assert calls == []
+
+
+def test_call_finish_documents_the_turns_outputs_it_refuses_a_stem_at() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+
+    assert "the merged markdown and turns file" in docstring
+    assert " ".join(readme.split()).count("`.merged.md` or `.merged.turns.json` path exits 2") == 1
+
+
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1509,6 +1576,101 @@ def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
 
     assert result.exit_code == 0, result.output
     assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
+@pytest.mark.parametrize("suffix", [".merged.md", ".merged.turns.json"])
+def test_call_finish_refuses_an_app_stem_at_a_turns_output_path_of_a_call_already_merged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    alias = mic.with_suffix(suffix)
+    os.link(far, alias)
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    os.utime(merged, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is APP" in result.output
+    assert calls == []
+
+
+def test_call_finish_skips_a_merged_call_whose_markdown_links_into_an_unsearchable_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    locked = tmp_path / "rec" / "locked"
+    locked.mkdir()
+    mic.with_suffix(".merged.md").symlink_to(locked / "note")
+    merged = mic.with_suffix(".merged.json")
+    merged.write_text("{}")
+    os.utime(merged, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+    locked.chmod(0o000)
+    try:
+        result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+    finally:
+        locked.chmod(0o755)
+
+    assert result.exit_code == 0, result.output
+    assert f"scribe: skip: {mic} is already merged" in result.output
+    assert calls == []
+
+
+@pytest.mark.parametrize("suffix", [".merged.json", ".merged.md", ".merged.turns.json"])
+def test_call_finish_writes_nothing_over_an_app_stem_linked_at_an_output_while_it_transcribes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    said = far.read_bytes()
+    alias = mic.with_suffix(suffix)
+    transcribed = _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    transcribe = scribe_cli.transcribe
+
+    def linked_during_the_app(audio_path: Path, diarize: bool = True) -> None:
+        transcribe(audio_path=audio_path, diarize=diarize)
+        if audio_path == far:
+            alias.symlink_to(far.name)
+
+    monkeypatch.setattr(scribe_cli, "transcribe", linked_during_the_app)
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is APP" in result.output
+    assert len(transcribed) == 2
+    assert far.read_bytes() == said
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_call_finish_refuses_an_app_stem_at_the_turns_file_whose_transcript_name_is_too_long(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: bool
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    folder = tmp_path / "rec"
+    folder.mkdir()
+    # The app's transcript name is one byte too long; the app's own name fits.
+    base = "m" * (os.pathconf(folder, "PC_NAME_MAX") + 1 - len(".merged.turns.transcript.json"))
+    mic, far = recorded(folder, f"{base}.wav", f"{base}.merged.turns.json")
+    said = far.read_bytes()
+    if merged:
+        done = mic.with_suffix(".merged.json")
+        done.write_text("{}")
+        os.utime(done, ns=(MIC_MTIME_NS + 1, MIC_MTIME_NS + 1))
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {far} is APP" in result.output
+    assert calls == []
+    assert far.read_bytes() == said
 
 
 def test_call_finish_after_a_move_skips_on_the_published_mic_stems_merged_file(
@@ -2904,13 +3066,14 @@ def test_call_finish_writes_no_wordless_note_over_a_stem_at_its_path(
     else:
         mic, far = recorded(rec, far=MIC.replace(".mp4", ".merged.md"))
     kept = {path: path.read_bytes() for path in (mic, far)}
-    _transcribes(monkeypatch, {})
+    transcribed = _transcribes(monkeypatch, {})
     _steps(monkeypatch, "turns")
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far)])
 
     assert result.exit_code == 2, result.output
-    assert "neither has words" in result.output
+    assert ("MIC" if taken == "mic-linked" else "APP") in result.output
+    assert transcribed == []
     assert {path: path.read_bytes() for path in (mic, far)} == kept
 
 
@@ -2994,26 +3157,21 @@ def test_call_sweep_finishes_again_a_wordless_call_whose_note_a_full_disk_cut_sh
     )
 
 
-@pytest.mark.parametrize("target", [MIC.replace(".mp4", ".merged.md"), "../locked/note"])
-def test_call_finish_still_refuses_a_wordless_call_whose_note_path_fails_its_lookup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+def test_call_finish_refuses_a_merged_markdown_that_is_a_symlink_loop_before_any_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
     mic, far = recorded(tmp_path / "rec")
-    # A link to itself loops; a link into a directory nobody may search cannot be looked up.
-    mic.with_suffix(".merged.md").symlink_to(target)
-    locked = tmp_path / "locked"
-    locked.mkdir(mode=0)
-    _transcribes(monkeypatch, {})
+    # A link to itself loops.
+    mic.with_suffix(".merged.md").symlink_to(MIC.replace(".mp4", ".merged.md"))
+    transcribed = _transcribes(monkeypatch, {})
     calls = _steps(monkeypatch, "turns")
 
-    try:
-        result = cli.invoke(app, ["call-finish", str(mic), str(far)])
-    finally:
-        locked.chmod(0o755)
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
 
     assert result.exit_code == 2, f"{result.exception!r} {result.output}"
-    assert "neither has words" in result.output
+    assert "is a symlink loop" in result.output
+    assert transcribed == []
     assert calls == []
 
 
@@ -3325,13 +3483,14 @@ def test_call_finish_removes_no_stem_at_the_path_of_an_earlier_turns_file(
     monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
     mic, far = recorded(tmp_path / "rec", far=MIC.replace(".mp4", ".merged.turns.json"))
     kept = far.read_bytes()
-    _transcribes(monkeypatch, {})
+    transcribed = _transcribes(monkeypatch, {})
     _steps(monkeypatch, "turns")
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far)])
 
     assert result.exit_code == 2, result.output
-    assert "neither has words" in result.output
+    assert "APP" in result.output
+    assert transcribed == []
     assert far.is_file()
     assert far.read_bytes() == kept
 
@@ -3729,6 +3888,52 @@ def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_repl
     assert len(transcribed) == 4
 
 
+def test_call_sweep_renders_the_captions_of_a_redone_merge_whose_turns_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    # Captions a `turns --format srt --format vtt` run wrote from the old merge.
+    captions = [mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")]
+    for caption in captions:
+        caption.write_text("ORIGINAL")
+    suffixes = {"json": ".turns.json", "md": ".md", "srt": ".srt", "vtt": ".vtt"}
+
+    def fails(input_path: Path, formats: Sequence[str] = ("json", "md")) -> None:
+        raise typer.Exit(1)
+
+    def turns(input_path: Path, formats: Sequence[str] = ("json", "md")) -> None:
+        words = " ".join(word.text for word in Transcript.load(input_path).words)
+        for suffix in (*(suffixes[str(written)] for written in formats), ".speakers.json"):
+            input_path.with_name(f"{input_path.stem}{suffix}").write_text(words)
+
+    monkeypatch.setattr(scribe_cli, "turns", fails)
+
+    cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    # The merge was built from the corrected mic; its turns step failed, so the captions stay.
+    assert len(transcribed) == 4
+    assert [caption.read_text() for caption in captions] == ["ORIGINAL", "ORIGINAL"]
+    monkeypatch.setattr(scribe_cli, "turns", turns)
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert [caption.read_text() for caption in captions] == ["CORRECTED", "CORRECTED"]
+    assert len(transcribed) == 4
+    readme = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
+    assert (
+        "A sweep that runs `turns` on a merge `call-finish` left undone renders those captions"
+        " again the same way." in readme
+    )
+    sweep = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
+    assert (
+        "turns runs on that merged.json, and renders again the srt and vtt captions that are"
+        " beside it" in sweep
+    )
+
+
 @pytest.mark.parametrize("link", ["to-the-held-mic", "to-the-receipt", "to-the-sidecar", "hard"])
 def test_call_sweep_renders_no_caption_that_links_to_a_held_recording_or_a_publish_record(
     tmp_path: Path,
@@ -3943,13 +4148,13 @@ def test_call_sweep_help_and_readme_say_an_output_that_is_a_stem_runs_no_step() 
     doc = " ".join((inspect.getdoc(scribe_cli.call_sweep_command) or "").split())
 
     assert (
-        "A call whose `.merged.json` or `.merged.md` is the same file as its mic or app stem "
-        "(a hard link or symlink) runs no step: the sweep writes "
+        "A call whose `.merged.json`, `.merged.md` or `.merged.turns.json` is the same file as "
+        "its mic or app stem (a hard link or symlink) runs no step: the sweep writes "
         "`scribe: call-sweep: <output> is MIC` (or `APP`) to stderr and goes on."
     ) in readme
     assert (
-        "A call whose merged.json or merged.md is the same file as its mic or app stem runs no "
-        'step: one stderr line says "<output> is MIC" (or "is APP").'
+        "A call whose merged.json, merged.md or merged.turns.json is the same file as its mic or "
+        'app stem runs no step: one stderr line says "<output> is MIC" (or "is APP").'
     ) in doc
 
 
@@ -3976,6 +4181,80 @@ def test_call_sweep_runs_no_step_on_a_call_whose_output_is_its_own_app_and_says_
     assert calls == []
     assert f"{alias} is APP" in result.output
     assert far.read_bytes() == said
+
+
+@pytest.mark.parametrize("link", ["hard", "sym"])
+@pytest.mark.parametrize("who", ["MIC", "APP"])
+def test_call_sweep_runs_no_turns_on_a_call_whose_turns_file_is_its_mic_or_app_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, who: str, link: str
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    published = time.time_ns() - 600 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    # A finish whose turns step did not run leaves a done merge and no markdown.
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    _steps(monkeypatch, "turns")
+    assert cli.invoke(app, ["call-finish", str(mic), str(far)]).exit_code == 0
+    stem = mic if who == "MIC" else far
+    alias = mic.with_suffix(".merged.turns.json")
+    if link == "hard":
+        os.link(stem, alias)
+    else:
+        alias.symlink_to(stem.name)
+    said = stem.read_bytes()
+    _real_turns(monkeypatch)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert stem.read_bytes() == said
+    assert f"{alias} is {who}" in result.output
+
+
+@pytest.mark.parametrize("fault", ["directory", "loop"])
+@pytest.mark.parametrize("side", ["mic", "app"])
+def test_call_sweep_runs_turns_on_a_merged_call_past_a_fault_at_a_transcript_path_it_never_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    side: Literal["mic", "app"],
+    fault: Literal["directory", "loop"],
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = publish(*recorded(rec), out, run=ffprobe())
+    published = time.time_ns() - 600 * 10**9
+    os.utime(rec / RECEIPT, ns=(published, published))
+    # A finish whose turns step did not run leaves a done merge and no markdown.
+    _transcribes(monkeypatch, {mic.name: "hello there", far.name: "good morning"})
+    _steps(monkeypatch, "turns")
+    assert cli.invoke(app, ["call-finish", str(mic), str(far)]).exit_code == 0
+    match side:
+        case "mic":
+            transcript = mic.with_suffix(".transcript.json")
+        case "app":
+            transcript = far.with_suffix(".transcript.json")
+        case _:
+            assert_never(side)
+    transcript.unlink()
+    match fault:
+        case "directory":
+            transcript.mkdir()
+        case "loop":
+            transcript.symlink_to(transcript.name)
+        case _:
+            assert_never(fault)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert [(name, args["input_path"]) for name, args in calls] == [
+        ("turns", mic.with_suffix(".merged.json"))
+    ], result.output
 
 
 def test_call_sweep_deletes_the_held_originals_only_once_drive_confirms_both_stems(

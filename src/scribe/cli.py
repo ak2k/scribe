@@ -4352,8 +4352,11 @@ def call_finish_command(
     one the file was built from: its sha256 is the one in the file's mic track, or, when
     the file has none, its md5 is the receipt's). Exits 3,
     with nothing done, when another publish holds the lock. Exits 2 before any
-    step when a transcript or the merged file it would write is a directory, a
-    stem, or the other's path. A publish that fails
+    step when a transcript, the merged file, or the merged markdown and turns file
+    it would write is a directory, a stem, or another's path, and before the merge
+    when one has become so while the stems were transcribed. A call that would exit
+    0 at once exits 2 when its merged file, markdown or turns file is one of these.
+    A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
     With SCRIBE_VOICES_DIR set, voices apply then runs on the turns, and its failure does not
@@ -4392,21 +4395,12 @@ def call_finish_command(
     # reports what is wrong with it.
     except (OSError, ValueError):
         skip = False
+    # Planned before the transcribes, which are paid for, and on a call already merged
+    # too, so a stem at an output path is refused either way.
+    _plan_call_outputs(mic_path, app_path, merged=skip)
     if skip:
         typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
         return
-    # Planned before the transcribes, which are paid for. A stem with no name
-    # has no outputs: the mic transcribe reports it.
-    if mic_path.name and app_path.name:
-        outputs = {
-            "the mic transcript": mic_path.with_suffix(".transcript.json"),
-            "the app transcript": app_path.with_suffix(".transcript.json"),
-            "the merged transcript": mic_path.with_suffix(".merged.json"),
-        }
-        try:
-            plan_outputs(outputs, {"MIC": mic_path, "APP": app_path})
-        except AppError as exc:
-            _fail(exc)
     note = _wordless_note(mic_path, app_path)
     # Only this run's transcripts can say the call has no words: a note an earlier run left
     # would end call-sweep's retries even when this run fails or hears a word.
@@ -4421,6 +4415,8 @@ def call_finish_command(
     if mic_before is None or _fingerprint(mic_path) != mic_before:
         typer.echo(f"scribe: {mic_path} changed while it was transcribed; nothing merged", err=True)
         raise typer.Exit(1)
+    # A link made at an output during the transcribes would have the merge or turns write a stem.
+    _plan_call_outputs(mic_path, app_path, merged=False)
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
     if note is not None:
@@ -4430,6 +4426,42 @@ def call_finish_command(
     # its words, so a redo renders it again; one that is absent is not created.
     formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
     _turns_and_voices(mic_path, formats=formats)
+
+
+def _plan_call_outputs(mic_path: Path, app_path: Path, *, merged: bool) -> None:
+    """Exit 2 when an output of call-finish is a directory, a stem, or another output's path.
+
+    A mic with no name has no outputs: its transcribe reports it before any upload. An
+    app with no name has no transcript, but the mic's outputs are still checked. A
+    merged call writes no transcript, so its transcript paths are not checked.
+    """
+    if not mic_path.name:
+        return
+    outputs: dict[str, Path] = {}
+    if not merged:
+        outputs["the mic transcript"] = mic_path.with_suffix(".transcript.json")
+        if app_path.name:
+            outputs["the app transcript"] = app_path.with_suffix(".transcript.json")
+    outputs |= {
+        "the merged transcript": mic_path.with_suffix(".merged.json"),
+        "the merged markdown": mic_path.with_suffix(".merged.md"),
+        "the turns file": mic_path.with_suffix(".merged.turns.json"),
+    }
+    stems = {"MIC": mic_path, "APP": app_path}
+    try:
+        # Each output alone first: one that cannot be looked up, such as a name too
+        # long, would stop the joint plan before it reached a stem at another.
+        for label, path in outputs.items():
+            with suppress(OSError):
+                plan_outputs({label: path}, stems)
+        plan_outputs(outputs, stems)
+    except AppError as exc:
+        _fail(exc)
+    # A link the plan cannot follow is no reason to stop a merged call, which
+    # writes nothing.
+    except OSError:
+        if not merged:
+            raise
 
 
 def _turns_and_voices(mic_path: Path, **given: object) -> None:
@@ -4701,9 +4733,10 @@ def call_sweep_command(
     markdown of a merged.turns.json that names this sha256 or is not older than the merged.json;
     or, when that file has none, its md5 is the receipt's). When the
     mic stem call-finish leaves has a done
-    merged.json and no done merged.md, turns runs on that merged.json, then voices apply on its
-    turns when SCRIBE_VOICES_DIR is set. A call whose merged.json
-    or merged.md is the same file as its mic or app stem runs no step: one stderr line says
+    merged.json and no done merged.md, turns runs on that merged.json, and renders again the
+    srt and vtt captions that are beside it, then voices apply on its
+    turns when SCRIBE_VOICES_DIR is set. A call whose merged.json, merged.md or
+    merged.turns.json is the same file as its mic or app stem runs no step: one stderr line says
     "<output> is MIC" (or "is APP"). After a
     stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
     a failed publish left beside it are removed. One call's failure is logged, keeps those files,
@@ -4757,6 +4790,7 @@ def call_sweep_command(
                 for output in (
                     job.mic.with_suffix(".merged.json"),
                     job.mic.with_suffix(".merged.md"),
+                    job.mic.with_suffix(".merged.turns.json"),
                 )
                 if (label := call_sweep.aliased(job, output)) is not None
             ),
@@ -4775,7 +4809,10 @@ def call_sweep_command(
             )
             # call-finish skips a call whose merge is done, so turns it left undone are run here.
             if call_sweep.unrendered(job):
-                _turns_and_voices(job.mic)
+                _turns_and_voices(
+                    job.mic,
+                    formats=[*_DEFAULT_FORMATS, *_captions_to_render(job.mic, job.app)],
+                )
         # A call-finish that fails after its publish leaves the in-place outputs the only
         # transcript of the call, so they are kept.
         except typer.Exit as exc:
