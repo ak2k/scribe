@@ -72,8 +72,8 @@ def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
             folder / ticket.mic.path, folder / ticket.app.path, stranded=False, receipt=path
         )
         if due(job, now_ns=now_ns, recording=recording):
-            merged = finished(job.mic.with_suffix(".merged.json"), job.mic, path)
-            found.append(replace(job, merge_done=merged))
+            done = finished(job.mic.with_suffix(".merged.json"), job.mic, path)
+            found.append(replace(job, merge_done=done))
     return found
 
 

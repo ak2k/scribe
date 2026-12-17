@@ -3944,11 +3944,11 @@ def test_call_sweep_runs_a_failed_speaker_pass_again_once_a_sweep_from_the_next_
     mic, _far = publish(*recorded(rec), out, run=ffprobe())
     _steps(monkeypatch, "transcribe", "merge")
     signature = inspect.signature(scribe_cli.turns)
-    runs: list[object] = []
+    runs: list[Path] = []
 
     # Every turns run fails one chunk of the speaker pass.
     def turns(*args: object, **kwargs: object) -> None:
-        runs.append(signature.bind(*args, **kwargs).arguments["input_path"])
+        runs.append(cast("Path", signature.bind(*args, **kwargs).arguments["input_path"]))
         stamp = time.time_ns() + 10**9
         for suffix, text in (
             (".merged.json", "{}"),
