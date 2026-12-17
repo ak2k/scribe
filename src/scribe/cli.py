@@ -4101,6 +4101,8 @@ def voices_show(
                 state = record.reason
             case _:
                 assert_never(record.reason)
+        if record.match is not None:
+            state += f", decision {record.match.decision}"
         centroid = record.centroid
         scores = [
             (math.sumprod(mean, centroid), folded)
