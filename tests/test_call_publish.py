@@ -45,7 +45,7 @@ from scribe.schema import Engine, Source, Transcript, Word
 from scribe.writers import to_markdown
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Generator, Iterator, Sequence
 
     from typer.testing import Result
 
@@ -1777,7 +1777,7 @@ def test_call_finish_refuses_a_held_mic_gone_from_its_name_just_after_the_publis
 
     def held_by_publish(
         held_paths: Mapping[str, Path], before: Mapping[str, tuple[_Id | None, _Id | None]]
-    ) -> dict[str, Path]:
+    ) -> tuple[dict[str, Path], dict[str, Path], dict[_Id, str]]:
         kept = real(held_paths, before)
         # Aside, as a release has it while it reads, from the publish's look to the steps.
         held.rename(aside)
@@ -2532,7 +2532,7 @@ def test_call_finish_refuses_a_link_to_the_held_mic_whose_name_no_lookup_reaches
 
 
 @pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
-def test_call_finish_refuses_a_speakers_file_linked_to_the_held_mic_after_its_second_lookup_fails(
+def test_call_finish_refuses_a_speakers_file_linked_to_the_held_mic_whose_plan_lookup_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: bool
 ) -> None:
     monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
@@ -2559,20 +2559,21 @@ def test_call_finish_refuses_a_speakers_file_linked_to_the_held_mic_after_its_se
 
     stat = Path.stat
 
-    def stat_failing_second(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
-        # Of cli's lookups of the held path after the publish, only the second fails.
+    def stat_failing_at_the_plan(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Of cli's lookups of the held path after the publish, only the output plan's fails:
+        # the two before it find the file.
         if (
             lookups
             and self == held
             and inspect.stack()[1].frame.f_globals["__name__"] == "scribe.cli"
         ):
             lookups.append(self)
-            if len(lookups) == 3:
+            if len(lookups) == 4:
                 raise OSError(errno.EIO, "Input/output error")
         return stat(self, *args, **kwargs)
 
     monkeypatch.setattr(call_publish, "publish", publish_then_count)
-    monkeypatch.setattr(Path, "stat", stat_failing_second)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_the_plan)
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
 
