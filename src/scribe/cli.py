@@ -4470,6 +4470,7 @@ def _plan_call_outputs(
         "the turns file": mic_path.with_suffix(".merged.turns.json"),
     }
     stems = {"MIC": mic_path, "APP": app_path, **held}
+    failed: OSError | None = None
     try:
         # Each output alone first: one that cannot be looked up, such as a name too
         # long, would stop the joint plan before it reached a stem at another.
@@ -4479,11 +4480,9 @@ def _plan_call_outputs(
         plan_outputs(outputs, stems)
     except AppError as exc:
         _fail(exc)
-    # A link the plan cannot follow is no reason to stop a merged call, which
-    # writes nothing.
-    except OSError:
-        if not merged:
-            raise
+    # Raised only after the checks below, which can still find the output a held original.
+    except OSError as exc:
+        failed = exc
     sidecars = {"the speakers file": mic_path.with_suffix(".merged.speakers.json")}
     for side in ("mic", "app"):
         if (transcript := outputs.get(f"the {side} transcript")) is not None:
@@ -4494,6 +4493,9 @@ def _plan_call_outputs(
     for label, path in (outputs | sidecars).items():
         if (found := _file_id(path)) is not None and found in originals:
             _fail(InputValidationError(f"{label} {path} is {originals[found]}"))
+    # A link the plan cannot follow is no reason to stop a merged call, which writes nothing.
+    if failed is not None and not merged:
+        raise failed
 
 
 def _held_by_publish(
