@@ -3805,6 +3805,17 @@ def _reembedded(source: Source, turns: Path, record: VoicesSpeaker) -> VoicesSpe
     return again
 
 
+def _refuse_changed(turns: Path, loaded: Transcript, target: Path, stored: VoicesFile) -> None:
+    """Refuse turns.json or the voices file changed since they were read.
+
+    A relabel or another write while the worker ran: the writes after it would undo it.
+    """
+    if _read_turns(turns) != loaded:
+        raise InputValidationError(f"{turns} changed while name read it; run it again")
+    if _read_voices(target) != stored:
+        raise InputValidationError(f"{target} changed while name read it; run it again")
+
+
 def _refuse_linked_outputs(
     folder: Path,
     locked: int,
@@ -3875,6 +3886,7 @@ def voices_name(
                 _refuse_special("the markdown", markdown)
                 _refuse_special("turns.json", turns)
                 record = _reembedded(scope.source, turns, record)
+                _refuse_changed(turns, loaded, target, stored)
                 outputs = {"the voices file": target, "turns.json": turns, "the markdown": markdown}
                 _refuse_linked_outputs(folder, locked, stored, loaded, outputs, who)
             found = _library_entries(folder)

@@ -4566,6 +4566,41 @@ def test_name_on_a_matched_label_refuses_a_markdown_that_links_to_a_file_it_must
     assert sorted(path.name for path in voices.iterdir()) == listed
 
 
+@pytest.mark.parametrize("edited", ["turns", "voices"])
+def test_name_on_a_matched_label_refuses_a_file_changed_while_it_embeds_and_keeps_the_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edited: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    listed = sorted(path.name for path in voices.iterdir())
+    changing = target if edited == "turns" else voices_path(target)
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(changing.read_bytes()))
+    if edited == "turns":
+        data["turns"][0]["text"] = f"{data['turns'][0]['text']} edited"
+    else:
+        data["speakers"][1]["split_half"] = 0.123
+    changed = (json.dumps(data, indent=2) + "\n").encode()
+    heard = hearing([axis(0), axis(9)])
+
+    def reply(intervals: list[list[float]]) -> dict[str, object] | str | None:
+        # Another writer, while the worker runs.
+        changing.write_bytes(changed)
+        return heard.reply(intervals)
+
+    swap(monkeypatch, FakeWorker(reply))
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: {changing} changed while name read it; run it again" in result.output
+    assert changing.read_bytes() == changed
+    assert sorted(path.name for path in voices.iterdir()) == listed
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool
