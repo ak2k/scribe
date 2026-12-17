@@ -4507,35 +4507,35 @@ def _held_by_publish(
     holds whatever file has the source's name once it takes the lock, which need not be the
     file read before.
 
-    A held path that fails to be looked up for a reason other than absence (an I/O error, say)
-    may hold the source all the same: the second map gives the source's file before the publish,
-    by the held label, for the plan to refuse an output that is that file.
+    A held path that fails to be looked up is read again, which tells absence (no file, or a
+    name above it that is no folder) from another error, and a file found then is judged as
+    above. One that still fails for a reason other than absence (an I/O error, say) may hold the
+    source all the same: the second map gives the source's file before the publish, by the held
+    label, for the plan to refuse an output that is that file.
     """
     kept: dict[str, Path] = {}
     unreadable: dict[_FileId, str] = {}
     for label, path in held.items():
         was, source = before[label]
         now = _file_id(path)
+        if now is None:
+            # The first read hides why it failed; the file a second one finds is the one held.
+            try:
+                found = path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                if source is not None:
+                    unreadable[source] = label
+                continue
+            now = found.st_dev, found.st_ino
         # A publish that stopped after its link left the source's file at the held name.
-        if now is not None and (now != was or now == source):
+        if now != was or now == source:
             kept[label] = path
-        elif now is None and source is not None and not _is_absent(path):
-            unreadable[source] = label
     return kept, unreadable
 
 
 type _FileId = tuple[int, int]
-
-
-def _is_absent(path: Path) -> bool:
-    """Return whether `path` names no file, or sits under a name that is no folder."""
-    try:
-        path.stat()
-    except (FileNotFoundError, NotADirectoryError):
-        return True
-    except OSError:
-        return False
-    return False
 
 
 def _file_id(path: Path) -> _FileId | None:
