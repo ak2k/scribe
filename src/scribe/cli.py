@@ -4112,7 +4112,13 @@ def _unrendered(
         return kept, {}, lambda: None
     if not same_turns(stored, loaded.turns):
         return kept, {}, lambda: None
-    shown = _corrected_turns(loaded, stored, kept)
+    # Only a name the turns show is shown again: with no calibration, apply and name show none.
+    showing = set(rendered_labels(stored, loaded.turns).values())
+    speakers = [
+        each if each.label in showing else each.model_copy(update={"named": None})
+        for each in kept.speakers
+    ]
+    shown = _corrected_turns(loaded, stored, kept.model_copy(update={"speakers": speakers}))
     if shown == loaded:
         return kept, {}, lambda: None
     outputs = {"turns.json": turns_path, "the markdown": companion(turns_path, ".md")}

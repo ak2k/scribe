@@ -5508,6 +5508,23 @@ def test_forget_refuses_turns_changed_after_it_wrote_the_markdown_and_leaves_the
         assert target.read_bytes() == edited
 
 
+def test_forget_unnamed_with_no_calibration_writes_no_enrolled_name_into_turns_or_md(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = scanned(calls, "call4", [axis(0), axis(2), axis(4)], monkeypatch)
+    assert _name(target, "Speaker 1", "Alice").exit_code == 0
+    outputs = (target, target.with_name("call4.md"))
+    kept = [path.read_bytes() for path in outputs]
+    assert "Alice" not in {turn.speaker for turn in Transcript.load(target).turns}
+
+    forgot = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(calls)])
+
+    assert forgot.exit_code == 0, forgot.output
+    assert [path.read_bytes() for path in outputs] == kept
+
+
 def test_readme_says_apply_holds_the_library_lock() -> None:
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())
