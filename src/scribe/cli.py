@@ -3902,11 +3902,13 @@ def voices_name(
                 _refuse_special("the markdown", markdown)
                 _refuse_special("turns.json", turns)
                 record = _reembedded(scope.source, turns, record)
+            found = _library_entries(folder)
+            _refuse_library_clash(found, stored, record, who, was)
+            if was is not None:
+                # After the worker run and the library read, either of which a change can outlast.
                 _refuse_changed(turns, loaded, target, stored)
                 outputs = {"the voices file": target, "turns.json": turns, "the markdown": markdown}
                 _refuse_linked_outputs(folder, locked, stored, loaded, outputs, who)
-            found = _library_entries(folder)
-            _refuse_library_clash(found, stored, record, who, was)
             file_name = _enrolled_file(folder, locked, stored, target, record, who, found)
             named = VoicesNamed(name=who, by="enrolled", entry=file_name)
             # A corrected name keeps how it was scored, now as an enrolled name.

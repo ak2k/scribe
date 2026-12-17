@@ -4677,6 +4677,51 @@ def test_name_on_a_matched_label_refuses_a_library_replaced_while_it_embeds(
     assert not list(tmp_path.rglob("dan.*.voice.json"))
 
 
+@pytest.mark.parametrize("changed", ["markdown", "turns", "voices"])
+def test_name_on_a_matched_label_refuses_a_file_changed_while_it_reads_the_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    bob = next(voices.glob("bob.*.voice.json"))
+    entry = bob.read_bytes()
+    md = target.with_name("call4.md")
+    edited = target if changed == "turns" else voices_path(target)
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(edited.read_bytes()))
+    for each in data["turns" if changed == "turns" else "speakers"]:
+        if changed == "turns" and each["speaker"] == "Speaker 2":
+            each["speaker"] = "Carol"
+        elif changed == "voices" and each["label"] == "Speaker 2":
+            each.update({"centroid": None, "reason": "purged"})
+    text = json.dumps(data, indent=2) + "\n"
+
+    def racing(path: Path, option: str) -> bytes:
+        # Another writer, while name reads Bob's entry.
+        if path == bob and changed == "markdown":
+            md.unlink()
+            md.symlink_to(bob)
+        elif path == bob:
+            edited.write_text(text, encoding="utf-8")
+        return read_regular_bytes(path, option)
+
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", racing)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert bob.read_bytes() == entry
+    if changed == "markdown":
+        assert f"scribe: the markdown {md} is the library file {bob}" in result.output
+    else:
+        assert f"scribe: {edited} changed while name read it; run it again" in result.output
+        assert edited.read_text(encoding="utf-8") == text
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool
