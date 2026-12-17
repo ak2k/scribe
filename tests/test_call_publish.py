@@ -1754,6 +1754,52 @@ def test_call_finish_refuses_a_link_to_a_held_original_an_earlier_publish_linked
     assert held.read_bytes() == before
 
 
+def test_call_finish_refuses_a_link_to_the_held_mic_whose_lookup_after_the_publish_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    alias.symlink_to(held)
+    before = mic.read_bytes()
+    published = False
+    publish = call_publish.publish
+
+    def publish_then_flag(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        nonlocal published
+        try:
+            return publish(*args, **kwargs)
+        finally:
+            published = True
+
+    stat = Path.stat
+
+    def stat_failing_at_held(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # One EIO on cli's lookup of the held path once the publish is done; the plan's own
+        # reads of it, through the link at the output, still work.
+        if (
+            published
+            and self == held
+            and inspect.stack()[1].frame.f_globals["__name__"] == "scribe.cli"
+        ):
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(call_publish, "publish", publish_then_flag)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_held)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {out / alias.name} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 @pytest.mark.parametrize("turns_file", [True, False], ids=["link", "dangling-link"])
 def test_call_finish_skips_a_merged_call_whose_gone_app_has_another_file_at_its_held_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns_file: bool
