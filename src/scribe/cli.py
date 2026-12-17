@@ -4191,6 +4191,11 @@ def _clear_centroids(
         if changed:
             kept = _still_current(path, stored, stored.model_copy(update={"speakers": speakers}))
             # Before any write: a refused output leaves the call as it was.
+            for alias in files:
+                # A link to this file reads it cleared, so its own turns would keep the name:
+                # `_unrendered` refuses a link whose turns it would write back.
+                if alias.is_symlink() and alias.samefile(path):
+                    _unrendered(alias, stored, kept, folders)
             kept, unrendered, check = _unrendered(path, stored, kept, folders)
             try:
                 # The voices file last: until it is written, a rerun finds the name to clear

@@ -5573,6 +5573,27 @@ def test_forget_refuses_a_markdown_linked_to_the_recording_while_its_check_reads
     assert audio.read_bytes() == recording
 
 
+def test_forget_refuses_a_voices_file_link_whose_own_turns_show_the_name_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    copy = calls / "copy.turns.json"
+    copy.write_bytes(target.read_bytes())
+    calls.joinpath("copy.md").write_bytes(target.with_name("call4.md").read_bytes())
+    calls.joinpath("copy.voices.json").symlink_to(voices_path(target).name)
+    outputs = [voices_path(target), target, target.with_name("call4.md"), copy, calls / "copy.md"]
+    kept = [each.read_bytes() for each in outputs]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"the voices file {calls / 'copy.voices.json'} is not a regular file" in forgot.output
+    assert [each.read_bytes() for each in outputs] == kept
+    assert runner.invoke(app, ["voices", "show", str(copy)]).exit_code == 0
+
+
 def test_forget_unnamed_with_no_calibration_writes_no_enrolled_name_into_turns_or_md(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
