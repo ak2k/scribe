@@ -649,6 +649,8 @@ def _replace(transcript: Transcript, path: Path) -> None:
         # mkstemp's owner-only mode would otherwise replace the file's own.
         temporary.chmod(stat.S_IMODE(target.stat().st_mode))
         transcript.dump(temporary)
+        # Looked at again: a held original can be put back at the name during the write.
+        _refuse_held(path)
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)

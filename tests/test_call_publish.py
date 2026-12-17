@@ -13,6 +13,7 @@ import resource
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -1715,6 +1716,43 @@ def test_call_finish_pick_keeps_the_held_app_linked_during_the_pick(
     assert held.read_bytes() == before
     assert result.exit_code == 2, result.output
     assert f"{alias} is the held APP" in result.output
+
+
+def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_while_the_fill_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    aside = held.with_name(f"{held.name}.aside")
+    before = mic.read_bytes()
+    alias = (out / mic.name).with_suffix(".transcript.json")
+    real_mkstemp = tempfile.mkstemp
+
+    def during(audio: Path) -> None:
+        # Aside, as a release has it while it reads; the fill's first look finds no file.
+        if audio.name == mic.name:
+            held.rename(aside)
+            alias.unlink()
+            alias.symlink_to(held)
+
+    def mkstemp(**options: str | Path) -> tuple[int, str]:
+        # Put back before the fill renames its temporary file over the name.
+        if aside.exists():
+            aside.rename(held)
+        return real_mkstemp(**options)
+
+    _cross_checked(monkeypatch, during)
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held MIC" in result.output
 
 
 def test_turns_outside_call_finish_writes_an_output_made_a_link_loop_during_the_write(
