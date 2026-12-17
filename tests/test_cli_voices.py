@@ -4796,7 +4796,7 @@ def _matched_call4(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Pat
 
 
 def _stopped_after_the_entry(target: Path) -> tuple[tuple[Path, ...], list[bytes]]:
-    """Name Speaker 1 Dan, then put the outputs back as a run stopped after its entry leaves them."""
+    """Name Speaker 1 Dan; restore the outputs, as a stop after the entry write leaves them."""
     outputs = (target, voices_path(target), target.with_name("call4.md"))
     kept = [path.read_bytes() for path in outputs]
     assert _name(target, "Speaker 1", "Dan").exit_code == 0
@@ -4834,6 +4834,65 @@ def test_name_on_a_matched_label_refuses_an_entry_synced_in_or_out_while_it_read
     assert f"scribe: the library {voices} changed while name read it; run it again" in result.output
     assert list(voices.glob("dan.*.voice.json")) == ([moved] if synced == "arrived" else [])
     assert [path.read_bytes() for path in outputs] == kept
+
+
+@pytest.mark.parametrize("during", ["entry", "voices", "markdown"])
+def test_name_on_a_matched_label_refuses_an_output_linked_to_an_entry_while_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    from scribe.voices import write_entry  # noqa: PLC0415 - see above
+
+    voices, target = _matched_call4(tmp_path, monkeypatch)
+    bob = next(voices.glob("bob.*.voice.json"))
+    md = target.with_name("call4.md")
+    before = voices_path(target).read_bytes()
+    # Another program, once a write is done, links the output a later write takes to an entry.
+    linked = target if during == "markdown" else md
+    held: list[Path] = []
+
+    def link(entry: Path) -> None:
+        if not held:
+            held.append(entry)
+            linked.unlink()
+            linked.symlink_to(entry)
+
+    def entry_written(
+        folder: Path, entry: VoiceEntry, *, dir_fd: int | None = None
+    ) -> tuple[str, bool]:
+        written = write_entry(folder, entry, dir_fd=dir_fd)
+        link(folder / written[0])
+        return written
+
+    real_voices: Callable[..., None] = cli._rewrite_voices  # pyright: ignore[reportPrivateUsage]  # test seam
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def voices_written(*args: object) -> None:
+        real_voices(*args)
+        link(bob)
+
+    def artifact_written(path: Path, text: str) -> None:
+        real_write(path, text)
+        if path == md:
+            link(bob)
+
+    seams = {
+        "entry": ("write_entry", entry_written),
+        "voices": ("_rewrite_voices", voices_written),
+        "markdown": ("_write_artifact", artifact_written),
+    }
+    seam, wrapper = seams[during]
+    monkeypatch.setattr(f"scribe.cli.{seam}", wrapper)
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    (entry,) = held
+    described = "turns.json" if during == "markdown" else "the markdown"
+    assert f"scribe: {described} {linked} is the library file {entry}" in result.output
+    assert json.loads(entry.read_bytes())["kind"] == "named"
+    if during == "entry":
+        # Refused before the voices file write, so a rerun finishes it.
+        assert voices_path(target).read_bytes() == before
 
 
 @pytest.mark.parametrize("purged", [False, True])

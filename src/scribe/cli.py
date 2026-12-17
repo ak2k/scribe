@@ -3866,6 +3866,32 @@ def _corrected_turns(loaded: Transcript, stored: VoicesFile, current: VoicesFile
     return render(unrendered, current) or unrendered
 
 
+def _write_corrected(
+    folder: Path,
+    locked: int,
+    outputs: Mapping[str, Path],
+    loaded: Transcript,
+    stored: VoicesFile,
+    current: VoicesFile,
+    who: str,
+) -> None:
+    """Write `current` over the voices file `stored` was read from, then the turns it renders.
+
+    Each write is checked again just before it: a link made during the write before would take it.
+    """
+    _refuse_linked_outputs(folder, locked, stored, loaded, outputs, who)
+    _rewrite_voices(outputs["the voices file"], current)
+    shown = _corrected_turns(loaded, stored, current)
+    # The markdown first, in apply's order.
+    writes = {
+        "the markdown": to_markdown(shown),
+        "turns.json": shown.model_dump_json(indent=2) + "\n",
+    }
+    for key, text in writes.items():
+        _refuse_linked_outputs(folder, locked, current, loaded, outputs, who)
+        _write_artifact(outputs[key], text)
+
+
 @voices_app.command(name="name")
 def voices_name(
     transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
@@ -3901,6 +3927,7 @@ def voices_name(
                 raise InputValidationError(f"{label} has no stored voice in {target}")
             _refuse_held_name(stored, target, who)
             markdown = companion(transcript, ".md")
+            outputs = {"the voices file": target, "turns.json": turns, "the markdown": markdown}
             matched = record.match
             if was is not None:
                 # A name a match gave holds no voice: embed its stored intervals again.
@@ -3914,7 +3941,6 @@ def voices_name(
                 # After the worker run and the library read, either of which a change can outlast.
                 _refuse_changed(turns, loaded, target, stored)
                 _refuse_special("the markdown", markdown)
-                outputs = {"the voices file": target, "turns.json": turns, "the markdown": markdown}
                 _refuse_linked_outputs(folder, locked, stored, loaded, outputs, who)
                 # The checks of the entry write saw only the entries listed: a sync can move one.
                 if _library_files(folder) != listed:
@@ -3934,12 +3960,10 @@ def voices_name(
             )
             speakers = [cleared if each.label == label else each for each in stored.speakers]
             current = stored.model_copy(update={"speakers": speakers})
-            _rewrite_voices(target, current)
-            if was is not None:
-                shown = _corrected_turns(loaded, stored, current)
-                # The markdown first, in apply's order.
-                _write_artifact(markdown, to_markdown(shown))
-                _write_artifact(turns, shown.model_dump_json(indent=2) + "\n")
+            if was is None:
+                _rewrite_voices(target, current)
+            else:
+                _write_corrected(folder, locked, outputs, loaded, stored, current, who)
     except (AppError, OSError) as exc:
         _fail(AppError(str(exc)))
     spoken = f"{record.segments} segments, {record.seconds:.1f} s"
