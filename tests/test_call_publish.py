@@ -1534,6 +1534,39 @@ def test_call_finish_refuses_a_link_to_the_held_original_at_the_turns_file_befor
     assert held.read_bytes() == before
 
 
+def test_call_finish_retry_with_the_receipt_refuses_a_link_to_the_receipt_folder_held_mic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    published = publish(mic, far, out, run=ffprobe())
+    # A retry is run on the published stems, as call-sweep runs it, so the originals the
+    # publish held are under the recorder folder, not beside the stems.
+    held = mic.parent / "published" / mic.name
+    alias = out / published[1].with_suffix(".transcript.json").name
+    alias.symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+
+    result = cli.invoke(
+        app,
+        [
+            "call-finish",
+            str(published[0]),
+            str(published[1]),
+            "--receipt",
+            str(mic.parent / RECEIPT),
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 # Private to cli: the writer under test, the refusal a real command ends with, and the call
 # call-finish makes of each step.
 _write_whole = scribe_cli._write_whole  # pyright: ignore[reportPrivateUsage]  # see above
@@ -2838,6 +2871,16 @@ def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it()
         "made at a transcript, `.merged.json`, `.merged.md` or `.merged.turns.json` while a step"
         " runs makes the step that would write through it exit 2"
     ) in " ".join(readme.split())
+
+
+def test_call_finish_documents_the_held_originals_of_the_receipts_folder() -> None:
+    docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+
+    assert (
+        'With --receipt, the originals under the receipt\'s folder "published/" whose md5 is the'
+        " receipt's are held as well, so a retry on the published stems refuses an output linked"
+        " to one."
+    ) in docstring
 
 
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
