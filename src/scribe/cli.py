@@ -4396,7 +4396,7 @@ def call_finish_command(
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
-    held = _held_by_publish(held, before)
+    held, unreadable = _held_by_publish(held, before)
     try:
         # Only a file is a merge's output; anything else there is refused below.
         skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
@@ -4406,7 +4406,7 @@ def call_finish_command(
         skip = False
     # Planned before the transcribes, which are paid for, and on a call already merged
     # too, so a stem at an output path is refused either way.
-    _plan_call_outputs(mic_path, app_path, merged=skip, held=held)
+    _plan_call_outputs(mic_path, app_path, merged=skip, held=held, unreadable=unreadable)
     if skip:
         typer.echo(f"scribe: skip: {mic_path} is already merged", err=True)
         return
@@ -4425,7 +4425,7 @@ def call_finish_command(
         typer.echo(f"scribe: {mic_path} changed while it was transcribed; nothing merged", err=True)
         raise typer.Exit(1)
     # A link made at an output during the transcribes would have the merge or turns write a stem.
-    _plan_call_outputs(mic_path, app_path, merged=False, held=held)
+    _plan_call_outputs(mic_path, app_path, merged=False, held=held, unreadable=unreadable)
     mic_transcript = mic_path.with_suffix(".transcript.json")
     app_transcript = app_path.with_suffix(".transcript.json")
     if note is not None:
@@ -4438,13 +4438,20 @@ def call_finish_command(
 
 
 def _plan_call_outputs(
-    mic_path: Path, app_path: Path, *, merged: bool, held: Mapping[str, Path]
+    mic_path: Path,
+    app_path: Path,
+    *,
+    merged: bool,
+    held: Mapping[str, Path],
+    unreadable: Mapping[_FileId, str],
 ) -> None:
     """Exit 2 when an output of call-finish is a directory, a stem, a held stem or another output.
 
     `held` names the originals this call's publish holds under `published/`. A Parakeet
     transcript, disputes list or speakers file a step writes is refused only when it is one
-    of them: the step plans it against its own inputs, which hold none.
+    of them: the step plans it against its own inputs, which hold none. `unreadable` names, by
+    the file each source was before the publish, a held original whose path failed to be looked
+    up after it for a reason other than absence: no output is that file either.
 
     A mic with no name has no outputs: its transcribe reports it before any upload. An
     app with no name has no transcript, but the mic's outputs are still checked. A
@@ -4482,15 +4489,16 @@ def _plan_call_outputs(
         if (transcript := outputs.get(f"the {side} transcript")) is not None:
             sidecars[f"the {side} Parakeet transcript"] = sibling(transcript, ".parakeet.json")
             sidecars[f"the {side} disputes list"] = sibling(transcript, ".disputes.md")
-    originals = {_file_id(path): label for label, path in held.items()}
-    for label, path in sidecars.items():
+    originals = {found: label for label, path in held.items() if (found := _file_id(path))}
+    originals |= unreadable
+    for label, path in (outputs | sidecars).items():
         if (found := _file_id(path)) is not None and found in originals:
             _fail(InputValidationError(f"{label} {path} is {originals[found]}"))
 
 
 def _held_by_publish(
     held: Mapping[str, Path], before: Mapping[str, tuple[_FileId | None, _FileId | None]]
-) -> dict[str, Path]:
+) -> tuple[dict[str, Path], dict[_FileId, str]]:
     """Keep each held path whose file the publish put there, or that is its source's file.
 
     `before` gives the file at each held path and the file its source was, before the publish.
@@ -4498,18 +4506,36 @@ def _held_by_publish(
     stays out, as does a held path that cannot be looked up, such as a link loop. The publish
     holds whatever file has the source's name once it takes the lock, which need not be the
     file read before.
+
+    A held path that fails to be looked up for a reason other than absence (an I/O error, say)
+    may hold the source all the same: the second map gives the source's file before the publish,
+    by the held label, for the plan to refuse an output that is that file.
     """
     kept: dict[str, Path] = {}
+    unreadable: dict[_FileId, str] = {}
     for label, path in held.items():
         was, source = before[label]
         now = _file_id(path)
         # A publish that stopped after its link left the source's file at the held name.
         if now is not None and (now != was or now == source):
             kept[label] = path
-    return kept
+        elif now is None and source is not None and not _is_absent(path):
+            unreadable[source] = label
+    return kept, unreadable
 
 
 type _FileId = tuple[int, int]
+
+
+def _is_absent(path: Path) -> bool:
+    """Return whether `path` names no file, or sits under a name that is no folder."""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _file_id(path: Path) -> _FileId | None:
