@@ -4601,6 +4601,40 @@ def test_name_on_a_matched_label_refuses_a_file_changed_while_it_embeds_and_keep
     assert sorted(path.name for path in voices.iterdir()) == listed
 
 
+def test_name_on_a_matched_label_rerun_writes_no_second_entry_beside_its_renamed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    outputs = (target, voices_path(target), target.with_name("call4.md"))
+    kept = [path.read_bytes() for path in outputs]
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert _name(target, "Speaker 1", "Dan").exit_code == 0
+    # As a run stopped after its entry write leaves them, the entry renamed since.
+    for path, data in zip(outputs, kept, strict=True):
+        path.write_bytes(data)
+    (entry,) = voices.glob("dan.*.voice.json")
+    renamed = entry.rename(voices / "dan.0000000000000000.voice.json")
+
+    # One interval embeds no voice this time, so the entry it makes is another.
+    def reply(intervals: list[list[float]]) -> dict[str, object]:
+        return answer(intervals, embeddings=[None, *[axis(0)] * (len(intervals) - 1)])
+
+    swap(monkeypatch, FakeWorker(reply))
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    message = f"Dan already has an entry from Speaker 1 of this recording in {renamed}"
+    assert f"scribe: {message}; nothing was changed" in result.output
+    assert list(voices.glob("dan.*.voice.json")) == [renamed]
+    assert [path.read_bytes() for path in outputs] == kept
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool

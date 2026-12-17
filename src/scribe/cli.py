@@ -3740,6 +3740,14 @@ def _enrolled_file(
         None,
     )
     if file_name is None:
+        # One entry of a name per recording and model, whatever its file is named now.
+        for each, held in found:
+            mine = (fold(held.name), held.source.audio_sha256, held.model)
+            if is_entry_name(each) and mine == (fold(who), stored.audio.sha256, stored.model):
+                raise InputValidationError(
+                    f"{who} already has an entry from {label} of this recording in "
+                    f"{folder / each}; nothing was changed"
+                )
         file_name, wrote = write_entry(folder, entry, dir_fd=locked)
         # Anything else at the name would leave the cleared centroid with no readable copy.
         if not wrote:
