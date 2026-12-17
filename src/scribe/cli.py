@@ -3912,6 +3912,7 @@ def voices_name(
             if was is not None:
                 # After the worker run and the library read, either of which a change can outlast.
                 _refuse_changed(turns, loaded, target, stored)
+                _refuse_special("the markdown", markdown)
                 outputs = {"the voices file": target, "turns.json": turns, "the markdown": markdown}
                 _refuse_linked_outputs(folder, locked, stored, loaded, outputs, who)
             file_name = _enrolled_file(folder, locked, stored, target, record, who, found)
