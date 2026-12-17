@@ -1740,11 +1740,11 @@ def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_while_the_fill
             alias.unlink()
             alias.symlink_to(held)
 
-    def mkstemp(**options: str | Path) -> tuple[int, str]:
+    def mkstemp(prefix: str, dir: Path) -> tuple[int, str]:
         # Put back before the fill renames its temporary file over the name.
         if aside.exists():
             aside.rename(held)
-        return real_mkstemp(**options)
+        return real_mkstemp(prefix=prefix, dir=dir)
 
     _cross_checked(monkeypatch, during)
     monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
@@ -1819,8 +1819,11 @@ def test_call_finish_turns_in_place_write_keeps_the_held_app_linked_as_it_starts
             alias.symlink_to(held)
         real(path, text, existing)
 
-    # A new file that could not take the old one's owner, so the output is written in place.
-    monkeypatch.setattr(scribe_cli, "_same_access", lambda *_given: False)
+    def same_access(*_given: object) -> bool:
+        # A new file that could not take the old one's owner, so the output is written in place.
+        return False
+
+    monkeypatch.setattr(scribe_cli, "_same_access", same_access)
     monkeypatch.setattr(scribe_cli, "_rewrite", rewrite)
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
