@@ -145,8 +145,10 @@ def _merged(job: Unfinished, *, retry: bool) -> bool:
     merged = job.mic.with_suffix(".merged.json")
     if _file_mtime(merged) is not None and not finished(merged, job.mic, job.receipt):
         return False
-    # `retry` says a failed speaker pass leaves the markdown not done.
-    if retry and _speakers_failed(job.mic.with_suffix(".merged.speakers.json")):
+    # `retry` says a failed speaker pass leaves the markdown not done. Only with a done merge:
+    # call-finish would transcribe a call with none again.
+    speakers = job.mic.with_suffix(".merged.speakers.json")
+    if retry and _file_mtime(merged) is not None and _speakers_failed(speakers):
         return False
     return finished(output, job.mic, job.receipt) and not aliased(job, output)
 

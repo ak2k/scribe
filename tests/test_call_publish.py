@@ -3973,6 +3973,28 @@ def test_call_sweep_runs_a_failed_speaker_pass_again_once_a_sweep_from_the_next_
     assert runs == [merged, merged]
 
 
+def test_call_sweep_transcribes_no_call_whose_speaker_pass_failed_and_whose_merge_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    stamp = (rec / RECEIPT).stat().st_mtime_ns + 10**9
+    for suffix, text in (
+        (".merged.md", "turns\n"),
+        (".merged.speakers.json", json.dumps({"chunks_failed": [0, 1]})),
+    ):
+        mic.with_suffix(suffix).write_text(text)
+        os.utime(mic.with_suffix(suffix), ns=(stamp, stamp))
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert calls == []
+
+
 def test_the_readme_says_a_speakers_file_with_failed_chunks_makes_call_sweep_run_turns_again() -> (
     None
 ):
