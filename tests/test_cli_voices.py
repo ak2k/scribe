@@ -5451,6 +5451,28 @@ def test_forget_refuses_a_markdown_that_links_to_a_missing_self_entry_and_create
     assert not entry.exists()
 
 
+def test_forget_refuses_a_voices_file_that_is_a_link_before_it_writes_the_turns_or_markdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    target = _rendered_call4(calls, monkeypatch)
+    path = voices_path(target)
+    away = tmp_path / "away"
+    away.mkdir()
+    moved = away / path.name
+    path.rename(moved)
+    path.symlink_to(moved)
+    outputs = (moved, target, target.with_name("call4.md"))
+    kept = [each.read_bytes() for each in outputs]
+
+    forgot = runner.invoke(app, ["voices", "forget", "Bob", "--in", str(calls)])
+
+    assert forgot.exit_code == 2, forgot.output
+    assert f"the voices file {path} is not a regular file" in forgot.output
+    assert [each.read_bytes() for each in outputs] == kept
+
+
 def test_readme_says_apply_holds_the_library_lock() -> None:
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = " ".join(readme.read_text(encoding="utf-8").split())

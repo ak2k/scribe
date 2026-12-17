@@ -4062,6 +4062,9 @@ def _refuse_amiss(
     plan_outputs(
         {"the voices file": path, **outputs}, {**_recordings(outputs["turns.json"], loaded), **held}
     )
+    # Written last, it refuses a link: the outputs written before would show a name it keeps.
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise InputValidationError(f"the voices file {path} is not a regular file")
     locked = _HELD_LIBRARY.get()
     shut = [each.stat() for each in (library, *folders)]
     shut += [] if locked is None else [os.fstat(locked)]
