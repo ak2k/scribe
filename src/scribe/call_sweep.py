@@ -149,7 +149,8 @@ def _speakers_failed(path: Path) -> bool:
     """
     try:
         loaded = cast("object", json.loads(_read_file(path)))
-    except (OSError, ValueError):
+    # json raises RecursionError, not ValueError, on a file nested deeper than it can decode.
+    except (OSError, ValueError, RecursionError):
         return False
     if not isinstance(loaded, dict):
         return False

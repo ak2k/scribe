@@ -3893,6 +3893,27 @@ def test_call_sweep_finds_again_a_published_call_whose_speaker_pass_failed_chunk
     assert [job.mic for job in found] == [mic]
 
 
+@pytest.mark.parametrize("opening", [b"[", b'{"a": '], ids=["array", "object"])
+def test_call_sweep_finds_no_call_in_a_speakers_file_nested_too_deep_to_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opening: bytes
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    stamp = (rec / RECEIPT).stat().st_mtime_ns + 10**9
+    outputs = {
+        ".merged.json": b"{}",
+        ".merged.md": b"turns\n",
+        ".merged.speakers.json": opening * 100_000,
+    }
+    for suffix, data in outputs.items():
+        mic.with_suffix(suffix).write_bytes(data)
+        os.utime(mic.with_suffix(suffix), ns=(stamp, stamp))
+
+    assert call_sweep.find(rec, now_ns=time.time_ns(), recording=False) == []
+
+
 def test_the_readme_says_a_speakers_file_with_failed_chunks_makes_call_sweep_run_turns_again() -> (
     None
 ):
