@@ -328,9 +328,11 @@ before it deletes an entry: exit 2. `--unnamed` nulls every stored centroid
 instead, with `reason: "purged"`. `name` and `forget` exit 2 while another of
 them holds the library. Where a cleared name was rendered in the `.turns.json`
 and `.md` beside a voices file, a forget writes both back with the scanned
-labels (names it did not clear still render), and the voices file keeps the
-scanned fingerprint; an output that links to a recording or a library file
-stops it before it rewrites that voices file: exit 2. A forget leaves copies in
+labels (names it did not clear stay as they were shown), and the voices file
+keeps the scanned fingerprint. An output that links to a recording, into the
+library or into a folder it reads, or a voices file that is a link, stops it
+before it writes that call: exit 2. So does a `.turns.json` or voices file that
+changes while it writes them back. A forget leaves copies in
 the synced folder's trash and version history, and the name where it was
 rendered in any other `.md` or `.turns.json` file.
 
