@@ -4911,6 +4911,40 @@ def test_name_on_a_matched_label_corrects_a_transcript_in_the_library_named_like
     assert {turn.speaker for turn in Transcript.load(target).turns} == {"Dan", "Speaker 2"}
 
 
+@pytest.mark.parametrize("during", ["listing", "markdown"])
+def test_name_on_a_matched_label_keeps_a_turns_edit_made_while_it_checks_or_writes_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    _, target = _matched_call4(tmp_path, monkeypatch)
+    md = target.with_name("call4.md")
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(target.read_bytes()))
+    data["turns"][0]["text"] = f"{data['turns'][0]['text']} edited"
+    changed = (json.dumps(data, indent=2) + "\n").encode()
+    real_list = cli.library_files
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    # An editor saves turns.json while name lists the library, or once it wrote the markdown.
+    def listing(folder: Path) -> list[Path]:
+        target.write_bytes(changed)
+        return real_list(folder)
+
+    def artifact_written(path: Path, text: str) -> None:
+        real_write(path, text)
+        if path == md:
+            target.write_bytes(changed)
+
+    if during == "listing":
+        monkeypatch.setattr("scribe.cli.library_files", listing)
+    else:
+        monkeypatch.setattr("scribe.cli._write_artifact", artifact_written)
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: {target} changed while name read it; run it again" in result.output
+    assert target.read_bytes() == changed
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool

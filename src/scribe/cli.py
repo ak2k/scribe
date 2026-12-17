@@ -3814,9 +3814,9 @@ def _reembedded(source: Source, turns: Path, record: VoicesSpeaker) -> VoicesSpe
 
 
 def _refuse_changed(turns: Path, loaded: Transcript, target: Path, stored: VoicesFile) -> None:
-    """Refuse turns.json or the voices file changed since they were read.
+    """Refuse turns.json or the voices file that no longer holds what was read or written there.
 
-    A relabel or another write while the worker ran: the writes after it would undo it.
+    A relabel or another write meanwhile: the writes after it would undo it.
     """
     if _read_turns(turns) != loaded:
         raise InputValidationError(f"{turns} changed while name read it; run it again")
@@ -3824,7 +3824,7 @@ def _refuse_changed(turns: Path, loaded: Transcript, target: Path, stored: Voice
         raise InputValidationError(f"{target} changed while name read it; run it again")
 
 
-def _refuse_linked_outputs(
+def _refuse_moved_outputs(
     folder: Path,
     locked: int,
     stored: VoicesFile,
@@ -3832,10 +3832,12 @@ def _refuse_linked_outputs(
     outputs: Mapping[str, Path],
     who: str,
 ) -> None:
-    """Refuse an output whose write lands on a recording, a library file or `who`'s new entry.
+    """Refuse an output changed from `loaded` or `stored`, or one whose write lands amiss.
 
-    The markdown and turns.json are written through a link, as apply writes them.
+    Amiss is on a pipe, a recording, a library file or `who`'s new entry: the markdown and
+    turns.json are written through a link, as apply writes them.
     """
+    _refuse_special("the markdown", outputs["the markdown"])
     here, mine = folder.stat(), os.fstat(locked)
     # The files listed by path below would not be the ones the entry write lands beside.
     if (here.st_dev, here.st_ino) != (mine.st_dev, mine.st_ino):
@@ -3850,6 +3852,8 @@ def _refuse_linked_outputs(
     plan_outputs(outputs, {**_recordings(outputs["turns.json"], loaded), **library})
     entry = entry_file_name(who, stored.audio.sha256, stored.model)
     _refuse_entry_links(outputs, folder, locked, entry)
+    # Last: an edit made while the library is listed would be undone too.
+    _refuse_changed(outputs["turns.json"], loaded, outputs["the voices file"], stored)
 
 
 def _corrected_turns(loaded: Transcript, stored: VoicesFile, current: VoicesFile) -> Transcript:
@@ -3879,9 +3883,10 @@ def _write_corrected(
 ) -> None:
     """Write `current` over the voices file `stored` was read from, then the turns it renders.
 
-    Each write is checked again just before it: a link made during the write before would take it.
+    Each write is checked again just before it: a link or an edit made during the write before
+    would take it or be undone.
     """
-    _refuse_linked_outputs(folder, locked, stored, loaded, outputs, who)
+    _refuse_moved_outputs(folder, locked, stored, loaded, outputs, who)
     _rewrite_voices(outputs["the voices file"], current)
     shown = _corrected_turns(loaded, stored, current)
     # The markdown first, in apply's order.
@@ -3890,7 +3895,7 @@ def _write_corrected(
         "turns.json": shown.model_dump_json(indent=2) + "\n",
     }
     for key, text in writes.items():
-        _refuse_linked_outputs(folder, locked, current, loaded, outputs, who)
+        _refuse_moved_outputs(folder, locked, current, loaded, outputs, who)
         _write_artifact(outputs[key], text)
 
 
@@ -3941,9 +3946,7 @@ def voices_name(
             _refuse_library_clash(found, stored, record, who, was)
             if was is not None:
                 # After the worker run and the library read, either of which a change can outlast.
-                _refuse_changed(turns, loaded, target, stored)
-                _refuse_special("the markdown", markdown)
-                _refuse_linked_outputs(folder, locked, stored, loaded, outputs, who)
+                _refuse_moved_outputs(folder, locked, stored, loaded, outputs, who)
                 # The checks of the entry write saw only the entries listed: a sync can move one.
                 if _library_files(folder) != listed:
                     raise InputValidationError(
