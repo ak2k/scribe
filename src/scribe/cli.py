@@ -4495,9 +4495,9 @@ def _held_by_publish(
 
     `before` gives the file at each held path and the file its source was, before the publish.
     The publish keeps a source whose held name another file has, so a file already there
-    stays out, as does a held path that cannot be looked up, such as a link loop. The file
-    the publish holds is the one at the source's name once it has the lock, which may be
-    another than the one read before.
+    stays out, as does a held path that cannot be looked up, such as a link loop. The publish
+    holds whatever file has the source's name once it takes the lock, which need not be the
+    file read before.
     """
     kept: dict[str, Path] = {}
     for label, path in held.items():
