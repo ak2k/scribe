@@ -4895,6 +4895,22 @@ def test_name_on_a_matched_label_refuses_an_output_linked_to_an_entry_while_it_w
         assert voices_path(target).read_bytes() == before
 
 
+def test_name_on_a_matched_label_corrects_a_transcript_in_the_library_named_like_an_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    _bob_calibrated(tmp_path / "Calls", monkeypatch)
+    target = stage(voices, "call.voice", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 0, result.output
+    assert {turn.speaker for turn in Transcript.load(target).turns} == {"Dan", "Speaker 2"}
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool

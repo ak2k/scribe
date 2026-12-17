@@ -3842,8 +3842,10 @@ def _refuse_linked_outputs(
         raise InputValidationError(
             f"the library {folder} was replaced while name read it; run it again"
         )
-    # Conflict copies too: a sync client's copy can be the only file left of an entry.
-    held = sorted({*library_files(folder), *_library_files(folder)})
+    # Conflict copies too: a sync client's copy can be the only file left of an entry. A
+    # transcript kept in the library folder is none, though its name holds ".voice".
+    copies = [path for path in _library_files(folder) if not is_turns_name(path.name)]
+    held = sorted({*library_files(folder), *copies})
     library = {f"the library file {path}": path for path in held}
     plan_outputs(outputs, {**_recordings(outputs["turns.json"], loaded), **library})
     entry = entry_file_name(who, stored.audio.sha256, stored.model)
