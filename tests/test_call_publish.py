@@ -1826,6 +1826,45 @@ def test_call_finish_runs_a_call_whose_held_mic_is_gone_after_the_publish(
     assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
 
 
+def test_call_finish_refuses_a_link_made_while_it_transcribes_to_a_held_mic_it_cannot_look_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    before = mic.read_bytes()
+    transcribed: list[tuple[str, bool]] = []
+
+    def transcribe_then_link(audio_path: Path, diarize: bool = True) -> None:
+        transcribed.append((audio_path.name, diarize))
+        if not alias.is_symlink():
+            alias.symlink_to(held)
+
+    stat = Path.stat
+
+    def stat_failing_at_held(self: Path, *args: bool, **kwargs: bool) -> os.stat_result:
+        # Only cli's own lookups of the held path fail; the publish's and the plan's read of
+        # the link at the output still work.
+        if self == held and inspect.stack()[1].frame.f_globals["__name__"] == "scribe.cli":
+            raise OSError(errno.EIO, "Input/output error")
+        return stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(scribe_cli, "transcribe", transcribe_then_link)
+    monkeypatch.setattr(Path, "stat", stat_failing_at_held)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert transcribed == [(mic.name, False), (far.name, True)]
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 @pytest.mark.parametrize("turns_file", [True, False], ids=["link", "dangling-link"])
 def test_call_finish_skips_a_merged_call_whose_gone_app_has_another_file_at_its_held_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns_file: bool
