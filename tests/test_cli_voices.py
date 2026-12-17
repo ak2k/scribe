@@ -4783,6 +4783,59 @@ def test_name_on_a_matched_label_refuses_a_markdown_made_a_pipe_while_it_embeds(
     assert (target.read_bytes(), voices_path(target).read_bytes()) == kept
 
 
+def _matched_call4(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """Return the library and call4's turns, whose Speaker 1 apply matched to Bob."""
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call4", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    assert runner.invoke(app, ["voices", "apply", str(target)]).exit_code == 0
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    return voices, target
+
+
+def _stopped_after_the_entry(target: Path) -> tuple[tuple[Path, ...], list[bytes]]:
+    """Name Speaker 1 Dan, then put the outputs back as a run stopped after its entry leaves them."""
+    outputs = (target, voices_path(target), target.with_name("call4.md"))
+    kept = [path.read_bytes() for path in outputs]
+    assert _name(target, "Speaker 1", "Dan").exit_code == 0
+    for path, data in zip(outputs, kept, strict=True):
+        path.write_bytes(data)
+    return outputs, kept
+
+
+@pytest.mark.parametrize("synced", ["arrived", "left"])
+def test_name_on_a_matched_label_refuses_an_entry_synced_in_or_out_while_it_reads_the_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, synced: str
+) -> None:
+    voices, target = _matched_call4(tmp_path, monkeypatch)
+    outputs, kept = _stopped_after_the_entry(target)
+    (dan,) = voices.glob("dan.*.voice.json")
+    away = tmp_path / "away"
+    away.mkdir()
+    if synced == "arrived":
+        dan = dan.rename(away / "dan.0000000000000000.voice.json")
+    moved = (voices if synced == "arrived" else away) / dan.name
+    trigger = next(voices.glob("bob.*.voice.json")) if synced == "arrived" else dan
+
+    def racing(path: Path, option: str) -> bytes:
+        data = read_regular_bytes(path, option)
+        # A sync client moves Dan's entry once name has listed the library.
+        if path == trigger and dan.exists():
+            dan.rename(moved)
+        return data
+
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", racing)
+
+    result = _name(target, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: the library {voices} changed while name read it; run it again" in result.output
+    assert list(voices.glob("dan.*.voice.json")) == ([moved] if synced == "arrived" else [])
+    assert [path.read_bytes() for path in outputs] == kept
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool

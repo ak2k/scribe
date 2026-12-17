@@ -3662,8 +3662,8 @@ def _library_files(folder: Path) -> list[Path]:
     ]
 
 
-def _library_entries(folder: Path) -> list[tuple[str, VoiceEntry]]:
-    """Return every entry in `folder` with its file name, conflict copies included.
+def _library_entries(paths: Sequence[Path]) -> list[tuple[str, VoiceEntry]]:
+    """Return every entry among a folder's `_library_files` `paths` with its file name.
 
     One that does not parse is one stderr line and is skipped.
 
@@ -3671,7 +3671,7 @@ def _library_entries(folder: Path) -> list[tuple[str, VoiceEntry]]:
         InputValidationError: A file cannot be read, so whose voice it holds is unknown.
     """
     found: list[tuple[str, VoiceEntry]] = []
-    for path in _library_files(folder):
+    for path in paths:
         data = read_regular_bytes(path, "the entry")
         try:
             found.append((path.name, VoiceEntry.model_validate_json(data)))
@@ -3907,7 +3907,8 @@ def voices_name(
                 _refuse_special("the markdown", markdown)
                 _refuse_special("turns.json", turns)
                 record = _reembedded(scope.source, turns, record)
-            found = _library_entries(folder)
+            listed = _library_files(folder)
+            found = _library_entries(listed)
             _refuse_library_clash(found, stored, record, who, was)
             if was is not None:
                 # After the worker run and the library read, either of which a change can outlast.
@@ -3915,6 +3916,11 @@ def voices_name(
                 _refuse_special("the markdown", markdown)
                 outputs = {"the voices file": target, "turns.json": turns, "the markdown": markdown}
                 _refuse_linked_outputs(folder, locked, stored, loaded, outputs, who)
+                # The checks of the entry write saw only the entries listed: a sync can move one.
+                if _library_files(folder) != listed:
+                    raise InputValidationError(
+                        f"the library {folder} changed while name read it; run it again"
+                    )
             file_name = _enrolled_file(folder, locked, stored, target, record, who, found)
             named = VoicesNamed(name=who, by="enrolled", entry=file_name)
             # A corrected name keeps how it was scored, now as an enrolled name.
