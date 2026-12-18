@@ -4559,6 +4559,27 @@ def test_name_on_a_purged_label_reembeds_its_stored_intervals_and_enrolls_the_na
     assert close(dans[0]["vector"], axis(0))
 
 
+def test_name_refuses_a_label_scanned_thin_with_no_worker_run_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "a", 2, turns_each=5)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    assert speakers_of(turns)["Speaker 1"]["reason"] == "thin"
+    kept = voices_path(turns).read_bytes()
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: Speaker 1 has no stored voice in {voices_path(turns)}" in result.output
+    assert fake.calls == []
+    assert entries(voices) == []
+    assert voices_path(turns).read_bytes() == kept
+
+
 def test_name_takes_the_name_a_label_renders_as_for_that_label(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
