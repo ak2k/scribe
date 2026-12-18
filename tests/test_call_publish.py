@@ -1938,6 +1938,43 @@ def test_call_finish_pick_keeps_the_held_app_linked_during_the_pick(
     assert f"{alias} is the held APP" in result.output
 
 
+def test_call_finish_disputes_list_keeps_the_held_mic_linked_during_the_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    before = mic.read_bytes()
+    alias = (out / mic.name).with_suffix(".disputes.md")
+
+    def spots(*_words: object) -> list[object]:
+        return [object()]
+
+    def pick_readings(filled: Transcript, *_args: object, **_kwargs: object) -> Picking:
+        # Made after the plans and before the list is written: the MIC's pick links the list.
+        if Path(filled.source.ref).name == mic.name:
+            alias.symlink_to(held)
+        # A pick_record, which the disputes list is made from.
+        params = {**filled.engine.params, "pick_record": "[]", "pick_reference": "parakeet"}
+        engine = filled.engine.model_copy(update={"params": params})
+        picked = filled.model_copy(update={"engine": engine})
+        return Picking(picked, (), (), (ChunkPick(0, (0,)),), {})
+
+    _cross_checked(monkeypatch, lambda _audio: None)
+    monkeypatch.setattr("scribe.cli.find_spots", spots)
+    monkeypatch.setattr("scribe.cli.ClaudeCliBackend", _Claude)
+    monkeypatch.setattr("scribe.cli.pick_readings", pick_readings)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held MIC" in result.output
+
+
 def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_while_the_fill_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3050,12 +3087,12 @@ def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it()
         " exit 2 before any step."
     ) in docstring
     assert (
-        "A transcript, a Parakeet transcript, merged file, markdown or turns file that a step"
-        " finds linked to that original"
+        "A transcript, a Parakeet transcript, disputes list, merged file, markdown or turns file"
+        " that a step finds linked to that original"
     ) in docstring
-    # Named one by one: a sidecar such as the disputes list is still written through.
+    # Named one by one: a sidecar such as the clean file is still written through.
     assert (
-        "made at a transcript, `.parakeet.json`, `.merged.json`, `.merged.md` or"
+        "made at a transcript, `.parakeet.json`, `.disputes.md`, `.merged.json`, `.merged.md` or"
         " `.merged.turns.json` while a step runs makes the step that would write through it exit 2"
     ) in " ".join(readme.split())
 
