@@ -4961,7 +4961,8 @@ def _with_receipt_originals(
     """Add to the held paths in `found` the originals under the receipt's folder `published/`.
 
     A retry on the published stems finds no original beside them: the receipt's folder holds
-    them, and the receipt's md5 says which. A label already held keeps its path.
+    them, and the receipt's md5 says which. A label already held keeps its path, and an
+    original another path holds it for is held under a label that names its own path.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish  # noqa: PLC0415  # see above
@@ -4969,7 +4970,9 @@ def _with_receipt_originals(
     held, unreadable, files = found
     if receipt is not None:
         for side, path in call_publish.held_by_receipt(receipt).items():
-            held.setdefault(f"the held {side.upper()}", path)
+            label = f"the held {side.upper()}"
+            if path not in held.values():
+                held[f"{label} {path}" if label in held else label] = path
     return held, unreadable, files
 
 

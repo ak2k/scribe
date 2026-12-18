@@ -1636,6 +1636,33 @@ def test_call_finish_retry_runs_every_step_with_a_receipt_unreadable_or_naming_n
     assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
 
 
+def test_call_finish_retry_with_the_receipt_refuses_a_link_to_its_held_mic_past_a_leftover_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    published = publish(mic, far, out, run=ffprobe())
+    # A publish of the stems that stopped after its link leaves their own file at the held name.
+    (out / "published").mkdir()
+    os.link(published[0], out / "published" / published[0].name)
+    held = mic.parent / "published" / mic.name
+    (out / published[1].with_suffix(".transcript.json").name).symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+    receipt = str(mic.parent / RECEIPT)
+
+    result = cli.invoke(
+        app, ["call-finish", str(published[0]), str(published[1]), "--receipt", receipt]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"is the held MIC {held}" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 # Private to cli: the writer under test, the refusal a real command ends with, and the call
 # call-finish makes of each step.
 _write_whole = scribe_cli._write_whole  # pyright: ignore[reportPrivateUsage]  # see above
