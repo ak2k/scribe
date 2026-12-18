@@ -4046,6 +4046,33 @@ def test_call_sweep_runs_a_failed_speaker_pass_once_a_sweep_on_a_call_two_receip
     assert runs == [mic.with_suffix(".merged.json")]
 
 
+def test_call_sweep_runs_the_speaker_pass_once_on_a_call_whose_mic_is_replaced_in_the_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    first, _far = publish(*recorded(rec), out, run=ffprobe())
+    later = (MIC.replace("0958", "1012"), APP.replace("0958", "1012"))
+    second, _far = publish(*recorded(rec, *later, call=b"next call "), out, run=ffprobe())
+    stamp = time.time_ns() + 10**9
+    for mic in (first, second):
+        _write_failed_pass(mic.with_suffix(".merged.json"), stamp)
+
+    # The second call's mic is recorded over while the first call's speaker pass runs.
+    def record_over() -> None:
+        second.write_bytes(b"recorded over " * 1000)
+        os.utime(second, ns=(stamp + 1, stamp + 1))
+
+    _steps(monkeypatch, "transcribe", "merge")
+    runs = _turns_failing_a_chunk(monkeypatch, record_over)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert runs == [first.with_suffix(".merged.json"), second.with_suffix(".merged.json")]
+
+
 def test_the_readme_says_a_speakers_file_with_failed_chunks_makes_call_sweep_run_turns_again() -> (
     None
 ):
