@@ -1691,9 +1691,11 @@ def test_call_finish_retry_with_the_receipt_refuses_a_link_to_a_zero_padded_mic_
 
 
 @pytest.mark.parametrize(
-    "locked", [MIC, "Call 20261118 0958 mic 001.mp4"], ids=["receipt-spelling", "listed-first"]
+    "locked",
+    [MIC, "Call 20261118 0958 mic 001.mp4", "Call 20261118 0958 mic 01.mp4"],
+    ids=["a-copy-at-the-receipt-spelling", "a-copy-listed-first", "the-original"],
 )
-def test_call_finish_retry_with_the_receipt_refuses_a_link_to_a_padded_mic_past_an_unreadable_name(
+def test_call_finish_retry_with_the_receipt_refuses_a_link_to_a_padded_mic_with_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, locked: str
 ) -> None:
     monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
@@ -1701,20 +1703,23 @@ def test_call_finish_retry_with_the_receipt_refuses_a_link_to_a_padded_mic_past_
     out.mkdir()
     padded = ("Call 20261118 0958 mic 01.mp4", "Call 20261118 0958 app 01.mp4")
     published = publish(*recorded(rec, *padded), out, run=ffprobe())
-    # A file under a spelling looked at before the original's that cannot be read.
-    (rec / "published" / locked).write_bytes(b"another recording")
-    (rec / "published" / locked).chmod(0o000)
     held = rec / "published" / padded[0]
     (out / published[1].with_suffix(".transcript.json").name).symlink_to(held)
     calls = _steps(monkeypatch, "transcribe", "merge", "turns")
     before = held.read_bytes()
+    # A file under a spelling of the call that cannot be read, the original's own included.
+    unread = rec / "published" / locked
+    if not unread.exists():
+        unread.write_bytes(b"another recording")
+    unread.chmod(0o000)
 
     result = cli.invoke(
         app, ["call-finish", str(published[0]), str(published[1]), "--receipt", str(rec / RECEIPT)]
     )
 
+    unread.chmod(0o600)
     assert result.exit_code == 2, result.output
-    assert "transcript.json is the held MIC\n" in result.output
+    assert "transcript.json is the held MIC" in result.output
     assert calls == []
     assert held.read_bytes() == before
 
@@ -3031,7 +3036,7 @@ def test_call_finish_documents_the_held_originals_of_the_receipts_folder() -> No
     assert (
         'With --receipt, the originals under the receipt\'s folder "published/" whose md5 is the'
         " receipt's are held as well, so a retry on the published stems refuses an output linked"
-        " to one."
+        " to one. A file there under the call's name whose md5 cannot be read is held too."
     ) in docstring
 
 

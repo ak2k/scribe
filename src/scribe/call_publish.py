@@ -731,7 +731,8 @@ def held_by_receipt(receipt: Path) -> list[tuple[Side, Path]]:
 
     An original is found as reinstall finds one: a regular file under a spelling of the
     receipt's call whose md5 is the receipt's. Every such file is returned, since a published
-    copy can take the receipt's spelling ahead of the recorder's own. A receipt that cannot be
+    copy can take the receipt's spelling ahead of the recorder's own. A regular file there whose
+    md5 cannot be read is returned too, since it can be the original. A receipt that cannot be
     read or names no call adds nothing, and a file or listing that cannot be read ends only
     its own check. Nothing is changed.
     """
@@ -751,7 +752,9 @@ def held_by_receipt(receipt: Path) -> list[tuple[Side, Path]]:
                 try:
                     if _holds(path, stems[side].md5):
                         found.append((side, path))
-                except (PublishError, OSError):
+                except PublishError:
+                    found.append((side, path))
+                except OSError:
                     continue
         except OSError:
             continue

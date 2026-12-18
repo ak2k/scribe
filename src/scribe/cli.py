@@ -4779,6 +4779,7 @@ def call_finish_command(
     looked up again just after the publish makes the command exit 2 before any step.
     With --receipt, the originals under the receipt's folder "published/" whose md5 is the
     receipt's are held as well, so a retry on the published stems refuses an output linked to one.
+    A file there under the call's name whose md5 cannot be read is held too.
     A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
