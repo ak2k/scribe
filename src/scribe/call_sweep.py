@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 import os
 import re
 import stat
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn, cast
 
 from pydantic import ValidationError
 
@@ -25,6 +26,8 @@ AGE_SECONDS = 600
 RECEIPT_SECONDS = 7 * 86400
 RECEIPT_SUFFIX = ".published.json"
 _RECEIPT_BASE = re.compile(r"(Call [0-9]{8} [0-9]{4})( [0-9]+)?")
+# A file's inode, size and modification time.
+type _Fingerprint = tuple[int, int, int]
 
 
 @dataclass(frozen=True)
@@ -36,6 +39,10 @@ class Unfinished:
     stranded: bool
     # The receipt a published call was found by.
     receipt: Path | None = None
+    # The merge and speakers file a published call was found with: its failed speaker pass runs
+    # again only while both are those files, so a merge or pass run since, by call-finish or by
+    # the job of another receipt of the call, is not followed by another in the same sweep.
+    seen: tuple[_Fingerprint | None, _Fingerprint | None] | None = None
 
 
 def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
@@ -64,8 +71,9 @@ def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
             ticket = Receipt.model_validate_json(path.read_bytes())
         except (OSError, ValidationError):
             continue
+        mic = folder / ticket.mic.path
         job = Unfinished(
-            folder / ticket.mic.path, folder / ticket.app.path, stranded=False, receipt=path
+            mic, folder / ticket.app.path, stranded=False, receipt=path, seen=_seen(mic)
         )
         if due(job, now_ns=now_ns, recording=recording):
             found.append(job)
@@ -110,6 +118,20 @@ def gone(path: Path) -> bool:
     return False
 
 
+def _seen(mic: Path) -> tuple[_Fingerprint | None, _Fingerprint | None]:
+    merged, speakers = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.speakers.json")
+    return _fingerprint(merged), _fingerprint(speakers)
+
+
+def _fingerprint(path: Path) -> _Fingerprint | None:
+    # A file replaced has a new inode; one written in place, a new size or modification time.
+    try:
+        found = path.stat()
+    except (OSError, ValueError):
+        return None
+    return found.st_ino, found.st_size, found.st_mtime_ns
+
+
 def _file_mtime(path: Path) -> int | None:
     # Another call's publish can delete a file between the listing and this look, and a path that
     # cannot be looked at holds back only its own call. Whole nanoseconds, since a float of seconds
@@ -135,7 +157,39 @@ def _merged(job: Unfinished) -> bool:
     merged = job.mic.with_suffix(".merged.json")
     if _file_mtime(merged) is not None and not finished(merged, job.mic, job.receipt):
         return False
+    # A failed speaker pass leaves the markdown not done while its merge and speakers file are
+    # the ones the call was found with. Only with a merge: call-finish would transcribe a call
+    # with none.
+    speakers = job.mic.with_suffix(".merged.speakers.json")
+    if (
+        _file_mtime(merged) is not None
+        and _seen(job.mic) == job.seen
+        and _speakers_failed(speakers)
+    ):
+        return False
     return finished(output, job.mic, job.receipt) and not aliased(job, output)
+
+
+def _speakers_failed(path: Path) -> bool:
+    """Say whether the speakers file `path` lists chunks of the speaker pass that failed.
+
+    One that is absent, unreadable or not such a list says none failed, as a call whose pass
+    never ran does.
+    """
+    try:
+        loaded = cast("object", json.loads(_read_file(path), parse_constant=_not_json))
+    # json raises RecursionError, not ValueError, on a file nested deeper than it can decode.
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(loaded, dict):
+        return False
+    failed = cast("dict[str, object]", loaded).get("chunks_failed")
+    return isinstance(failed, list) and len(cast("list[object]", failed)) > 0
+
+
+def _not_json(constant: str) -> NoReturn:
+    # json reads NaN, Infinity and -Infinity as numbers, but no JSON file holds them.
+    raise ValueError(f"{constant} is not JSON")
 
 
 def aliased(job: Unfinished, output: Path) -> str | None:
