@@ -3599,7 +3599,7 @@ def voices_apply(
                 raise InputValidationError(f"{target} changed while apply read it; run it again")
             # Again with the library: the scan can write a self entry that a link at an output
             # names.
-            library = {f"the library file {path}": path for path in library_files(folder)}
+            library = {f"the library file {path}": path for path in _held_library(folder)}
             plan_outputs(outputs, {**recordings, **library})
             if stored.mic is not None and stored.mic.entry is not None:
                 _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
@@ -3767,6 +3767,16 @@ def _library_entries(paths: Sequence[Path]) -> list[tuple[str, VoiceEntry]]:
         except ValueError as exc:
             _warn(f"voices: skipped {path.name}: {exc}")
     return found
+
+
+def _held_library(folder: Path) -> list[Path]:
+    """Return each file in `folder` an output must not be written through, sorted.
+
+    Conflict copies too: a sync client's copy can be the only file left of an entry. A
+    transcript kept in the library folder is none, though its name holds ".voice".
+    """
+    copies = [path for path in _library_files(folder) if not is_turns_name(path.name)]
+    return sorted({*library_files(folder), *copies})
 
 
 def _refuse_held_name(stored: VoicesFile, target: Path, who: str) -> None:
@@ -3937,11 +3947,7 @@ def _refuse_moved_outputs(
         raise InputValidationError(
             f"the library {folder} was replaced while name read it; run it again"
         )
-    # Conflict copies too: a sync client's copy can be the only file left of an entry. A
-    # transcript kept in the library folder is none, though its name holds ".voice".
-    copies = [path for path in _library_files(folder) if not is_turns_name(path.name)]
-    held = sorted({*library_files(folder), *copies})
-    library = {f"the library file {path}": path for path in held}
+    library = {f"the library file {path}": path for path in _held_library(folder)}
     plan_outputs(outputs, {**_recordings(outputs["turns.json"], loaded), **library})
     entry = entry_file_name(who, stored.audio.sha256, stored.model)
     _refuse_entry_links(outputs, folder, locked, entry)
