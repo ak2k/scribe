@@ -732,8 +732,8 @@ def held_by_receipt(receipt: Path) -> list[tuple[Side, Path]]:
     An original is found as reinstall finds one: a regular file under a spelling of the
     receipt's call whose md5 is the receipt's. Every such file is returned, since a published
     copy can take the receipt's spelling ahead of the recorder's own. A receipt that cannot be
-    read or names no call adds nothing, and a lookup that fails ends only its side's search.
-    Nothing is changed.
+    read or names no call adds nothing, and a file or listing that cannot be read ends only
+    its own check. Nothing is changed.
     """
     base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
     if base is None:
@@ -745,11 +745,15 @@ def held_by_receipt(receipt: Path) -> list[tuple[Side, Path]]:
     stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
     found: list[tuple[Side, Path]] = []
     for side in SIDES:
-        # Each side on its own, so one that cannot be read does not drop the other.
         try:
-            for path in _held_originals(receipt.parent / HELD, base, side, stems[side].md5):
-                found.append((side, path))
-        except (PublishError, OSError):
+            for path in _spellings(receipt.parent / HELD, base, side):
+                # Each file on its own, so one that cannot be read hides no other.
+                try:
+                    if _holds(path, stems[side].md5):
+                        found.append((side, path))
+                except (PublishError, OSError):
+                    continue
+        except OSError:
             continue
     return found
 
@@ -759,11 +763,14 @@ def _held_original(folder: Path, call: re.Match[str], side: Side, md5: str) -> P
 
 
 def _held_originals(folder: Path, call: re.Match[str], side: Side, md5: str) -> Iterator[Path]:
+    return (path for path in _spellings(folder, call, side) if _holds(path, md5))
+
+
+def _spellings(folder: Path, call: re.Match[str], side: Side) -> Iterator[Path]:
     # The receipt's own spelling comes first and needs no listing of the folder, which can be
     # refused; a recorder name can also spell its number "02", which the receipt gives as " 2".
     named = folder / f"{call[1]} {side}{call[2] or ''}.mp4"
-    if _holds(named, md5):
-        yield named
+    yield named
     try:
         names = sorted(folder.iterdir())
     except (FileNotFoundError, NotADirectoryError):
@@ -773,8 +780,7 @@ def _held_originals(folder: Path, call: re.Match[str], side: Side, md5: str) -> 
         stem = STEM.fullmatch(path.name)
         if stem is None or path == named or (stem[1], stem[2], int(stem[3] or 1)) != want:
             continue
-        if _holds(path, md5):
-            yield path
+        yield path
 
 
 def _holds(path: Path, md5: str) -> bool:

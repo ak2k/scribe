@@ -1690,6 +1690,35 @@ def test_call_finish_retry_with_the_receipt_refuses_a_link_to_a_zero_padded_mic_
     assert held.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    "locked", [MIC, "Call 20261118 0958 mic 001.mp4"], ids=["receipt-spelling", "listed-first"]
+)
+def test_call_finish_retry_with_the_receipt_refuses_a_link_to_a_padded_mic_past_an_unreadable_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, locked: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    padded = ("Call 20261118 0958 mic 01.mp4", "Call 20261118 0958 app 01.mp4")
+    published = publish(*recorded(rec, *padded), out, run=ffprobe())
+    # A file under a spelling looked at before the original's that cannot be read.
+    (rec / "published" / locked).write_bytes(b"another recording")
+    (rec / "published" / locked).chmod(0o000)
+    held = rec / "published" / padded[0]
+    (out / published[1].with_suffix(".transcript.json").name).symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+
+    result = cli.invoke(
+        app, ["call-finish", str(published[0]), str(published[1]), "--receipt", str(rec / RECEIPT)]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "transcript.json is the held MIC\n" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 # Private to cli: the writer under test, the refusal a real command ends with, and the call
 # call-finish makes of each step.
 _write_whole = scribe_cli._write_whole  # pyright: ignore[reportPrivateUsage]  # see above
