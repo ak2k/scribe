@@ -404,6 +404,20 @@ def _refuse_writing(ending: str) -> Callable[[Path, pytest.MonkeyPatch], None]:
     return arrange
 
 
+def _refuse_keeping(ending: str) -> Callable[[Path, pytest.MonkeyPatch], None]:
+    def arrange(_tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        write = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # the writer under test
+
+        def refuse(path: Path, text: str) -> None:
+            if path.name.endswith(ending):
+                raise OSError("disk full")
+            write(path, text)
+
+        monkeypatch.setattr("scribe.cli._write_artifact", refuse)
+
+    return arrange
+
+
 def _nothing(_tmp_path: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
     return
 
@@ -435,7 +449,7 @@ LOUDNESS = [
     ("setup", "arrange", "message", "inserted", "after"),
     [
         (_setup, _sibling_is_a_directory, "is a directory", 3, []),
-        (_setup, _refuse_writing(".parakeet.json"), "clip.parakeet.json: disk full", 3, []),
+        (_setup, _refuse_keeping(".parakeet.json"), "clip.parakeet.json: disk full", 3, []),
         (partial(_setup, host=LINUX), _nothing, "needs Apple silicon", 0, LOUDNESS),
         (partial(_setup, parakeet_exit=1), _nothing, "parakeet-mlx exited 1", 0, LOUDNESS),
         (partial(_setup, parakeet_hears=False), _nothing, "it heard no words", 0, LOUDNESS),
