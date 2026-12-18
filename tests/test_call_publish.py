@@ -1877,6 +1877,32 @@ def test_call_finish_cross_check_fill_keeps_the_held_mic_linked_during_the_parak
     assert f"{alias} is the held MIC" in result.output
 
 
+def test_call_finish_parakeet_transcript_keeps_the_held_mic_linked_during_the_parakeet_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    before = mic.read_bytes()
+    alias = (out / mic.name).with_suffix(".parakeet.json")
+
+    def during(audio: Path) -> None:
+        # Made after the plans, before the cross-check keeps Parakeet's transcript.
+        if audio.name == mic.name:
+            alias.symlink_to(held)
+
+    _cross_checked(monkeypatch, during)
+    _steps(monkeypatch, "merge", "turns")
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    assert result.exit_code == 2, result.output
+    assert f"{alias} is the held MIC" in result.output
+
+
 def test_call_finish_pick_keeps_the_held_app_linked_during_the_pick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3023,10 +3049,14 @@ def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it()
         "A held original that cannot be looked up again just after the publish makes the command"
         " exit 2 before any step."
     ) in docstring
-    # Named one by one: a sidecar such as the Parakeet transcript is still written through.
     assert (
-        "made at a transcript, `.merged.json`, `.merged.md` or `.merged.turns.json` while a step"
-        " runs makes the step that would write through it exit 2"
+        "A transcript, a Parakeet transcript, merged file, markdown or turns file that a step"
+        " finds linked to that original"
+    ) in docstring
+    # Named one by one: a sidecar such as the disputes list is still written through.
+    assert (
+        "made at a transcript, `.parakeet.json`, `.merged.json`, `.merged.md` or"
+        " `.merged.turns.json` while a step runs makes the step that would write through it exit 2"
     ) in " ".join(readme.split())
 
 
