@@ -3547,7 +3547,19 @@ def _refuse_held_outputs(
     stored: VoicesFile,
 ) -> None:
     """Refuse an apply output whose write lands on a recording or a library file."""
-    library = {f"the library file {path}": path for path in _held_library(folder)}
+    # A sync client's copy of a calibration holds no ".voice". A transcript kept in the library
+    # folder, and its voices file, are none.
+    copies = [
+        path
+        for path in folder.iterdir()
+        if path.name.startswith("calibration.")
+        and path.name.endswith(".json")
+        and not path.name.endswith(".voices.json")
+        and not is_turns_name(path.name)
+        and path.is_file()
+    ]
+    held = sorted({*_held_library(folder), *copies})
+    library = {f"the library file {path}": path for path in held}
     plan_outputs(outputs, {**recordings, **library})
     if stored.mic is not None and stored.mic.entry is not None:
         _refuse_entry_links(outputs, folder, locked, stored.mic.entry)
