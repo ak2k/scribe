@@ -5766,6 +5766,28 @@ def test_apply_refuses_a_markdown_that_links_to_a_library_file_and_leaves_the_fi
     assert b"**Bob**" not in held.read_bytes()
 
 
+def test_apply_refuses_a_markdown_that_links_to_a_library_conflict_copy_and_leaves_it_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    # A sync client's copy can be the only file left of Carol's entry.
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    copy.write_text('{"name": "Carol"}\n', encoding="utf-8")
+    md = target.with_name("call.md")
+    md.unlink()
+    md.symlink_to(copy)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2
+    assert f"scribe: the markdown {md} is the library file {copy}" in result.output
+    assert copy.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
+
+
 def test_apply_decides_on_the_voices_file_it_checked_though_another_replaces_it_after(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
