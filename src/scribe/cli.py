@@ -3963,10 +3963,13 @@ def _refuse_library_clash(
     record: VoicesSpeaker,
     who: str,
     was: str | None,
+    *,
+    reembeds: bool,
 ) -> None:
     """Refuse `who` for `record` when the library's entries clash with it.
 
     `was` is the name a match gave the record: its entries hold the voice it matched.
+    `reembeds` is whether the record's voice was embedded again (a matched or cleared label).
     """
     if any(held.kind == "self" and fold(held.name) == fold(who) for _, held in found):
         raise InputValidationError(f"{who} is the name of a self entry")
@@ -3975,11 +3978,12 @@ def _refuse_library_clash(
             if was is not None and fold(held.name) == fold(was):
                 continue
             # A run stopped before its voices file write leaves the centroid stored, or for a
-            # matched label an entry of its intervals: a re-embed can differ from that entry.
+            # re-embedded label (matched or cleared) an entry of its intervals: a re-embed can
+            # differ from that entry.
             source = (held.source.audio_sha256, held.source.label)
             mine = source == (stored.audio.sha256, record.label)
             if held.model == stored.model and (
-                held.vector == record.centroid or (was is not None and mine)
+                held.vector == record.centroid or (reembeds and mine)
             ):
                 raise InputValidationError(f"{record.label} is already enrolled as {held.name}")
             continue
@@ -4177,7 +4181,7 @@ def voices_name(
                 record = _reembedded(scope.source, turns, record)
             listed = _library_files(folder)
             found = _library_entries(listed)
-            _refuse_library_clash(found, stored, record, who, was)
+            _refuse_library_clash(found, stored, record, who, was, reembeds=reembeds)
             if reembeds:
                 # After the worker run and the library read, either of which a change can outlast.
                 _refuse_moved_outputs(folder, locked, stored, loaded, outputs, who)
