@@ -3539,6 +3539,16 @@ def _refuse_entry_links(
                 raise InputValidationError(f"{label} {path} is the library file {landed}")
 
 
+def _refuse_held_outputs(
+    folder: Path, outputs: Mapping[str, Path], recordings: Mapping[str, Path], stored: VoicesFile
+) -> None:
+    """Refuse an apply output whose write lands on a recording or a library file."""
+    library = {f"the library file {path}": path for path in _held_library(folder)}
+    plan_outputs(outputs, {**recordings, **library})
+    if stored.mic is not None and stored.mic.entry is not None:
+        _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
+
+
 @voices_app.command(name="apply")
 def voices_apply(
     turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
@@ -3599,10 +3609,7 @@ def voices_apply(
                 raise InputValidationError(f"{target} changed while apply read it; run it again")
             # Again with the library: the scan can write a self entry that a link at an output
             # names.
-            library = {f"the library file {path}": path for path in _held_library(folder)}
-            plan_outputs(outputs, {**recordings, **library})
-            if stored.mic is not None and stored.mic.entry is not None:
-                _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
+            _refuse_held_outputs(folder, outputs, recordings, stored)
             # The markdown first: a rerun renders only while turns.json is not yet rendered.
             writes = (
                 {}
@@ -3616,6 +3623,8 @@ def voices_apply(
                 _refuse_special(label, outputs[label])
             _rewrite_voices(target, decided)
             for label, text in writes.items():
+                # A link made during the write before would take this one.
+                _refuse_held_outputs(folder, outputs, recordings, stored)
                 _write_artifact(outputs[label], text)
     # ValueError too: a score that overflows to infinity fails the Match.
     except (AppError, OSError, ValueError) as exc:

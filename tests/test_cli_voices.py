@@ -5809,6 +5809,51 @@ def test_apply_refuses_a_turns_json_that_links_to_a_library_conflict_copy_and_le
     assert copy.read_bytes() == before
 
 
+@pytest.mark.parametrize("during", ["voices", "markdown"])
+def test_apply_refuses_an_output_linked_to_a_library_conflict_copy_while_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    copy.write_text('{"name": "Carol"}\n', encoding="utf-8")
+    md = target.with_name("call.md")
+    # Another program, once a write is done, links the output a later write takes to the copy.
+    linked = md if during == "voices" else target
+    real_voices: Callable[..., None] = cli._rewrite_voices  # pyright: ignore[reportPrivateUsage]  # test seam
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def link() -> None:
+        linked.unlink()
+        linked.symlink_to(copy)
+
+    def voices_written(*args: object) -> None:
+        real_voices(*args)
+        link()
+
+    def artifact_written(path: Path, text: str) -> None:
+        real_write(path, text)
+        if path == md:
+            link()
+
+    seams = {
+        "voices": ("_rewrite_voices", voices_written),
+        "markdown": ("_write_artifact", artifact_written),
+    }
+    seam, wrapper = seams[during]
+    monkeypatch.setattr(f"scribe.cli.{seam}", wrapper)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2, result.output
+    described = "the markdown" if during == "voices" else "turns.json"
+    assert f"scribe: {described} {linked} is the library file {copy}" in result.output
+    assert copy.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
+
+
 def test_apply_decides_on_the_voices_file_it_checked_though_another_replaces_it_after(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
