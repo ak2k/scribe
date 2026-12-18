@@ -4839,6 +4839,8 @@ def call_finish_command(
     When the mic stem's inode, size or mtime differs after the app transcribe from what it
     was before the mic transcribe, or the mic stem cannot be looked at, nothing is merged,
     one line says so, and the command exits 1: call-sweep then finds the call due again.
+    A ".merged.json" that is there but cannot be looked at, an I/O error say, makes the command
+    exit 2 before any step: call-sweep finds the call due again at the next Stop.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish, call_sweep  # noqa: PLC0415  # see above
@@ -4872,7 +4874,7 @@ def call_finish_command(
     try:
         try:
             # Only a file is a merge's output; anything else there is refused below.
-            skip = call_sweep.finished(mic_path.with_suffix(".merged.json"), mic_path, receipt)
+            skip = call_sweep.finished(_merge_to_look_at(mic_path), mic_path, receipt)
         # A stem with no name, or a missing file, is not merged: the mic transcribe
         # reports what is wrong with it.
         except (OSError, ValueError):
@@ -4927,6 +4929,22 @@ def call_finish_command(
         _turns_and_voices(mic_path, formats=formats)
     finally:
         _HELD_ORIGINALS.reset(token)
+
+
+def _merge_to_look_at(mic_path: Path) -> Path:
+    """Return `mic_path`'s ".merged.json", or exit 2 when it is there but cannot be looked at.
+
+    call_sweep.finished reads such a file as not finished, so a transcribe would be paid for
+    again. Absence is no reason to stop, and the next sweep looks at the file again.
+    """
+    merged = mic_path.with_suffix(".merged.json")
+    try:
+        merged.stat()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        _fail(InputValidationError(f"cannot look up {merged}: {exc}"))
+    return merged
 
 
 def _plan_call_outputs(
