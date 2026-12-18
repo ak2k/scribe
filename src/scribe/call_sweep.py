@@ -9,7 +9,7 @@ import os
 import re
 import stat
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NoReturn, cast
 
 from pydantic import ValidationError
 
@@ -170,7 +170,7 @@ def _speakers_failed(path: Path) -> bool:
     never ran does.
     """
     try:
-        loaded = cast("object", json.loads(_read_file(path)))
+        loaded = cast("object", json.loads(_read_file(path), parse_constant=_not_json))
     # json raises RecursionError, not ValueError, on a file nested deeper than it can decode.
     except (OSError, ValueError, RecursionError):
         return False
@@ -178,6 +178,11 @@ def _speakers_failed(path: Path) -> bool:
         return False
     failed = cast("dict[str, object]", loaded).get("chunks_failed")
     return isinstance(failed, list) and len(cast("list[object]", failed)) > 0
+
+
+def _not_json(constant: str) -> NoReturn:
+    # json reads NaN, Infinity and -Infinity as numbers, but no JSON file holds them.
+    raise ValueError(f"{constant} is not JSON")
 
 
 def aliased(job: Unfinished, output: Path) -> str | None:

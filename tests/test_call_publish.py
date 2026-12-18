@@ -4073,6 +4073,20 @@ def test_call_sweep_runs_the_speaker_pass_once_on_a_call_whose_mic_is_replaced_i
     assert runs == [first.with_suffix(".merged.json"), second.with_suffix(".merged.json")]
 
 
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_call_sweep_finds_no_call_by_a_speakers_file_that_lists_a_number_json_lacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, constant: str
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    _write_failed_pass(mic.with_suffix(".merged.json"), (rec / RECEIPT).stat().st_mtime_ns + 10**9)
+    mic.with_suffix(".merged.speakers.json").write_text(f'{{"chunks_failed": [{constant}]}}')
+
+    assert call_sweep.find(rec, now_ns=time.time_ns(), recording=False) == []
+
+
 def test_the_readme_says_a_speakers_file_with_failed_chunks_makes_call_sweep_run_turns_again() -> (
     None
 ):
