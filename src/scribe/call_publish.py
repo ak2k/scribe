@@ -726,30 +726,31 @@ def _md5_at(folder: int, name: str) -> tuple[str, os.stat_result]:
         os.close(descriptor)
 
 
-def held_by_receipt(receipt: Path) -> dict[Side, Path]:
+def held_by_receipt(receipt: Path) -> list[tuple[Side, Path]]:
     """Return each held original of `receipt`'s call that is under `published/` beside it.
 
-    A side is found as reinstall finds it: a regular file named for the receipt's call whose
-    md5 is the receipt's. A receipt that cannot be read or names no call, and a side with no
-    such file or whose lookup fails, add nothing. Nothing is changed.
+    An original is found as reinstall finds one: a regular file under a spelling of the
+    receipt's call whose md5 is the receipt's. Every such file is returned, since a published
+    copy can take the receipt's spelling ahead of the recorder's own. A receipt that cannot be
+    read or names no call adds nothing, and a lookup that fails ends only its side's search.
+    Nothing is changed.
     """
     base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
     if base is None:
-        return {}
+        return []
     try:
         ticket = _read_receipt(receipt)
     except PublishError:
-        return {}
+        return []
     stems: dict[Side, ReceiptStem] = {"mic": ticket.mic, "app": ticket.app}
-    found: dict[Side, Path] = {}
+    found: list[tuple[Side, Path]] = []
     for side in SIDES:
         # Each side on its own, so one that cannot be read does not drop the other.
         try:
-            path = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
+            for path in _held_originals(receipt.parent / HELD, base, side, stems[side].md5):
+                found.append((side, path))
         except (PublishError, OSError):
             continue
-        if path is not None:
-            found[side] = path
     return found
 
 

@@ -1663,6 +1663,33 @@ def test_call_finish_retry_with_the_receipt_refuses_a_link_to_its_held_mic_past_
     assert held.read_bytes() == before
 
 
+def test_call_finish_retry_with_the_receipt_refuses_a_link_to_a_zero_padded_mic_past_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    padded = ("Call 20261118 0958 mic 01.mp4", "Call 20261118 0958 app 01.mp4")
+    published = publish(*recorded(rec, *padded), out, run=ffprobe())
+    # A copy of the same recording with its sidecar takes the receipt's spelling beside it.
+    publish(*recorded(tmp_path / "other"), run=ffprobe())
+    for name in (MIC, APP, "Call 20261118 0958.json"):
+        (rec / "published" / name).write_bytes((tmp_path / "other" / name).read_bytes())
+    held = rec / "published" / padded[0]
+    (out / published[1].with_suffix(".transcript.json").name).symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+
+    result = cli.invoke(
+        app, ["call-finish", str(published[0]), str(published[1]), "--receipt", str(rec / RECEIPT)]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"is the held MIC {held}" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 # Private to cli: the writer under test, the refusal a real command ends with, and the call
 # call-finish makes of each step.
 _write_whole = scribe_cli._write_whole  # pyright: ignore[reportPrivateUsage]  # see above

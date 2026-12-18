@@ -4969,7 +4969,7 @@ def _with_receipt_originals(
 
     held, unreadable, files = found
     if receipt is not None:
-        for side, path in call_publish.held_by_receipt(receipt).items():
+        for side, path in call_publish.held_by_receipt(receipt):
             label = f"the held {side.upper()}"
             if path not in held.values():
                 held[f"{label} {path}" if label in held else label] = path
