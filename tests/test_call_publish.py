@@ -4006,21 +4006,39 @@ def _write_failed_pass(merged: Path, stamp: int) -> None:
         os.utime(path, ns=(stamp, stamp))
 
 
-def _turns_failing_a_chunk(
-    monkeypatch: pytest.MonkeyPatch, then: Callable[[], object] = lambda: None
+def _merge_and_turns_failing_a_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+    then: Callable[[], object] = lambda: None,
+    *,
+    speakers: bool = True,
 ) -> list[Path]:
-    """Stand in for turns, its speaker pass failing a chunk, then run `then`; return its inputs."""
-    signature = inspect.signature(scribe_cli.turns)
+    """Stand in for merge, and for turns whose speaker pass fails a chunk and then runs `then`.
+
+    Return each turns run's input. With `speakers` false the pass writes no speakers file, as
+    one with no speaker to name does.
+    """
+    merging, rendering = inspect.signature(scribe_cli.merge), inspect.signature(scribe_cli.turns)
     runs: list[Path] = []
 
+    def write(path: Path, text: str) -> None:
+        path.write_text(text)
+        stamp = time.time_ns() + 10**9
+        os.utime(path, ns=(stamp, stamp))
+
+    def merge(*args: object, **kwargs: object) -> None:
+        transcript = cast("Path", merging.bind(*args, **kwargs).arguments["mic_path"])
+        write(transcript.with_suffix("").with_suffix(".merged.json"), "{}")
+
     def turns(*args: object, **kwargs: object) -> None:
-        runs.append(cast("Path", signature.bind(*args, **kwargs).arguments["input_path"]))
-        # The merge too, which the merge step `_steps` stands in for does not write.
-        _write_failed_pass(runs[-1], time.time_ns() + 10**9)
+        runs.append(cast("Path", rendering.bind(*args, **kwargs).arguments["input_path"]))
+        write(runs[-1].with_suffix(".md"), "turns\n")
+        if speakers:
+            write(runs[-1].with_suffix(".speakers.json"), json.dumps({"chunks_failed": [1]}))
         then()
 
-    setattr(turns, "__signature__", signature)  # noqa: B010  # seen as the real command
-    monkeypatch.setattr(scribe_cli, "turns", turns)
+    for name, step, signature in (("merge", merge, merging), ("turns", turns, rendering)):
+        setattr(step, "__signature__", signature)  # noqa: B010  # seen as the real command
+        monkeypatch.setattr(scribe_cli, name, step)
     return runs
 
 
@@ -4037,8 +4055,8 @@ def test_call_sweep_runs_a_failed_speaker_pass_once_a_sweep_on_a_call_two_receip
     again = (MIC.replace("mic", "mic 2"), APP.replace("app", "app 2"))
     assert publish(*recorded(rec, *again), out, run=ffprobe())[0] == mic
     _write_failed_pass(mic.with_suffix(".merged.json"), time.time_ns() + 10**9)
-    _steps(monkeypatch, "transcribe", "merge")
-    runs = _turns_failing_a_chunk(monkeypatch)
+    _steps(monkeypatch, "transcribe")
+    runs = _merge_and_turns_failing_a_chunk(monkeypatch)
 
     result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
 
@@ -4064,13 +4082,31 @@ def test_call_sweep_runs_the_speaker_pass_once_on_a_call_whose_mic_is_replaced_i
         second.write_bytes(b"recorded over " * 1000)
         os.utime(second, ns=(stamp + 1, stamp + 1))
 
-    _steps(monkeypatch, "transcribe", "merge")
-    runs = _turns_failing_a_chunk(monkeypatch, record_over)
+    _steps(monkeypatch, "transcribe")
+    runs = _merge_and_turns_failing_a_chunk(monkeypatch, record_over)
 
     result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
 
     assert result.exit_code == 0, result.output
     assert runs == [first.with_suffix(".merged.json"), second.with_suffix(".merged.json")]
+
+
+def test_call_sweep_runs_turns_once_on_a_call_merged_again_whose_pass_writes_no_speakers_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    # Left by a failed pass on a merge since removed, so the sweep merges the call again.
+    mic.with_suffix(".merged.speakers.json").write_text(json.dumps({"chunks_failed": [1]}))
+    _steps(monkeypatch, "transcribe")
+    runs = _merge_and_turns_failing_a_chunk(monkeypatch, speakers=False)
+
+    result = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert runs == [mic.with_suffix(".merged.json")]
 
 
 @pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])

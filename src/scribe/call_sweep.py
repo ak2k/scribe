@@ -26,6 +26,8 @@ AGE_SECONDS = 600
 RECEIPT_SECONDS = 7 * 86400
 RECEIPT_SUFFIX = ".published.json"
 _RECEIPT_BASE = re.compile(r"(Call [0-9]{8} [0-9]{4})( [0-9]+)?")
+# A file's inode, size and modification time.
+type _Fingerprint = tuple[int, int, int]
 
 
 @dataclass(frozen=True)
@@ -37,10 +39,10 @@ class Unfinished:
     stranded: bool
     # The receipt a published call was found by.
     receipt: Path | None = None
-    # The speakers file a published call was found with: its failed speaker pass runs again only
-    # while that file is there, so a pass run since, by call-finish or by the job of another
-    # receipt of the call, is not run again in the same sweep.
-    speakers: tuple[int, int, int] | None = None
+    # The merge and speakers file a published call was found with: its failed speaker pass runs
+    # again only while both are those files, so a merge or pass run since, by call-finish or by
+    # the job of another receipt of the call, is not followed by another in the same sweep.
+    seen: tuple[_Fingerprint | None, _Fingerprint | None] | None = None
 
 
 def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
@@ -70,9 +72,8 @@ def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
         except (OSError, ValidationError):
             continue
         mic = folder / ticket.mic.path
-        speakers = _fingerprint(mic.with_suffix(".merged.speakers.json"))
         job = Unfinished(
-            mic, folder / ticket.app.path, stranded=False, receipt=path, speakers=speakers
+            mic, folder / ticket.app.path, stranded=False, receipt=path, seen=_seen(mic)
         )
         if due(job, now_ns=now_ns, recording=recording):
             found.append(job)
@@ -117,7 +118,12 @@ def gone(path: Path) -> bool:
     return False
 
 
-def _fingerprint(path: Path) -> tuple[int, int, int] | None:
+def _seen(mic: Path) -> tuple[_Fingerprint | None, _Fingerprint | None]:
+    merged, speakers = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.speakers.json")
+    return _fingerprint(merged), _fingerprint(speakers)
+
+
+def _fingerprint(path: Path) -> _Fingerprint | None:
     # A file replaced has a new inode; one written in place, a new size or modification time.
     try:
         found = path.stat()
@@ -151,12 +157,13 @@ def _merged(job: Unfinished) -> bool:
     merged = job.mic.with_suffix(".merged.json")
     if _file_mtime(merged) is not None and not finished(merged, job.mic, job.receipt):
         return False
-    # A failed speaker pass leaves the markdown not done while its speakers file is the one the
-    # call was found with. Only with a done merge: call-finish would transcribe a call with none.
+    # A failed speaker pass leaves the markdown not done while its merge and speakers file are
+    # the ones the call was found with. Only with a merge: call-finish would transcribe a call
+    # with none.
     speakers = job.mic.with_suffix(".merged.speakers.json")
     if (
         _file_mtime(merged) is not None
-        and _fingerprint(speakers) == job.speakers
+        and _seen(job.mic) == job.seen
         and _speakers_failed(speakers)
     ):
         return False
