@@ -798,7 +798,8 @@ def _list_disputes(picked: Transcript | None, out: Path, inputs: dict[str, Path]
         return
     try:
         _write_artifact(path, rendered)
-    except (OSError, ValueError) as exc:
+    # RuntimeError: resolving a folder link that loops since the plans raises it.
+    except (OSError, RuntimeError, ValueError) as exc:
         stays = _remove_stale_list(path)
         _warn(
             f"not listing the disputes: cannot write {path}: {exc}"

@@ -2047,6 +2047,31 @@ def test_call_finish_disputes_list_refused_exits_2_when_its_temporary_cannot_be_
     assert alias.is_symlink()
 
 
+def test_call_finish_disputes_list_whose_folder_link_loops_during_the_write_only_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = scribe_cli._destination  # pyright: ignore[reportPrivateUsage]  # the hook before it
+
+    def link(alias: Path, held: Path) -> None:
+        folder = alias.parent / "current"
+        folder.symlink_to(held.parent)
+        alias.symlink_to(Path(folder.name) / held.name)
+
+        def destination(path: Path) -> Path:
+            # After the writer's first look at the list, its folder link turns into a loop.
+            if path == alias:
+                folder.unlink()
+                folder.symlink_to(folder.name)
+            return real(path)
+
+        monkeypatch.setattr("scribe.cli._destination", destination)
+
+    result, _alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch, link=link)
+
+    assert result.exit_code == 0, repr(result.exception)
+    assert "scribe: not listing the disputes: cannot write" in result.output
+
+
 _LIST_CHILD = """
 import sys
 from pathlib import Path
