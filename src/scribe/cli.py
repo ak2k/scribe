@@ -4129,6 +4129,9 @@ def voices_name(
                     raise InputValidationError(
                         f"the library {folder} changed while name read it; run it again"
                     )
+            # Its rewrite refuses a link: refused after the entry write, the entry would stay.
+            if not stat.S_ISREG(target.lstat().st_mode):
+                raise InputValidationError(f"the voices file {target} is not a regular file")
             file_name = _enrolled_file(folder, locked, stored, target, record, who, found)
             named = VoicesNamed(name=who, by="enrolled", entry=file_name)
             # A corrected name keeps how it was scored, now as an enrolled name.

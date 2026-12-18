@@ -4771,6 +4771,41 @@ def test_name_on_a_forgotten_label_refuses_a_file_changed_while_it_embeds_and_ke
     assert sorted(path.name for path in voices.iterdir()) == listed
 
 
+@pytest.mark.parametrize("state", ["forgotten", "unmatched", "matched"])
+def test_name_refuses_a_voices_file_that_is_a_link_before_it_writes_an_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    heard = [axis(0), axis(1)]
+    if state == "forgotten":
+        turns = _bob_forgotten(calls, monkeypatch)
+    elif state == "unmatched":
+        turns = scanned(calls, "a", heard, monkeypatch)
+    else:
+        _bob_calibrated(calls, monkeypatch)
+        turns = stage(calls, "a", 2)
+        heard = [axis(0), axis(9)]
+        swap(monkeypatch, hearing(heard))
+        assert runner.invoke(app, ["voices", "apply", str(turns)]).exit_code == 0
+    target = voices_path(turns)
+    copy = tmp_path / "copy.voices.json"
+    copy.write_bytes(target.read_bytes())
+    target.unlink()
+    target.symlink_to(copy)
+    kept = copy.read_bytes()
+    listed = sorted(path.name for path in voices.iterdir())
+    swap(monkeypatch, hearing(heard))
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: the voices file {target} is not a regular file" in result.output
+    # An entry written before the refusal would be named by no voices file.
+    assert sorted(path.name for path in voices.iterdir()) == listed
+    assert copy.read_bytes() == kept
+
+
 def test_name_on_a_matched_label_rerun_writes_no_second_entry_beside_its_renamed_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
