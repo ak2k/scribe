@@ -1534,6 +1534,196 @@ def test_call_finish_refuses_a_link_to_the_held_original_at_the_turns_file_befor
     assert held.read_bytes() == before
 
 
+def test_call_finish_retry_with_the_receipt_refuses_a_link_to_the_receipt_folder_held_mic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    published = publish(mic, far, out, run=ffprobe())
+    # A retry is run on the published stems, as call-sweep runs it, so the originals the
+    # publish held are under the recorder folder, not beside the stems.
+    held = mic.parent / "published" / mic.name
+    alias = out / published[1].with_suffix(".transcript.json").name
+    alias.symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+
+    result = cli.invoke(
+        app,
+        [
+            "call-finish",
+            str(published[0]),
+            str(published[1]),
+            "--receipt",
+            str(mic.parent / RECEIPT),
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
+def test_call_finish_retry_with_the_receipt_holds_the_mic_when_the_held_app_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    published = publish(mic, far, out, run=ffprobe())
+    held = mic.parent / "published" / mic.name
+    alias = out / published[1].with_suffix(".transcript.json").name
+    alias.symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+    unreadable = far.parent / "published" / far.name
+    unreadable.chmod(0o000)
+    try:
+        result = cli.invoke(
+            app,
+            [
+                "call-finish",
+                str(published[0]),
+                str(published[1]),
+                "--receipt",
+                str(mic.parent / RECEIPT),
+            ],
+        )
+    finally:
+        unreadable.chmod(0o600)
+
+    assert result.exit_code == 2, result.output
+    assert "is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
+@pytest.mark.parametrize("receipt", ["missing", "malformed", "folder", "no-call"])
+def test_call_finish_retry_runs_every_step_with_a_receipt_unreadable_or_naming_no_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    receipt: Literal["missing", "malformed", "folder", "no-call"],
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    published = publish(mic, far, out, run=ffprobe())
+    given = mic.parent / RECEIPT
+    match receipt:
+        case "missing":
+            given.unlink()
+        case "malformed":
+            given.write_text("{")
+        case "folder":
+            given.unlink()
+            given.mkdir()
+        case "no-call":
+            given = given.rename(given.with_name("receipt.json"))
+        case _:
+            assert_never(receipt)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+
+    result = cli.invoke(
+        app, ["call-finish", str(published[0]), str(published[1]), "--receipt", str(given)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
+def test_call_finish_retry_with_the_receipt_refuses_a_link_to_its_held_mic_past_a_leftover_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    published = publish(mic, far, out, run=ffprobe())
+    # A publish of the stems that stopped after its link leaves their own file at the held name.
+    (out / "published").mkdir()
+    os.link(published[0], out / "published" / published[0].name)
+    held = mic.parent / "published" / mic.name
+    (out / published[1].with_suffix(".transcript.json").name).symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+    receipt = str(mic.parent / RECEIPT)
+
+    result = cli.invoke(
+        app, ["call-finish", str(published[0]), str(published[1]), "--receipt", receipt]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"is the held MIC {held}" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
+def test_call_finish_retry_with_the_receipt_refuses_a_link_to_a_zero_padded_mic_past_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    padded = ("Call 20261118 0958 mic 01.mp4", "Call 20261118 0958 app 01.mp4")
+    published = publish(*recorded(rec, *padded), out, run=ffprobe())
+    # A copy of the same recording with its sidecar takes the receipt's spelling beside it.
+    publish(*recorded(tmp_path / "other"), run=ffprobe())
+    for name in (MIC, APP, "Call 20261118 0958.json"):
+        (rec / "published" / name).write_bytes((tmp_path / "other" / name).read_bytes())
+    held = rec / "published" / padded[0]
+    (out / published[1].with_suffix(".transcript.json").name).symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+
+    result = cli.invoke(
+        app, ["call-finish", str(published[0]), str(published[1]), "--receipt", str(rec / RECEIPT)]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"is the held MIC {held}" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "locked",
+    [MIC, "Call 20261118 0958 mic 001.mp4", "Call 20261118 0958 mic 01.mp4"],
+    ids=["a-copy-at-the-receipt-spelling", "a-copy-listed-first", "the-original"],
+)
+def test_call_finish_retry_with_the_receipt_refuses_a_link_to_a_padded_mic_with_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, locked: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    padded = ("Call 20261118 0958 mic 01.mp4", "Call 20261118 0958 app 01.mp4")
+    published = publish(*recorded(rec, *padded), out, run=ffprobe())
+    held = rec / "published" / padded[0]
+    (out / published[1].with_suffix(".transcript.json").name).symlink_to(held)
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    before = held.read_bytes()
+    # A file under a spelling of the call that cannot be read, the original's own included.
+    unread = rec / "published" / locked
+    if not unread.exists():
+        unread.write_bytes(b"another recording")
+    unread.chmod(0o000)
+
+    result = cli.invoke(
+        app, ["call-finish", str(published[0]), str(published[1]), "--receipt", str(rec / RECEIPT)]
+    )
+
+    unread.chmod(0o600)
+    assert result.exit_code == 2, result.output
+    assert "transcript.json is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == before
+
+
 # Private to cli: the writer under test, the refusal a real command ends with, and the call
 # call-finish makes of each step.
 _write_whole = scribe_cli._write_whole  # pyright: ignore[reportPrivateUsage]  # see above
@@ -2838,6 +3028,16 @@ def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it()
         "made at a transcript, `.merged.json`, `.merged.md` or `.merged.turns.json` while a step"
         " runs makes the step that would write through it exit 2"
     ) in " ".join(readme.split())
+
+
+def test_call_finish_documents_the_held_originals_of_the_receipts_folder() -> None:
+    docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+
+    assert (
+        'With --receipt, the originals under the receipt\'s folder "published/" whose md5 is the'
+        " receipt's are held as well, so a retry on the published stems refuses an output linked"
+        " to one. A file there under the call's name whose md5 cannot be read is held too."
+    ) in docstring
 
 
 def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(

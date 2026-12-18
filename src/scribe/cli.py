@@ -4814,6 +4814,9 @@ def call_finish_command(
     or turns file that a step finds linked to that original, made after those checks, is not
     written: the step exits 2 and the original is as it was. A held original that cannot be
     looked up again just after the publish makes the command exit 2 before any step.
+    With --receipt, the originals under the receipt's folder "published/" whose md5 is the
+    receipt's are held as well, so a retry on the published stems refuses an output linked to one.
+    A file there under the call's name whose md5 cannot be read is held too.
     A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
@@ -4851,7 +4854,7 @@ def call_finish_command(
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
-    held, unreadable, files = _held_by_publish(held, before)
+    held, unreadable, files = _with_receipt_originals(_held_by_publish(held, before), receipt)
     # The writers each step runs refuse these, whatever link is made at an output meanwhile.
     ids: dict[_FileId | Path, str] = {}
     for label, path in held.items():
@@ -4988,6 +4991,27 @@ def _plan_call_outputs(
     # A link the plan cannot follow is no reason to stop a merged call, which writes nothing.
     if failed is not None and not merged:
         raise failed
+
+
+def _with_receipt_originals(
+    found: tuple[dict[str, Path], dict[str, Path], dict[_FileId, str]], receipt: Path | None
+) -> tuple[dict[str, Path], dict[str, Path], dict[_FileId, str]]:
+    """Add to the held paths in `found` the originals under the receipt's folder `published/`.
+
+    A retry on the published stems finds no original beside them: the receipt's folder holds
+    them, and the receipt's md5 says which. A label already held keeps its path, and an
+    original another path holds it for is held under a label that names its own path.
+    """
+    # Imported here so no other command pays for what it loads.
+    from scribe import call_publish  # noqa: PLC0415  # see above
+
+    held, unreadable, files = found
+    if receipt is not None:
+        for side, path in call_publish.held_by_receipt(receipt):
+            label = f"the held {side.upper()}"
+            if path not in held.values():
+                held[f"{label} {path}" if label in held else label] = path
+    return held, unreadable, files
 
 
 def _held_by_publish(
