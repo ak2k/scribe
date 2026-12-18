@@ -5766,6 +5766,166 @@ def test_apply_refuses_a_markdown_that_links_to_a_library_file_and_leaves_the_fi
     assert b"**Bob**" not in held.read_bytes()
 
 
+def test_apply_refuses_a_markdown_that_links_to_a_library_conflict_copy_and_leaves_it_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    # A sync client's copy can be the only file left of Carol's entry.
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    copy.write_text('{"name": "Carol"}\n', encoding="utf-8")
+    md = target.with_name("call.md")
+    md.unlink()
+    md.symlink_to(copy)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2
+    assert f"scribe: the markdown {md} is the library file {copy}" in result.output
+    assert copy.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
+
+
+def test_apply_refuses_a_turns_json_that_links_to_a_library_conflict_copy_and_leaves_it_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    # The link must read as this call's turns, so the copy holds them.
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    target.rename(copy)
+    target.symlink_to(copy)
+    before = copy.read_bytes()
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2
+    assert f"scribe: turns.json {target} is the library file {copy}" in result.output
+    assert copy.read_bytes() == before
+
+
+@pytest.mark.parametrize("during", ["voices", "markdown"])
+def test_apply_refuses_an_output_linked_to_a_library_conflict_copy_while_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    copy.write_text('{"name": "Carol"}\n', encoding="utf-8")
+    md = target.with_name("call.md")
+    # Another program, once a write is done, links the output a later write takes to the copy.
+    linked = md if during == "voices" else target
+    real_voices: Callable[..., None] = cli._rewrite_voices  # pyright: ignore[reportPrivateUsage]  # test seam
+    real_write: Callable[..., None] = cli._write_artifact  # pyright: ignore[reportPrivateUsage]  # test seam
+
+    def link() -> None:
+        linked.unlink()
+        linked.symlink_to(copy)
+
+    def voices_written(*args: object) -> None:
+        real_voices(*args)
+        link()
+
+    def artifact_written(path: Path, text: str) -> None:
+        real_write(path, text)
+        if path == md:
+            link()
+
+    seams = {
+        "voices": ("_rewrite_voices", voices_written),
+        "markdown": ("_write_artifact", artifact_written),
+    }
+    seam, wrapper = seams[during]
+    monkeypatch.setattr(f"scribe.cli.{seam}", wrapper)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2, result.output
+    described = "the markdown" if during == "voices" else "turns.json"
+    assert f"scribe: {described} {linked} is the library file {copy}" in result.output
+    assert copy.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
+
+
+def test_apply_refuses_a_library_replaced_while_it_embeds_and_leaves_its_conflict_copy_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call", 2)
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    copy.write_text('{"name": "Carol"}\n', encoding="utf-8")
+    # The copy in the folder apply locks, once a sync moves that folder aside.
+    linked = tmp_path / "replaced" / copy.name
+    md = target.with_name("call.md")
+    md.unlink()
+    md.symlink_to(linked)
+    heard = hearing([axis(0), axis(9)])
+
+    def reply(intervals: list[list[float]]) -> dict[str, object] | str | None:
+        # A sync replaces the library folder with a copy of it, the conflict copy resolved.
+        replica = Path(shutil.copytree(voices, tmp_path / "replica"))
+        (replica / copy.name).unlink()
+        voices.rename(linked.parent)
+        replica.rename(voices)
+        return heard.reply(intervals)
+
+    swap(monkeypatch, FakeWorker(reply))
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: the library {voices} was replaced while apply read it" in result.output
+    assert linked.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
+
+
+def test_apply_refuses_a_markdown_that_links_to_a_calibration_conflict_copy_and_leaves_it_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    # A sync client's copy of a calibration holds no ".voice" in its name.
+    calibration = next(voices.glob("calibration.*.json"))
+    copy = calibration.with_name(calibration.stem + " (1).json")
+    shutil.copyfile(calibration, copy)
+    before = copy.read_bytes()
+    md = target.with_name("call.md")
+    md.unlink()
+    md.symlink_to(copy)
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: the markdown {md} is the library file {copy}" in result.output
+    assert copy.read_bytes() == before
+
+
+def test_apply_renders_a_transcript_kept_in_the_library_folder_named_like_a_calibration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    _bob_calibrated(tmp_path / "Calls", monkeypatch)
+    # The library folder is a folder of transcripts too: none of this call's files is held.
+    target = stage(voices, "calibration", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 0, result.output
+    assert "**Bob**" in target.with_name("calibration.md").read_text(encoding="utf-8")
+
+
 def test_apply_decides_on_the_voices_file_it_checked_though_another_replaces_it_after(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

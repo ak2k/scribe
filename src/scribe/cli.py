@@ -699,9 +699,12 @@ def _cross_check(
         return None
     if kept is not None:
         try:
-            reference.dump(kept)
+            _write_artifact(kept, reference.model_dump_json(indent=2) + "\n")
         except (OSError, ValueError) as exc:
             _warn(f"not keeping Parakeet's transcript: cannot write {kept}: {exc}")
+        # A refusal by the writer, such as an output linked to an original call-finish holds.
+        except AppError as exc:
+            _fail(exc)
     filled, fill = fill_holes(transcript, reference)
     _report_fill(fill)
     try:
@@ -3539,6 +3542,38 @@ def _refuse_entry_links(
                 raise InputValidationError(f"{label} {path} is the library file {landed}")
 
 
+def _refuse_held_outputs(
+    folder: Path,
+    locked: int,
+    outputs: Mapping[str, Path],
+    recordings: Mapping[str, Path],
+    stored: VoicesFile,
+) -> None:
+    """Refuse an apply output whose write lands on a recording or a library file."""
+    # A sync client's copy of a calibration holds no ".voice". A transcript kept in the library
+    # folder, and its voices file, are none.
+    copies = [
+        path
+        for path in folder.iterdir()
+        if path.name.startswith("calibration.")
+        and path.name.endswith(".json")
+        and not path.name.endswith(".voices.json")
+        and not is_turns_name(path.name)
+        and path.is_file()
+    ]
+    held = sorted({*_held_library(folder), *copies})
+    library = {f"the library file {path}": path for path in held}
+    plan_outputs(outputs, {**recordings, **library})
+    if stored.mic is not None and stored.mic.entry is not None:
+        _refuse_entry_links(outputs, folder, locked, stored.mic.entry)
+    here, mine = folder.stat(), os.fstat(locked)
+    # The files listed by path above would not be the ones a link into the locked folder reaches.
+    if (here.st_dev, here.st_ino) != (mine.st_dev, mine.st_ino):
+        raise InputValidationError(
+            f"the library {folder} was replaced while apply read it; run it again"
+        )
+
+
 @voices_app.command(name="apply")
 def voices_apply(
     turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
@@ -3555,7 +3590,7 @@ def voices_apply(
         if not is_turns_name(turns_path.name):
             raise InputValidationError(f"{turns_path} is not a .turns.json file")
         folder = library_dir(os.environ)
-        with _library_held(folder):
+        with _library_held(folder) as locked:
             transcript = _read_turns(turns_path)
             labels = {turn.speaker for turn in transcript.turns}
             _refuse_respelled_numbers(turns_path, labels)
@@ -3599,10 +3634,7 @@ def voices_apply(
                 raise InputValidationError(f"{target} changed while apply read it; run it again")
             # Again with the library: the scan can write a self entry that a link at an output
             # names.
-            library = {f"the library file {path}": path for path in library_files(folder)}
-            plan_outputs(outputs, {**recordings, **library})
-            if stored.mic is not None and stored.mic.entry is not None:
-                _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
+            _refuse_held_outputs(folder, locked, outputs, recordings, stored)
             # The markdown first: a rerun renders only while turns.json is not yet rendered.
             writes = (
                 {}
@@ -3616,6 +3648,8 @@ def voices_apply(
                 _refuse_special(label, outputs[label])
             _rewrite_voices(target, decided)
             for label, text in writes.items():
+                # A link made during the write before would take this one.
+                _refuse_held_outputs(folder, locked, outputs, recordings, stored)
                 _write_artifact(outputs[label], text)
     # ValueError too: a score that overflows to infinity fails the Match.
     except (AppError, OSError, ValueError) as exc:
@@ -3767,6 +3801,16 @@ def _library_entries(paths: Sequence[Path]) -> list[tuple[str, VoiceEntry]]:
         except ValueError as exc:
             _warn(f"voices: skipped {path.name}: {exc}")
     return found
+
+
+def _held_library(folder: Path) -> list[Path]:
+    """Return each file in `folder` an output must not be written through, sorted.
+
+    Conflict copies too: a sync client's copy can be the only file left of an entry. A
+    transcript kept in the library folder is none, though its name holds ".voice".
+    """
+    copies = [path for path in _library_files(folder) if not is_turns_name(path.name)]
+    return sorted({*library_files(folder), *copies})
 
 
 def _refuse_held_name(stored: VoicesFile, target: Path, who: str) -> None:
@@ -3937,11 +3981,7 @@ def _refuse_moved_outputs(
         raise InputValidationError(
             f"the library {folder} was replaced while name read it; run it again"
         )
-    # Conflict copies too: a sync client's copy can be the only file left of an entry. A
-    # transcript kept in the library folder is none, though its name holds ".voice".
-    copies = [path for path in _library_files(folder) if not is_turns_name(path.name)]
-    held = sorted({*library_files(folder), *copies})
-    library = {f"the library file {path}": path for path in held}
+    library = {f"the library file {path}": path for path in _held_library(folder)}
     plan_outputs(outputs, {**_recordings(outputs["turns.json"], loaded), **library})
     entry = entry_file_name(who, stored.audio.sha256, stored.model)
     _refuse_entry_links(outputs, folder, locked, entry)
@@ -4773,10 +4813,14 @@ def call_finish_command(
     when one has become so while the stems were transcribed. A call that would exit
     0 at once exits 2 when its merged file, markdown or turns file is one of these.
     The same checks exit 2 when a Parakeet transcript, disputes list or speakers file a
-    step would write is the original this publish held. A transcript, merged file, markdown
-    or turns file that a step finds linked to that original, made after those checks, is not
-    written: the step exits 2 and the original is as it was. A held original that cannot be
-    looked up again just after the publish makes the command exit 2 before any step.
+    step would write is the original this publish held. A transcript, a Parakeet transcript,
+    merged file, markdown or turns file that a step finds linked to that original, made after
+    those checks, is not written: the step exits 2 and the original is as it was. A held
+    original that cannot be looked up again just after the publish makes the command exit 2
+    before any step.
+    With --receipt, the originals under the receipt's folder "published/" whose md5 is the
+    receipt's are held as well, so a retry on the published stems refuses an output linked to one.
+    A file there under the call's name whose md5 cannot be read is held too.
     A publish that fails
     otherwise is logged, and the steps go on with the stems where they are. A
     failing step stops the chain and the command exits with that step's code.
@@ -4816,7 +4860,7 @@ def call_finish_command(
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
-    held, unreadable, files = _held_by_publish(held, before)
+    held, unreadable, files = _with_receipt_originals(_held_by_publish(held, before), receipt)
     # The writers each step runs refuse these, whatever link is made at an output meanwhile.
     ids: dict[_FileId | Path, str] = {}
     for label, path in held.items():
@@ -4969,6 +5013,27 @@ def _plan_call_outputs(
     # A link the plan cannot follow is no reason to stop a merged call, which writes nothing.
     if failed is not None and not merged:
         raise failed
+
+
+def _with_receipt_originals(
+    found: tuple[dict[str, Path], dict[str, Path], dict[_FileId, str]], receipt: Path | None
+) -> tuple[dict[str, Path], dict[str, Path], dict[_FileId, str]]:
+    """Add to the held paths in `found` the originals under the receipt's folder `published/`.
+
+    A retry on the published stems finds no original beside them: the receipt's folder holds
+    them, and the receipt's md5 says which. A label already held keeps its path, and an
+    original another path holds it for is held under a label that names its own path.
+    """
+    # Imported here so no other command pays for what it loads.
+    from scribe import call_publish  # noqa: PLC0415  # see above
+
+    held, unreadable, files = found
+    if receipt is not None:
+        for side, path in call_publish.held_by_receipt(receipt):
+            label = f"the held {side.upper()}"
+            if path not in held.values():
+                held[f"{label} {path}" if label in held else label] = path
+    return held, unreadable, files
 
 
 def _held_by_publish(
