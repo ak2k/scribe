@@ -4709,6 +4709,47 @@ def test_name_on_a_matched_label_refuses_a_file_changed_while_it_embeds_and_keep
     assert sorted(path.name for path in voices.iterdir()) == listed
 
 
+def _bob_forgotten(calls: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Scan a with Bob on axis 0 as its Speaker 1, enroll him, forget him; return its turns."""
+    turns = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    forget = runner.invoke(app, ["voices", "forget", "bob", "--in", str(calls)])
+    assert forget.exit_code == 0, forget.output
+    assert speakers_of(turns)["Speaker 1"]["reason"] == "forgotten"
+    return turns
+
+
+@pytest.mark.parametrize("edited", ["turns", "voices"])
+def test_name_on_a_forgotten_label_refuses_a_file_changed_while_it_embeds_and_keeps_the_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edited: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = _bob_forgotten(tmp_path / "Calls", monkeypatch)
+    listed = sorted(path.name for path in voices.iterdir())
+    changing = turns if edited == "turns" else voices_path(turns)
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(changing.read_bytes()))
+    if edited == "turns":
+        data["turns"][0]["text"] = f"{data['turns'][0]['text']} edited"
+    else:
+        data["speakers"][1]["split_half"] = 0.123
+    changed = (json.dumps(data, indent=2) + "\n").encode()
+    heard = hearing([axis(0), axis(1)])
+
+    def reply(intervals: list[list[float]]) -> dict[str, object] | str | None:
+        # Another writer, while the worker runs.
+        changing.write_bytes(changed)
+        return heard.reply(intervals)
+
+    swap(monkeypatch, FakeWorker(reply))
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: {changing} changed while name read it; run it again" in result.output
+    assert changing.read_bytes() == changed
+    assert sorted(path.name for path in voices.iterdir()) == listed
+
+
 def test_name_on_a_matched_label_rerun_writes_no_second_entry_beside_its_renamed_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
