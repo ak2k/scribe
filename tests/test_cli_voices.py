@@ -4503,6 +4503,62 @@ def test_name_on_a_matched_label_reembeds_it_and_corrects_the_name(
     assert runner.invoke(app, ["voices", "show", str(target)]).exit_code == 0
 
 
+def test_name_on_a_forgotten_label_reembeds_its_stored_intervals_and_enrolls_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "a", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    forget = runner.invoke(app, ["voices", "forget", "bob", "--in", str(turns.parent)])
+    assert forget.exit_code == 0, forget.output
+    record = speakers_of(turns)["Speaker 1"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    # At the base: exit 2, Speaker 1 has no stored voice.
+    assert result.exit_code == 0, result.output
+    # One embed-only worker run, after its ffmpeg decode.
+    assert [Path(call[0]).name for call in fake.calls] == ["ffmpeg", "uvx"]
+    stored = speakers_of(turns)["Speaker 1"]
+    named = cast("dict[str, object]", stored["named"])
+    assert (named["name"], named["by"]) == ("Dan", "enrolled")
+    assert (stored["centroid"], stored["reason"]) == (None, "named")
+    dans = [made for made in entries(voices) if made["name"] == "Dan"]
+    assert len(dans) == 1
+    assert close(dans[0]["vector"], axis(0))
+    assert named["entry"] in {path.name for path in voices.glob("*.voice.json")}
+    assert runner.invoke(app, ["voices", "show", str(turns)]).exit_code == 0
+
+
+def test_name_on_a_purged_label_reembeds_its_stored_intervals_and_enrolls_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "a", [axis(0), axis(1)], monkeypatch)
+    purged = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(turns.parent)])
+    assert purged.exit_code == 0, purged.output
+    record = speakers_of(turns)["Speaker 1"]
+    assert (record["centroid"], record["reason"]) == (None, "purged")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    # At the base: exit 2, Speaker 1 has no stored voice.
+    assert result.exit_code == 0, result.output
+    assert [Path(call[0]).name for call in fake.calls] == ["ffmpeg", "uvx"]
+    stored = speakers_of(turns)["Speaker 1"]
+    named = cast("dict[str, object]", stored["named"])
+    assert (named["name"], named["by"]) == ("Dan", "enrolled")
+    assert (stored["centroid"], stored["reason"]) == (None, "named")
+    dans = [made for made in entries(voices) if made["name"] == "Dan"]
+    assert len(dans) == 1
+    assert close(dans[0]["vector"], axis(0))
+
+
 def test_name_takes_the_name_a_label_renders_as_for_that_label(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4535,6 +4591,16 @@ def test_readme_says_name_takes_the_name_a_label_renders_as() -> None:
     assert (
         "LABEL is the record's label or the name a label renders as, such as `Bob` for "
         "`Speaker 1` after `voices apply`; the record is the same."
+    ) in " ".join(readme.split())
+
+
+def test_readme_says_name_takes_a_label_a_forget_cleared() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        'A label a forget or purge cleared (`reason` `"forgotten"` or `"purged"`) is named the '
+        "same way: its stored intervals are embedded again in one worker run, and a voice that "
+        "embeds thin is refused."
     ) in " ".join(readme.split())
 
 
