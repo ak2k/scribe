@@ -807,7 +807,10 @@ def _list_disputes(picked: Transcript | None, out: Path, inputs: dict[str, Path]
         return
     # A refusal by the writer, such as an output linked to an original call-finish holds.
     except AppError as exc:
-        _warn(str(exc))
+        # A stderr nobody reads any more must not turn the refusal into a failure that drops it.
+        with suppress(OSError, ValueError):
+            _warn(str(exc))
+        _drop_unwritable_stderr()
         raise _ListRefused(2) from exc
     _warn(f"listed the disputes in {path}: {summarize(found)}")
 

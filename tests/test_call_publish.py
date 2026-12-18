@@ -1939,9 +1939,13 @@ def test_call_finish_pick_keeps_the_held_app_linked_during_the_pick(
 
 
 def _disputes_list_linked_to_the_held_mic(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gone: Callable[[], io.TextIOBase] | None = None,
 ) -> tuple[Result, Path]:
     """Run call-finish with the MIC's disputes list linked to the held MIC during its pick.
+
+    With `gone`, the MIC's list step meets that stderr in place of the runner's.
 
     Returns:
         The run and the link, once the held MIC is found to keep its bytes.
@@ -1973,6 +1977,15 @@ def _disputes_list_linked_to_the_held_mic(
     monkeypatch.setattr("scribe.cli.ClaudeCliBackend", _Claude)
     monkeypatch.setattr("scribe.cli.pick_readings", pick_readings)
     _steps(monkeypatch, "merge", "turns")
+    real = scribe_cli._list_disputes  # pyright: ignore[reportPrivateUsage]  # the hook before it
+
+    def list_disputes(picked: Transcript | None, written: Path, inputs: dict[str, Path]) -> None:
+        if gone is not None and picked is not None and Path(picked.source.ref).name == mic.name:
+            # The runner puts its own stderr back when the command returns.
+            sys.stderr = gone()
+        real(picked, written, inputs)
+
+    monkeypatch.setattr("scribe.cli._list_disputes", list_disputes)
 
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
 
@@ -1997,6 +2010,50 @@ def test_call_finish_disputes_list_refused_leaves_its_link_to_the_held_mic(
 
     assert result.exit_code == 2, result.output
     assert alias.is_symlink(), result.output
+
+
+@pytest.mark.parametrize("gone", [_GoneStderr, _closed_stderr], ids=["broken-pipe", "closed"])
+def test_call_finish_disputes_list_refused_with_stderr_gone_exits_2_and_leaves_its_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: Callable[[], io.TextIOBase]
+) -> None:
+    result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch, gone)
+
+    assert result.exit_code == 2, repr(result.exception)
+    assert alias.is_symlink()
+
+
+_LIST_CHILD = """
+import sys
+from pathlib import Path
+import typer
+from scribe import cli
+from scribe.errors import InputValidationError
+def refuse(path, text):
+    raise InputValidationError(f"{path} is the held MIC")
+cli.find_disputes = lambda picked, out: None
+cli.render_disputes = lambda found: ""
+cli._write_artifact = refuse
+try:
+    cli._list_disputes(object(), Path(sys.argv[1]), {})
+except typer.Exit as exc:
+    sys.exit(exc.exit_code)
+"""
+
+
+def test_the_disputes_list_refusal_exits_2_in_a_process_whose_stderr_is_gone(
+    tmp_path: Path,
+) -> None:
+    argv = [sys.executable, "-c", _LIST_CHILD, str(tmp_path / "x mic.transcript.json")]
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        # A real process: its shutdown flushes stderr again, which the runner's stream never does.
+        # S603: this interpreter, a constant program and test-chosen arguments.
+        child = subprocess.run(argv, stderr=writer, check=False, timeout=60)  # noqa: S603
+    finally:
+        os.close(writer)
+
+    assert child.returncode == 2
 
 
 def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_while_the_fill_writes(
