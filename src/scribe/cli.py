@@ -1746,14 +1746,18 @@ def _write_artifact(path: Path, text: str) -> None:
         if not replacing:
             # A new file cannot take another owner's or group's place, or an ACL's.
             _rewrite(target, text, existing)
+            temporary.unlink(missing_ok=True)
             return
         if existing is not None:
             temporary.chmod(stat.S_IMODE(existing.st_mode))
         # Looked at again: a link made at `path` during the write names a held original.
         _refuse_held(path)
         temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
+    # A temporary that cannot be removed must not hide what ended the write, such as a refusal.
+    except BaseException:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def _write_turn_artifacts(

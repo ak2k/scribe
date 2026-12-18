@@ -1942,10 +1942,12 @@ def _disputes_list_linked_to_the_held_mic(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     gone: Callable[[], io.TextIOBase] | None = None,
+    link: Callable[[Path, Path], None] = Path.symlink_to,
 ) -> tuple[Result, Path]:
     """Run call-finish with the MIC's disputes list linked to the held MIC during its pick.
 
-    With `gone`, the MIC's list step meets that stderr in place of the runner's.
+    With `gone`, the MIC's list step meets that stderr in place of the runner's. With `link`,
+    the MIC's pick calls it with the list and the held MIC in place of linking them.
 
     Returns:
         The run and the link, once the held MIC is found to keep its bytes.
@@ -1965,7 +1967,7 @@ def _disputes_list_linked_to_the_held_mic(
     def pick_readings(filled: Transcript, *_args: object, **_kwargs: object) -> Picking:
         # Made after the plans and before the list is written: the MIC's pick links the list.
         if Path(filled.source.ref).name == mic.name:
-            alias.symlink_to(held)
+            link(alias, held)
         # A pick_record, which the disputes list is made from.
         params = {**filled.engine.params, "pick_record": "[]", "pick_reference": "parakeet"}
         engine = filled.engine.model_copy(update={"params": params})
@@ -2019,6 +2021,29 @@ def test_call_finish_disputes_list_refused_with_stderr_gone_exits_2_and_leaves_i
     result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch, gone)
 
     assert result.exit_code == 2, repr(result.exception)
+    assert alias.is_symlink()
+
+
+def test_call_finish_disputes_list_refused_exits_2_when_its_temporary_cannot_be_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = scribe_cli._new_sibling  # pyright: ignore[reportPrivateUsage]  # the hook after it
+
+    def link(alias: Path, held: Path) -> None:
+        def new_sibling(target: Path, mode: int) -> tuple[int, Path]:
+            descriptor, temporary = real(target, mode)
+            if target.name == alias.name:
+                # Another writer, during the write: a folder at the temporary's name, and the link.
+                temporary.unlink()
+                temporary.mkdir()
+                alias.symlink_to(held)
+            return descriptor, temporary
+
+        monkeypatch.setattr("scribe.cli._new_sibling", new_sibling)
+
+    result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch, link=link)
+
+    assert result.exit_code == 2, result.output
     assert alias.is_symlink()
 
 
