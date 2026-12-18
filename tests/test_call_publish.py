@@ -1986,7 +1986,8 @@ def test_call_finish_disputes_list_keeps_the_held_mic_linked_during_the_pick(
     result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch)
 
     assert result.exit_code == 2, result.output
-    assert f"{alias} is the held MIC" in result.output
+    # The MIC's list step refuses it, not the check before the merge, whose line names the list.
+    assert f"scribe: {alias} is the held MIC" in result.output.splitlines()
 
 
 def test_call_finish_disputes_list_refused_leaves_its_link_to_the_held_mic(
