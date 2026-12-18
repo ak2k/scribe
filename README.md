@@ -545,9 +545,9 @@ no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
 stderr and goes on. A direct `call-finish` whose mic or app stem is at the
 `.merged.md` or `.merged.turns.json` path exits 2 before any step, and so does one whose
 output path is a link to the original its own publish just moved into `published/`. A link to
-that original made at a transcript, `.parakeet.json`, `.merged.json`, `.merged.md` or
-`.merged.turns.json` while a step runs makes the step that would write through it exit 2 and
-leaves the original as it was.
+that original made at a transcript, `.parakeet.json`, `.disputes.md`, `.merged.json`,
+`.merged.md` or `.merged.turns.json` while a step runs makes the step that would write through
+it exit 2 and leaves the original as it was.
 One call's failure
 is logged to stderr and the sweep goes on. A published call whose two
 transcripts both have no words exits 2 at its merge, but `call-finish` first
@@ -556,7 +556,9 @@ pair whose publish failed is still tried again at every sweep. Before it
 writes that line, `call-finish` removes an earlier recording's `.merged.json` and
 the `turns` files it wrote from it; an `.srt` or `.vtt` file, which a call with
 no words never renders, stays. When the mic file changes while `call-finish` transcribes it, `call-finish`
-merges nothing and exits 1, so the next sweep finds the call due and runs it again. Once a pair
+merges nothing and exits 1, so the next sweep finds the call due and runs it again. A `.merged.json` that is
+there but cannot be looked at (an I/O error, say) makes `call-finish` exit 2 before any step, so the
+next sweep tries the call again. Once a pair
 whose publish failed has
 published and its `call-finish` has succeeded, the `.transcript.json`,
 `.merged.json` and `.merged.md` files a run in place left beside it in FOLDER are

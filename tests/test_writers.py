@@ -71,6 +71,21 @@ def test_markdown_escapes_a_turn_that_opens_like_a_list_heading_or_quote() -> No
     )
 
 
+def test_markdown_escapes_a_turn_that_opens_like_a_setext_underline_or_fence() -> None:
+    # Under the speaker line, "=" would underline it into an H1 and "~~~" would open a
+    # code fence that swallows every later turn.
+    said = ["==", "~~~ then the rest"]
+    turns = [
+        Turn(speaker=f"Speaker {index + 1}", start=index * 10.0, end=index * 10.0 + 5, text=text)
+        for index, text in enumerate(said)
+    ]
+    transcript = Transcript(source=SOURCE, engine=ENGINE, text=" ".join(said), turns=turns)
+
+    assert to_markdown(transcript) == (
+        "**Speaker 1** [00:00:00]\n\\==\n\n**Speaker 2** [00:00:10]\n\\~~~ then the rest\n\n"
+    )
+
+
 def test_srt_golden() -> None:
     assert to_srt(_transcript(SIX_WORDS)) == (
         "1\n00:00:00,000 --> 00:00:01,700\nSpeaker 1: Hello there friend.\n\n"
