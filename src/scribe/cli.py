@@ -3907,27 +3907,49 @@ def _enrolled_file(
         ),
         None,
     )
-    # A sync can put another label's entry of `who` under the same file name since it was read.
-    if kept is not None and _entry_at(folder, kept[0], locked) != [kept]:
-        raise InputValidationError(f"the library {folder} changed while name read it; run it again")
-    file_name = None if kept is None else kept[0]
-    if file_name is None:
-        # One entry of a name per recording and model, though the earlier one was renamed since.
-        for each, held in found:
-            mine = (fold(held.name), held.source.audio_sha256, held.model)
-            if is_entry_name(each) and mine == (fold(who), stored.audio.sha256, stored.model):
-                raise InputValidationError(
-                    f"{who} already has an entry from {label} of this recording in "
-                    f"{folder / each}; nothing was changed"
-                )
-        file_name, wrote = write_entry(folder, entry, dir_fd=locked)
-        # Anything else at the name would leave the cleared centroid with no readable copy.
-        if not wrote:
-            raise InputValidationError(
-                f"{folder / file_name} exists and is no entry of {who} from {label} "
-                "of this recording; nothing was changed"
-            )
+    if kept is not None:
+        _refuse_replaced_entry(folder, locked, kept, stored)
+        return kept[0]
+    _refuse_entry_clash(folder, found, who, stored)
+    file_name, wrote = write_entry(folder, entry, dir_fd=locked)
+    # Anything else at the name would leave the cleared centroid with no readable copy.
+    if not wrote:
+        raise InputValidationError(
+            f"{folder / file_name} exists and is no entry of {who} from {label} "
+            "of this recording; nothing was changed"
+        )
     return file_name
+
+
+def _refuse_entry_clash(
+    folder: Path, found: Sequence[tuple[str, VoiceEntry]], who: str, stored: VoicesFile
+) -> None:
+    """Refuse `who` when `found` holds an entry of that name, recording and model.
+
+    One entry of a name per recording and model, though the earlier one was renamed since.
+    """
+    for each, held in found:
+        mine = (fold(held.name), held.source.audio_sha256, held.model)
+        if is_entry_name(each) and mine == (fold(who), stored.audio.sha256, stored.model):
+            raise InputValidationError(
+                f"{who} already has an entry from {held.source.label} of this recording in "
+                f"{folder / each}; nothing was changed"
+            )
+
+
+def _refuse_replaced_entry(
+    folder: Path, locked: int, enrolled: tuple[str, VoiceEntry], stored: VoicesFile
+) -> None:
+    """Refuse `enrolled` when its file in the folder `locked` holds now another entry or none.
+
+    A sync can put another label's entry of the same name under the same file name.
+    """
+    file_name, entry = enrolled
+    now = _entry_at(folder, file_name, locked)
+    if now != [enrolled]:
+        # A rerun cannot get past another entry of the name and recording: name it instead.
+        _refuse_entry_clash(folder, now, entry.name, stored)
+        raise InputValidationError(f"the library {folder} changed while name read it; run it again")
 
 
 def _refuse_library_clash(

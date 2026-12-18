@@ -4850,7 +4850,7 @@ def test_name_keeps_a_purge_synced_into_the_voices_file_while_it_writes_the_entr
 
 
 @pytest.mark.parametrize("state", ["forgotten", "unmatched"])
-def test_name_rerun_refuses_its_entry_replaced_under_the_same_file_name_by_a_sync(
+def test_name_refuses_an_entry_a_sync_replaced_naming_the_label_it_now_holds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
     voices = library(tmp_path, monkeypatch)
@@ -4882,11 +4882,17 @@ def test_name_rerun_refuses_its_entry_replaced_under_the_same_file_name_by_a_syn
 
     monkeypatch.setattr("scribe.cli.read_regular_bytes", racing)
     swap(monkeypatch, hearing([axis(0), axis(1)]))
-
     result = _name(turns, "Speaker 1", "Dan")
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", read_regular_bytes)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    rerun = _name(turns, "Speaker 1", "Dan")
 
     assert result.exit_code == 2, result.output
-    assert f"scribe: the library {voices} changed while name read it; run it again" in result.output
+    message = f"scribe: Dan already has an entry from Speaker 2 of this recording in {dan}"
+    assert message in result.output
+    # A rerun is refused too, so the first run must not ask for one.
+    assert rerun.exit_code == 2, rerun.output
+    assert "scribe: Dan already has an entry from this recording" in rerun.output
     assert target.read_bytes() == kept
     assert dan.read_bytes() == replaced
 
