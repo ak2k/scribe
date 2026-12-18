@@ -759,12 +759,17 @@ def _pick(
     return picking.transcript
 
 
-def _list_disputes(picked: Transcript | None, out: Path, inputs: dict[str, Path]) -> None:
-    """Write `picked`'s disputes list beside `out`, as `scribe disputes` does; never fail the run.
+class _ListRefused(typer.Exit):
+    """Exit 2 on a disputes list its writer refused; what is at the list's path stays."""
 
-    With no `picked`, or a list that cannot be written, a file or link an
-    earlier run left at the list's path is removed instead: it describes
-    another `out`.
+
+def _list_disputes(picked: Transcript | None, out: Path, inputs: dict[str, Path]) -> None:
+    """Write `picked`'s disputes list beside `out`, as `scribe disputes` does.
+
+    Only a refusal by the writer, such as of a list linked to an original call-finish holds,
+    fails the run (exit 2), and what is at the list's path stays. With no `picked`, or a list
+    that cannot be written otherwise, a file or link an earlier run left at the list's path is
+    removed instead: it describes another `out`.
     """
     path = sibling(out, ".disputes.md")
     read = {"--out": out, **inputs, "the Parakeet transcript": sibling(out, ".parakeet.json")}
@@ -786,11 +791,28 @@ def _list_disputes(picked: Transcript | None, out: Path, inputs: dict[str, Path]
     try:
         found = find_disputes(picked, out)
         _check_regular(path)
-        _write_text(path, render_disputes(found))
+        rendered = render_disputes(found)
     except AppError as exc:
         stays = _remove_stale_list(path)
         _warn(f"not listing the disputes: {exc}" + ("" if stays is None else f"; {stays}"))
         return
+    try:
+        _write_artifact(path, rendered)
+    # RuntimeError: resolving a folder link that loops since the plans raises it.
+    except (OSError, RuntimeError, ValueError) as exc:
+        stays = _remove_stale_list(path)
+        _warn(
+            f"not listing the disputes: cannot write {path}: {exc}"
+            + ("" if stays is None else f"; {stays}")
+        )
+        return
+    # A refusal by the writer, such as an output linked to an original call-finish holds.
+    except AppError as exc:
+        # A stderr nobody reads any more must not turn the refusal into a failure that drops it.
+        with suppress(OSError, ValueError):
+            _warn(str(exc))
+        _drop_unwritable_stderr()
+        raise _ListRefused(2) from exc
     _warn(f"listed the disputes in {path}: {summarize(found)}")
 
 
@@ -832,11 +854,14 @@ def _no_stale_list(out: Path, inputs: dict[str, Path]) -> Generator[None]:
     """Remove the list an earlier run left beside `out` if the body raises once `out` changed.
 
     A body that finishes has run the list step itself; one that raises before
-    `out` changes leaves the list, which still describes `out`.
+    `out` changes leaves the list, which still describes `out`, and so does a list
+    step that refused what is at the list's path.
     """
     before = _fingerprint(out)
     try:
         yield
+    except _ListRefused:
+        raise
     # BaseException: a Ctrl-C or a closed pipe ends the run as surely as a failure does.
     except BaseException:
         if _fingerprint(out) != before:
@@ -1722,14 +1747,18 @@ def _write_artifact(path: Path, text: str) -> None:
         if not replacing:
             # A new file cannot take another owner's or group's place, or an ACL's.
             _rewrite(target, text, existing)
+            temporary.unlink(missing_ok=True)
             return
         if existing is not None:
             temporary.chmod(stat.S_IMODE(existing.st_mode))
         # Looked at again: a link made at `path` during the write names a held original.
         _refuse_held(path)
         temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
+    # A temporary that cannot be removed must not hide what ended the write, such as a refusal.
+    except BaseException:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def _write_turn_artifacts(
@@ -4814,10 +4843,10 @@ def call_finish_command(
     0 at once exits 2 when its merged file, markdown or turns file is one of these.
     The same checks exit 2 when a Parakeet transcript, disputes list or speakers file a
     step would write is the original this publish held. A transcript, a Parakeet transcript,
-    merged file, markdown or turns file that a step finds linked to that original, made after
-    those checks, is not written: the step exits 2 and the original is as it was. A held
-    original that cannot be looked up again just after the publish makes the command exit 2
-    before any step.
+    disputes list, merged file, markdown or turns file that a step finds linked to that
+    original, made after those checks, is not written: the step exits 2 and the original is as
+    it was. A held original that cannot be looked up again just after the publish makes the
+    command exit 2 before any step.
     With --receipt, the originals under the receipt's folder "published/" whose md5 is the
     receipt's are held as well, so a retry on the published stems refuses an output linked to one.
     A file there under the call's name whose md5 cannot be read is held too.
@@ -5147,11 +5176,14 @@ def _drop_unwritable_stderr() -> None:
         try:
             stream.flush()
         except OSError:
+            descriptor = stream.fileno()
             devnull = os.open(os.devnull, os.O_WRONLY)
-            try:
-                os.dup2(devnull, stream.fileno())
-            finally:
-                os.close(devnull)
+            # A closed stderr's descriptor is the lowest free one, so /dev/null can open there.
+            if devnull != descriptor:
+                try:
+                    os.dup2(devnull, descriptor)
+                finally:
+                    os.close(devnull)
             stream.flush()
 
 

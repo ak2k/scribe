@@ -1938,6 +1938,179 @@ def test_call_finish_pick_keeps_the_held_app_linked_during_the_pick(
     assert f"{alias} is the held APP" in result.output
 
 
+def _disputes_list_linked_to_the_held_mic(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gone: Callable[[], io.TextIOBase] | None = None,
+    link: Callable[[Path, Path], None] = Path.symlink_to,
+) -> tuple[Result, Path]:
+    """Run call-finish with the MIC's disputes list linked to the held MIC during its pick.
+
+    With `gone`, the MIC's list step meets that stderr in place of the runner's. With `link`,
+    the MIC's pick calls it with the list and the held MIC in place of linking them.
+
+    Returns:
+        The run and the link, once the held MIC is found to keep its bytes.
+
+    """
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    before = mic.read_bytes()
+    alias = (out / mic.name).with_suffix(".disputes.md")
+
+    def spots(*_words: object) -> list[object]:
+        return [object()]
+
+    def pick_readings(filled: Transcript, *_args: object, **_kwargs: object) -> Picking:
+        # Made after the plans and before the list is written: the MIC's pick links the list.
+        if Path(filled.source.ref).name == mic.name:
+            link(alias, held)
+        # A pick_record, which the disputes list is made from.
+        params = {**filled.engine.params, "pick_record": "[]", "pick_reference": "parakeet"}
+        engine = filled.engine.model_copy(update={"params": params})
+        picked = filled.model_copy(update={"engine": engine})
+        return Picking(picked, (), (), (ChunkPick(0, (0,)),), {})
+
+    _cross_checked(monkeypatch, lambda _audio: None)
+    monkeypatch.setattr("scribe.cli.find_spots", spots)
+    monkeypatch.setattr("scribe.cli.ClaudeCliBackend", _Claude)
+    monkeypatch.setattr("scribe.cli.pick_readings", pick_readings)
+    _steps(monkeypatch, "merge", "turns")
+    real = scribe_cli._list_disputes  # pyright: ignore[reportPrivateUsage]  # the hook before it
+
+    def list_disputes(picked: Transcript | None, written: Path, inputs: dict[str, Path]) -> None:
+        if gone is not None and picked is not None and Path(picked.source.ref).name == mic.name:
+            # The runner puts its own stderr back when the command returns.
+            sys.stderr = gone()
+        real(picked, written, inputs)
+
+    monkeypatch.setattr("scribe.cli._list_disputes", list_disputes)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+
+    assert held.read_bytes() == before
+    return result, alias
+
+
+def test_call_finish_disputes_list_keeps_the_held_mic_linked_during_the_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch)
+
+    assert result.exit_code == 2, result.output
+    # The MIC's list step refuses it, not the check before the merge, whose line names the list.
+    assert f"scribe: {alias} is the held MIC" in result.output.splitlines()
+
+
+def test_call_finish_disputes_list_refused_leaves_its_link_to_the_held_mic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch)
+
+    assert result.exit_code == 2, result.output
+    assert alias.is_symlink(), result.output
+
+
+@pytest.mark.parametrize("gone", [_GoneStderr, _closed_stderr], ids=["broken-pipe", "closed"])
+def test_call_finish_disputes_list_refused_with_stderr_gone_exits_2_and_leaves_its_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: Callable[[], io.TextIOBase]
+) -> None:
+    result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch, gone)
+
+    assert result.exit_code == 2, repr(result.exception)
+    assert alias.is_symlink()
+
+
+def test_call_finish_disputes_list_refused_exits_2_when_its_temporary_cannot_be_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = scribe_cli._new_sibling  # pyright: ignore[reportPrivateUsage]  # the hook after it
+
+    def link(alias: Path, held: Path) -> None:
+        def new_sibling(target: Path, mode: int) -> tuple[int, Path]:
+            descriptor, temporary = real(target, mode)
+            if target.name == alias.name:
+                # Another writer, during the write: a folder at the temporary's name, and the link.
+                temporary.unlink()
+                temporary.mkdir()
+                alias.symlink_to(held)
+            return descriptor, temporary
+
+        monkeypatch.setattr("scribe.cli._new_sibling", new_sibling)
+
+    result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch, link=link)
+
+    assert result.exit_code == 2, result.output
+    assert alias.is_symlink()
+
+
+def test_call_finish_disputes_list_whose_folder_link_loops_during_the_write_only_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = scribe_cli._destination  # pyright: ignore[reportPrivateUsage]  # the hook before it
+
+    def link(alias: Path, held: Path) -> None:
+        folder = alias.parent / "current"
+        folder.symlink_to(held.parent)
+        alias.symlink_to(Path(folder.name) / held.name)
+
+        def destination(path: Path) -> Path:
+            # After the writer's first look at the list, its folder link turns into a loop.
+            if path == alias:
+                folder.unlink()
+                folder.symlink_to(folder.name)
+            return real(path)
+
+        monkeypatch.setattr("scribe.cli._destination", destination)
+
+    result, _alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch, link=link)
+
+    assert result.exit_code == 0, repr(result.exception)
+    assert "scribe: not listing the disputes: cannot write" in result.output
+
+
+_LIST_CHILD = """
+import os
+import sys
+from pathlib import Path
+import typer
+from scribe import cli
+from scribe.errors import InputValidationError
+def refuse(path, text):
+    raise InputValidationError(f"{path} is the held MIC")
+cli.find_disputes = lambda picked, out: None
+cli.render_disputes = lambda found: ""
+cli._write_artifact = refuse
+if sys.argv[2:] == ["closed"]:
+    os.close(2)
+try:
+    cli._list_disputes(object(), Path(sys.argv[1]), {})
+except typer.Exit as exc:
+    sys.exit(exc.exit_code)
+"""
+
+
+# A descriptor closed in the process is the lowest free one, the one /dev/null then opens at.
+@pytest.mark.parametrize("closed", [[], ["closed"]], ids=["pipe-with-no-reader", "fd-2-closed"])
+def test_the_disputes_list_refusal_exits_2_in_a_process_whose_stderr_is_gone(
+    tmp_path: Path, closed: list[str]
+) -> None:
+    argv = [sys.executable, "-c", _LIST_CHILD, str(tmp_path / "x mic.transcript.json"), *closed]
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        # A real process: its shutdown flushes stderr again, which the runner's stream never does.
+        # S603: this interpreter, a constant program and test-chosen arguments.
+        child = subprocess.run(argv, stderr=writer, check=False, timeout=60)  # noqa: S603
+    finally:
+        os.close(writer)
+
+    assert child.returncode == 2
+
+
 def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_while_the_fill_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3050,12 +3223,12 @@ def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it()
         " exit 2 before any step."
     ) in docstring
     assert (
-        "A transcript, a Parakeet transcript, merged file, markdown or turns file that a step"
-        " finds linked to that original"
+        "A transcript, a Parakeet transcript, disputes list, merged file, markdown or turns file"
+        " that a step finds linked to that original"
     ) in docstring
-    # Named one by one: a sidecar such as the disputes list is still written through.
+    # Named one by one: a sidecar such as the clean file is still written through.
     assert (
-        "made at a transcript, `.parakeet.json`, `.merged.json`, `.merged.md` or"
+        "made at a transcript, `.parakeet.json`, `.disputes.md`, `.merged.json`, `.merged.md` or"
         " `.merged.turns.json` while a step runs makes the step that would write through it exit 2"
     ) in " ".join(readme.split())
 
