@@ -4849,9 +4849,18 @@ def test_name_keeps_a_purge_synced_into_the_voices_file_while_it_writes_the_entr
     assert speakers_of(turns)["Speaker 2"]["reason"] == "purged"
 
 
-@pytest.mark.parametrize("state", ["forgotten", "unmatched"])
+@pytest.mark.parametrize(
+    ("state", "run", "during"),
+    [
+        ("forgotten", "rerun", "entry read"),
+        ("unmatched", "rerun", "entry read"),
+        ("forgotten", "fresh", "turns reread"),
+        ("unmatched", "fresh", "turns reread"),
+        ("unmatched", "rerun", "turns reread"),
+    ],
+)
 def test_name_refuses_an_entry_a_sync_replaced_naming_the_label_it_now_holds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, run: str, during: str
 ) -> None:
     voices = library(tmp_path, monkeypatch)
     calls = tmp_path / "Calls"
@@ -4862,22 +4871,24 @@ def test_name_refuses_an_entry_a_sync_replaced_naming_the_label_it_now_holds(
     )
     target = voices_path(turns)
     kept = target.read_bytes()
-    swap(monkeypatch, hearing([axis(0), axis(1)]))
-    assert _name(turns, "Speaker 1", "Dan").exit_code == 0
-    # A stop after the entry write leaves the voices file as it was.
-    target.write_bytes(kept)
-    (dan,) = voices.glob("dan.*.voice.json")
-    data = cast("dict[str, object]", json.loads(dan.read_bytes()))
-    source = cast("dict[str, object]", data["source"])
-    # Another machine named Speaker 2 Dan: its entry has the same file name.
-    data.update({"vector": axis(1), "source": {**source, "label": "Speaker 2"}})
-    replaced = (json.dumps(data, indent=2) + "\n").encode()
+    if run == "rerun":
+        swap(monkeypatch, hearing([axis(0), axis(1)]))
+        assert _name(turns, "Speaker 1", "Dan").exit_code == 0
+        # A stop after the entry write leaves the voices file as it was.
+        target.write_bytes(kept)
+    replaced: list[bytes] = []
 
     def racing(path: Path, option: str) -> bytes:
         read = read_regular_bytes(path, option)
-        # The sync lands once name has read Dan's entry.
-        if path == dan:
-            dan.write_bytes(replaced)
+        dans = list(voices.glob("dan.*.voice.json"))
+        # The sync lands once name has read Dan's entry, or holds it and reads the turns again.
+        if dans and not replaced and path == (dans[0] if during == "entry read" else turns):
+            data = cast("dict[str, object]", json.loads(dans[0].read_bytes()))
+            source = cast("dict[str, object]", data["source"])
+            # Another machine named Speaker 2 Dan: its entry has the same file name.
+            data.update({"vector": axis(1), "source": {**source, "label": "Speaker 2"}})
+            replaced.append((json.dumps(data, indent=2) + "\n").encode())
+            dans[0].write_bytes(replaced[0])
         return read
 
     monkeypatch.setattr("scribe.cli.read_regular_bytes", racing)
@@ -4888,13 +4899,14 @@ def test_name_refuses_an_entry_a_sync_replaced_naming_the_label_it_now_holds(
     rerun = _name(turns, "Speaker 1", "Dan")
 
     assert result.exit_code == 2, result.output
+    (dan,) = voices.glob("dan.*.voice.json")
     message = f"scribe: Dan already has an entry from Speaker 2 of this recording in {dan}"
     assert message in result.output
     # A rerun is refused too, so the first run must not ask for one.
     assert rerun.exit_code == 2, rerun.output
     assert "scribe: Dan already has an entry from this recording" in rerun.output
     assert target.read_bytes() == kept
-    assert dan.read_bytes() == replaced
+    assert replaced == [dan.read_bytes()]
 
 
 def test_name_on_a_matched_label_rerun_writes_no_second_entry_beside_its_renamed_one(

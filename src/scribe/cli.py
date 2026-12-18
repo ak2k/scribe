@@ -3867,8 +3867,11 @@ def _enrolled_file(
     record: VoicesSpeaker,
     who: str,
     found: Sequence[tuple[str, VoiceEntry]],
-) -> str:
-    """Return the library file name of `who`'s entry of `record`, written unless one is held."""
+) -> tuple[str, VoiceEntry]:
+    """Return the library file name of `who`'s entry of `record` and the entry it holds.
+
+    The entry is written unless one is held.
+    """
     # Its rewrite refuses a link: refused after the entry write, the entry would stay.
     _refuse_irregular_voices(target)
     label = record.label
@@ -3909,7 +3912,7 @@ def _enrolled_file(
     )
     if kept is not None:
         _refuse_replaced_entry(folder, locked, kept, stored)
-        return kept[0]
+        return kept
     _refuse_entry_clash(folder, found, who, stored)
     file_name, wrote = write_entry(folder, entry, dir_fd=locked)
     # Anything else at the name would leave the cleared centroid with no readable copy.
@@ -3918,7 +3921,7 @@ def _enrolled_file(
             f"{folder / file_name} exists and is no entry of {who} from {label} "
             "of this recording; nothing was changed"
         )
-    return file_name
+    return file_name, entry
 
 
 def _refuse_entry_clash(
@@ -4105,6 +4108,25 @@ def _write_corrected(
         _write_artifact(outputs[key], text)
 
 
+def _write_enrolled(
+    folder: Path,
+    locked: int,
+    outputs: Mapping[str, Path],
+    loaded: Transcript,
+    stored: VoicesFile,
+    current: VoicesFile,
+    enrolled: tuple[str, VoiceEntry],
+) -> None:
+    """Write `current`, naming the entry `enrolled`, over the voices file `stored` was read from.
+
+    A sync during the entry write, such as another label's purge, would be undone.
+    """
+    _refuse_changed(outputs["turns.json"], loaded, outputs["the voices file"], stored)
+    # Last: a sync during those reads can put another label's entry under the file name.
+    _refuse_replaced_entry(folder, locked, enrolled, stored)
+    _rewrite_voices(outputs["the voices file"], current)
+
+
 @voices_app.command(name="name")
 def voices_name(
     transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
@@ -4162,8 +4184,8 @@ def voices_name(
                     raise InputValidationError(
                         f"the library {folder} changed while name read it; run it again"
                     )
-            file_name = _enrolled_file(folder, locked, stored, target, record, who, found)
-            named = VoicesNamed(name=who, by="enrolled", entry=file_name)
+            enrolled = _enrolled_file(folder, locked, stored, target, record, who, found)
+            named = VoicesNamed(name=who, by="enrolled", entry=enrolled[0])
             # A corrected name keeps how it was scored, now as an enrolled name.
             match = (
                 matched.model_copy(update={"decision": "enrolled", "name": who})
@@ -4176,9 +4198,7 @@ def voices_name(
             speakers = [cleared if each.label == stored_label else each for each in stored.speakers]
             current = stored.model_copy(update={"speakers": speakers})
             if was is None:
-                # A sync during the entry write, such as another label's purge, would be undone.
-                _refuse_changed(turns, loaded, target, stored)
-                _rewrite_voices(target, current)
+                _write_enrolled(folder, locked, outputs, loaded, stored, current, enrolled)
             else:
                 _write_corrected(folder, locked, outputs, loaded, stored, current, who)
     except (AppError, OSError) as exc:
