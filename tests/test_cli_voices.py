@@ -4849,6 +4849,48 @@ def test_name_keeps_a_purge_synced_into_the_voices_file_while_it_writes_the_entr
     assert speakers_of(turns)["Speaker 2"]["reason"] == "purged"
 
 
+@pytest.mark.parametrize("state", ["forgotten", "unmatched"])
+def test_name_rerun_refuses_its_entry_replaced_under_the_same_file_name_by_a_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = (
+        _bob_forgotten(calls, monkeypatch)
+        if state == "forgotten"
+        else scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    )
+    target = voices_path(turns)
+    kept = target.read_bytes()
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert _name(turns, "Speaker 1", "Dan").exit_code == 0
+    # A stop after the entry write leaves the voices file as it was.
+    target.write_bytes(kept)
+    (dan,) = voices.glob("dan.*.voice.json")
+    data = cast("dict[str, object]", json.loads(dan.read_bytes()))
+    source = cast("dict[str, object]", data["source"])
+    # Another machine named Speaker 2 Dan: its entry has the same file name.
+    data.update({"vector": axis(1), "source": {**source, "label": "Speaker 2"}})
+    replaced = (json.dumps(data, indent=2) + "\n").encode()
+
+    def racing(path: Path, option: str) -> bytes:
+        read = read_regular_bytes(path, option)
+        # The sync lands once name has read Dan's entry.
+        if path == dan:
+            dan.write_bytes(replaced)
+        return read
+
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", racing)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: the library {voices} changed while name read it; run it again" in result.output
+    assert target.read_bytes() == kept
+    assert dan.read_bytes() == replaced
+
+
 def test_name_on_a_matched_label_rerun_writes_no_second_entry_beside_its_renamed_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

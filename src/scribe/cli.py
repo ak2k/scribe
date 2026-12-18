@@ -3896,15 +3896,19 @@ def _enrolled_file(
     # An earlier run's entry is kept, never rewritten, though it or the transcript
     # was renamed since: when, where and from which file it was written may differ.
     written = {"enrolled_at": True, "host": True, "source": {"transcript": True}}
-    file_name = next(
+    kept = next(
         (
-            each
+            (each, held)
             for each, held in found
             if is_entry_name(each)
             and held.model_dump(exclude=written) == entry.model_dump(exclude=written)
         ),
         None,
     )
+    # A sync can put another label's entry of `who` under the same file name since it was read.
+    if kept is not None and _entry_at(folder, kept[0], locked) != [kept]:
+        raise InputValidationError(f"the library {folder} changed while name read it; run it again")
+    file_name = None if kept is None else kept[0]
     if file_name is None:
         # One entry of a name per recording and model, though the earlier one was renamed since.
         for each, held in found:
