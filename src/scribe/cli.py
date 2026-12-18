@@ -699,9 +699,12 @@ def _cross_check(
         return None
     if kept is not None:
         try:
-            reference.dump(kept)
+            _write_artifact(kept, reference.model_dump_json(indent=2) + "\n")
         except (OSError, ValueError) as exc:
             _warn(f"not keeping Parakeet's transcript: cannot write {kept}: {exc}")
+        # A refusal by the writer, such as an output linked to an original call-finish holds.
+        except AppError as exc:
+            _fail(exc)
     filled, fill = fill_holes(transcript, reference)
     _report_fill(fill)
     try:
@@ -4773,10 +4776,11 @@ def call_finish_command(
     when one has become so while the stems were transcribed. A call that would exit
     0 at once exits 2 when its merged file, markdown or turns file is one of these.
     The same checks exit 2 when a Parakeet transcript, disputes list or speakers file a
-    step would write is the original this publish held. A transcript, merged file, markdown
-    or turns file that a step finds linked to that original, made after those checks, is not
-    written: the step exits 2 and the original is as it was. A held original that cannot be
-    looked up again just after the publish makes the command exit 2 before any step.
+    step would write is the original this publish held. A transcript, a Parakeet transcript,
+    merged file, markdown or turns file that a step finds linked to that original, made after
+    those checks, is not written: the step exits 2 and the original is as it was. A held
+    original that cannot be looked up again just after the publish makes the command exit 2
+    before any step.
     With --receipt, the originals under the receipt's folder "published/" whose md5 is the
     receipt's are held as well, so a retry on the published stems refuses an output linked to one.
     A file there under the call's name whose md5 cannot be read is held too.
