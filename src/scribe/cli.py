@@ -3898,16 +3898,8 @@ def _enrolled_file(
         enrolled_at=now(),
         host=this_host(),
     )
-    # An earlier run's entry is kept, never rewritten, though it or the transcript
-    # was renamed since: when, where and from which file it was written may differ.
-    written = {"enrolled_at": True, "host": True, "source": {"transcript": True}}
     kept = next(
-        (
-            (each, held)
-            for each, held in found
-            if is_entry_name(each)
-            and held.model_dump(exclude=written) == entry.model_dump(exclude=written)
-        ),
+        ((each, held) for each, held in found if is_entry_name(each) and _same_entry(held, entry)),
         None,
     )
     if kept is not None:
@@ -3922,6 +3914,16 @@ def _enrolled_file(
             "of this recording; nothing was changed"
         )
     return file_name, entry
+
+
+def _same_entry(held: VoiceEntry, entry: VoiceEntry) -> bool:
+    """Whether `held` is `entry` as an earlier run wrote it, which is kept, never rewritten.
+
+    It or the transcript can be renamed since: when, where and from which file it was
+    written may differ.
+    """
+    written = {"enrolled_at": True, "host": True, "source": {"transcript": True}}
+    return held.model_dump(exclude=written) == entry.model_dump(exclude=written)
 
 
 def _refuse_entry_clash(
@@ -3943,13 +3945,13 @@ def _refuse_entry_clash(
 def _refuse_replaced_entry(
     folder: Path, locked: int, enrolled: tuple[str, VoiceEntry], stored: VoicesFile
 ) -> None:
-    """Refuse `enrolled` when its file in the folder `locked` holds now another entry or none.
+    """Refuse `enrolled` unless its file in the folder `locked` still holds it or one like it.
 
     A sync can put another label's entry of the same name under the same file name.
     """
     file_name, entry = enrolled
     now = _entry_at(folder, file_name, locked)
-    if now != [enrolled]:
+    if not any(_same_entry(held, entry) for _, held in now):
         # A rerun cannot get past another entry of the name and recording: name it instead.
         _refuse_entry_clash(folder, now, entry.name, stored)
         raise InputValidationError(f"the library {folder} changed while name read it; run it again")

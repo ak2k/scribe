@@ -4909,6 +4909,42 @@ def test_name_refuses_an_entry_a_sync_replaced_naming_the_label_it_now_holds(
     assert replaced == [dan.read_bytes()]
 
 
+@pytest.mark.parametrize("run", ["fresh", "rerun"])
+def test_name_takes_an_entry_a_sync_replaced_with_one_a_rerun_would_keep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "a", [axis(0), axis(1)], monkeypatch)
+    target = voices_path(turns)
+    if run == "rerun":
+        kept = target.read_bytes()
+        assert _name(turns, "Speaker 1", "Dan").exit_code == 0
+        # A stop after the entry write leaves the voices file as it was.
+        target.write_bytes(kept)
+    replaced: list[bytes] = []
+
+    def racing(path: Path, option: str) -> bytes:
+        read = read_regular_bytes(path, option)
+        dans = list(voices.glob("dan.*.voice.json"))
+        # Another machine's run of the same name syncs in as name reads the turns again.
+        if dans and not replaced and path == turns:
+            data = cast("dict[str, object]", json.loads(dans[0].read_bytes()))
+            data["host"] = "elsewhere"
+            replaced.append((json.dumps(data, indent=2) + "\n").encode())
+            dans[0].write_bytes(replaced[0])
+        return read
+
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", racing)
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 0, result.output
+    (dan,) = voices.glob("dan.*.voice.json")
+    assert replaced == [dan.read_bytes()]
+    named = cast("dict[str, object]", speakers_of(turns)["Speaker 1"]["named"])
+    assert (named["name"], named["entry"]) == ("Dan", dan.name)
+
+
 def test_name_on_a_matched_label_rerun_writes_no_second_entry_beside_its_renamed_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
