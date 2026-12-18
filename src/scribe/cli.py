@@ -5158,11 +5158,14 @@ def _drop_unwritable_stderr() -> None:
         try:
             stream.flush()
         except OSError:
+            descriptor = stream.fileno()
             devnull = os.open(os.devnull, os.O_WRONLY)
-            try:
-                os.dup2(devnull, stream.fileno())
-            finally:
-                os.close(devnull)
+            # A closed stderr's descriptor is the lowest free one, so /dev/null can open there.
+            if devnull != descriptor:
+                try:
+                    os.dup2(devnull, descriptor)
+                finally:
+                    os.close(devnull)
             stream.flush()
 
 

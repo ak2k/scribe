@@ -2073,6 +2073,7 @@ def test_call_finish_disputes_list_whose_folder_link_loops_during_the_write_only
 
 
 _LIST_CHILD = """
+import os
 import sys
 from pathlib import Path
 import typer
@@ -2083,6 +2084,8 @@ def refuse(path, text):
 cli.find_disputes = lambda picked, out: None
 cli.render_disputes = lambda found: ""
 cli._write_artifact = refuse
+if sys.argv[2:] == ["closed"]:
+    os.close(2)
 try:
     cli._list_disputes(object(), Path(sys.argv[1]), {})
 except typer.Exit as exc:
@@ -2090,10 +2093,12 @@ except typer.Exit as exc:
 """
 
 
+# A descriptor closed in the process is the lowest free one, the one /dev/null then opens at.
+@pytest.mark.parametrize("closed", [[], ["closed"]], ids=["pipe-with-no-reader", "fd-2-closed"])
 def test_the_disputes_list_refusal_exits_2_in_a_process_whose_stderr_is_gone(
-    tmp_path: Path,
+    tmp_path: Path, closed: list[str]
 ) -> None:
-    argv = [sys.executable, "-c", _LIST_CHILD, str(tmp_path / "x mic.transcript.json")]
+    argv = [sys.executable, "-c", _LIST_CHILD, str(tmp_path / "x mic.transcript.json"), *closed]
     reader, writer = os.pipe()
     os.close(reader)
     try:
