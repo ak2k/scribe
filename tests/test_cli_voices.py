@@ -5305,6 +5305,35 @@ def test_name_on_a_matched_label_refuses_another_name_beside_a_stopped_runs_entr
     assert [path.read_bytes() for path in outputs] == kept
 
 
+def test_name_on_a_forgotten_label_refuses_another_name_beside_a_stopped_runs_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = _bob_forgotten(tmp_path / "Calls", monkeypatch)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    outputs = (turns, voices_path(turns), turns.with_name("a.md"))
+    kept = [path.read_bytes() for path in outputs]
+    assert _name(turns, "Speaker 1", "Dan").exit_code == 0
+    # A stop after the entry write leaves Dan's entry and the outputs as they were.
+    for path, data in zip(outputs, kept, strict=True):
+        path.write_bytes(data)
+    listed = sorted(path.name for path in voices.iterdir())
+
+    # The re-embed differs a little from the voice the stopped run enrolled as Dan.
+    def reply(intervals: list[list[float]]) -> dict[str, object]:
+        near = blend((0, 1.0), (1, 0.01))
+        return answer(intervals, embeddings=[near, *[axis(0)] * (len(intervals) - 1)])
+
+    swap(monkeypatch, FakeWorker(reply))
+
+    result = _name(turns, "Speaker 1", "Eve")
+
+    assert result.exit_code == 2, result.output
+    assert "scribe: Speaker 1 is already enrolled as Dan" in result.output
+    assert sorted(path.name for path in voices.iterdir()) == listed
+    assert [path.read_bytes() for path in outputs] == kept
+
+
 @pytest.mark.parametrize("purged", [False, True])
 def test_forget_of_a_rendered_name_keeps_the_turns_current_so_apply_restores_no_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, purged: bool
