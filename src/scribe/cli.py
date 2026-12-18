@@ -3540,13 +3540,23 @@ def _refuse_entry_links(
 
 
 def _refuse_held_outputs(
-    folder: Path, outputs: Mapping[str, Path], recordings: Mapping[str, Path], stored: VoicesFile
+    folder: Path,
+    locked: int,
+    outputs: Mapping[str, Path],
+    recordings: Mapping[str, Path],
+    stored: VoicesFile,
 ) -> None:
     """Refuse an apply output whose write lands on a recording or a library file."""
     library = {f"the library file {path}": path for path in _held_library(folder)}
     plan_outputs(outputs, {**recordings, **library})
     if stored.mic is not None and stored.mic.entry is not None:
-        _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
+        _refuse_entry_links(outputs, folder, locked, stored.mic.entry)
+    here, mine = folder.stat(), os.fstat(locked)
+    # The files listed by path above would not be the ones a link into the locked folder reaches.
+    if (here.st_dev, here.st_ino) != (mine.st_dev, mine.st_ino):
+        raise InputValidationError(
+            f"the library {folder} was replaced while apply read it; run it again"
+        )
 
 
 @voices_app.command(name="apply")
@@ -3565,7 +3575,7 @@ def voices_apply(
         if not is_turns_name(turns_path.name):
             raise InputValidationError(f"{turns_path} is not a .turns.json file")
         folder = library_dir(os.environ)
-        with _library_held(folder):
+        with _library_held(folder) as locked:
             transcript = _read_turns(turns_path)
             labels = {turn.speaker for turn in transcript.turns}
             _refuse_respelled_numbers(turns_path, labels)
@@ -3609,7 +3619,7 @@ def voices_apply(
                 raise InputValidationError(f"{target} changed while apply read it; run it again")
             # Again with the library: the scan can write a self entry that a link at an output
             # names.
-            _refuse_held_outputs(folder, outputs, recordings, stored)
+            _refuse_held_outputs(folder, locked, outputs, recordings, stored)
             # The markdown first: a rerun renders only while turns.json is not yet rendered.
             writes = (
                 {}
@@ -3624,7 +3634,7 @@ def voices_apply(
             _rewrite_voices(target, decided)
             for label, text in writes.items():
                 # A link made during the write before would take this one.
-                _refuse_held_outputs(folder, outputs, recordings, stored)
+                _refuse_held_outputs(folder, locked, outputs, recordings, stored)
                 _write_artifact(outputs[label], text)
     # ValueError too: a score that overflows to infinity fails the Match.
     except (AppError, OSError, ValueError) as exc:

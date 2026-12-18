@@ -5854,6 +5854,39 @@ def test_apply_refuses_an_output_linked_to_a_library_conflict_copy_while_it_writ
     assert copy.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
 
 
+def test_apply_refuses_a_library_replaced_while_it_embeds_and_leaves_its_conflict_copy_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call", 2)
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    copy.write_text('{"name": "Carol"}\n', encoding="utf-8")
+    # The copy in the folder apply locks, once a sync moves that folder aside.
+    linked = tmp_path / "replaced" / copy.name
+    md = target.with_name("call.md")
+    md.unlink()
+    md.symlink_to(linked)
+    heard = hearing([axis(0), axis(9)])
+
+    def reply(intervals: list[list[float]]) -> dict[str, object] | str | None:
+        # A sync replaces the library folder with a copy of it, the conflict copy resolved.
+        replica = Path(shutil.copytree(voices, tmp_path / "replica"))
+        (replica / copy.name).unlink()
+        voices.rename(linked.parent)
+        replica.rename(voices)
+        return heard.reply(intervals)
+
+    swap(monkeypatch, FakeWorker(reply))
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: the library {voices} was replaced while apply read it" in result.output
+    assert linked.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
+
+
 def test_apply_decides_on_the_voices_file_it_checked_though_another_replaces_it_after(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
