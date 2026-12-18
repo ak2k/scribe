@@ -760,10 +760,11 @@ def _pick(
 
 
 def _list_disputes(picked: Transcript | None, out: Path, inputs: dict[str, Path]) -> None:
-    """Write `picked`'s disputes list beside `out`, as `scribe disputes` does; never fail the run.
+    """Write `picked`'s disputes list beside `out`, as `scribe disputes` does.
 
-    With no `picked`, or a list that cannot be written, a file or link an
-    earlier run left at the list's path is removed instead: it describes
+    Only a refusal by the writer, such as of a list linked to an original call-finish holds,
+    fails the run (exit 2). With no `picked`, or a list that cannot be written otherwise, a
+    file or link an earlier run left at the list's path is removed instead: it describes
     another `out`.
     """
     path = sibling(out, ".disputes.md")
@@ -786,11 +787,23 @@ def _list_disputes(picked: Transcript | None, out: Path, inputs: dict[str, Path]
     try:
         found = find_disputes(picked, out)
         _check_regular(path)
-        _write_text(path, render_disputes(found))
+        rendered = render_disputes(found)
     except AppError as exc:
         stays = _remove_stale_list(path)
         _warn(f"not listing the disputes: {exc}" + ("" if stays is None else f"; {stays}"))
         return
+    try:
+        _write_artifact(path, rendered)
+    except (OSError, ValueError) as exc:
+        stays = _remove_stale_list(path)
+        _warn(
+            f"not listing the disputes: cannot write {path}: {exc}"
+            + ("" if stays is None else f"; {stays}")
+        )
+        return
+    # A refusal by the writer, such as an output linked to an original call-finish holds.
+    except AppError as exc:
+        _fail(exc)
     _warn(f"listed the disputes in {path}: {summarize(found)}")
 
 
@@ -4777,10 +4790,10 @@ def call_finish_command(
     0 at once exits 2 when its merged file, markdown or turns file is one of these.
     The same checks exit 2 when a Parakeet transcript, disputes list or speakers file a
     step would write is the original this publish held. A transcript, a Parakeet transcript,
-    merged file, markdown or turns file that a step finds linked to that original, made after
-    those checks, is not written: the step exits 2 and the original is as it was. A held
-    original that cannot be looked up again just after the publish makes the command exit 2
-    before any step.
+    disputes list, merged file, markdown or turns file that a step finds linked to that
+    original, made after those checks, is not written: the step exits 2 and the original is as
+    it was. A held original that cannot be looked up again just after the publish makes the
+    command exit 2 before any step.
     With --receipt, the originals under the receipt's folder "published/" whose md5 is the
     receipt's are held as well, so a retry on the published stems refuses an output linked to one.
     A file there under the call's name whose md5 cannot be read is held too.
