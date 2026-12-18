@@ -4806,6 +4806,49 @@ def test_name_refuses_a_voices_file_that_is_a_link_before_it_writes_an_entry(
     assert copy.read_bytes() == kept
 
 
+@pytest.mark.parametrize("state", ["forgotten", "unmatched"])
+def test_name_keeps_a_purge_synced_into_the_voices_file_while_it_writes_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    from scribe.voices import write_entry  # noqa: PLC0415 - see above
+
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = (
+        _bob_forgotten(calls, monkeypatch)
+        if state == "forgotten"
+        else scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    )
+    target = voices_path(turns)
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(target.read_bytes()))
+    for each in data["speakers"]:
+        if each["label"] == "Speaker 2":
+            each.update({"centroid": None, "reason": "purged"})
+    synced = (json.dumps(data, indent=2) + "\n").encode()
+
+    def entry_written(
+        folder: Path, entry: VoiceEntry, *, dir_fd: int | None = None
+    ) -> tuple[str, bool]:
+        written = write_entry(folder, entry, dir_fd=dir_fd)
+        # A sync client brings in Speaker 2's purge, made on another machine.
+        target.write_bytes(synced)
+        return written
+
+    monkeypatch.setattr("scribe.cli.write_entry", entry_written)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: {target} changed while name read it; run it again" in result.output
+    assert target.read_bytes() == synced
+    # The rerun the refusal asks for keeps the entry written and the purge.
+    monkeypatch.setattr("scribe.cli.write_entry", write_entry)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert _name(turns, "Speaker 1", "Dan").exit_code == 0
+    assert speakers_of(turns)["Speaker 2"]["reason"] == "purged"
+
+
 def test_name_on_a_matched_label_rerun_writes_no_second_entry_beside_its_renamed_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

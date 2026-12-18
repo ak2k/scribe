@@ -4150,6 +4150,8 @@ def voices_name(
             speakers = [cleared if each.label == stored_label else each for each in stored.speakers]
             current = stored.model_copy(update={"speakers": speakers})
             if was is None:
+                # A sync during the entry write, such as another label's purge, would be undone.
+                _refuse_changed(turns, loaded, target, stored)
                 _rewrite_voices(target, current)
             else:
                 _write_corrected(folder, locked, outputs, loaded, stored, current, who)
