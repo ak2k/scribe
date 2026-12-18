@@ -3233,6 +3233,21 @@ def test_call_finish_documents_the_held_original_a_step_finds_linked_during_it()
     ) in " ".join(readme.split())
 
 
+def test_call_finish_documents_the_merge_it_cannot_look_at() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
+    sentence = (
+        'A ".merged.json" that is there but cannot be looked at, an I/O error say, makes the'
+        " command exit 2 before any step"
+    )
+
+    assert sentence in docstring
+    assert (
+        "A `.merged.json` that is there but cannot be looked at (an I/O error, say) makes"
+        " `call-finish` exit 2 before any step"
+    ) in " ".join(readme.split())
+
+
 def test_call_finish_documents_the_held_originals_of_the_receipts_folder() -> None:
     docstring = " ".join((scribe_cli.call_finish_command.__doc__ or "").split())
 
@@ -3266,6 +3281,45 @@ def test_call_finish_skips_a_pair_whose_merged_file_is_newer_than_the_mic_stem(
 
     assert result.exit_code == 0, result.output
     assert [name for name, _ in calls] == ["transcribe", "transcribe", "merge", "turns"]
+
+
+def test_call_finish_does_not_transcribe_a_call_whose_merge_cannot_be_looked_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    merged = mic.with_suffix(".merged.json")
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    real_stat = Path.stat
+    real_held = scribe_cli._held_by_publish  # pyright: ignore[reportPrivateUsage]  # the hook after it
+    armed: list[bool] = []
+    failures: list[Path] = []
+
+    def stat(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        # One transient fault, the first look at the merge once the publish is done.
+        if armed and self == merged:
+            armed.clear()
+            failures.append(self)
+            raise OSError(errno.EIO, "Input/output error")
+        return real_stat(self, follow_symlinks=follow_symlinks)
+
+    def held_by_publish(
+        held_paths: Mapping[str, Path], before: Mapping[str, tuple[_Id | None, _Id | None]]
+    ) -> tuple[dict[str, Path], dict[str, Path], dict[_Id, str]]:
+        kept = real_held(held_paths, before)
+        armed.append(True)
+        return kept
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(scribe_cli, "_held_by_publish", held_by_publish)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    # The merge may be there and finished: a paid transcribe of it is the cost to avoid.
+    assert calls == []
+    assert failures == [merged]
+    assert result.exit_code == 2, result.output
+    assert f"cannot look up {merged}" in result.output
 
 
 @pytest.mark.parametrize("suffix", [".merged.md", ".merged.turns.json"])

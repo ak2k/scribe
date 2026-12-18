@@ -48,8 +48,9 @@ def escape_markdown(text: str) -> str:
 
 
 # A turn's text opens the line under its speaker heading, so a leading list number
-# ("1." or "1)"), "#", ">", "-" or "+" would render as a list, heading or quote.
-_BLOCK_START = re.compile(r"^(?:(\d+)(?=[.)])|(?=[#>+-]))")
+# ("1." or "1)"), "#", ">", "-" or "+" would render as a list, heading or quote, and a
+# leading "=" or "~" as a setext underline (an H1 on the speaker line) or a code fence.
+_BLOCK_START = re.compile(r"^(?:(\d+)(?=[.)])|(?=[#>+=~-]))")
 
 
 def _escape_turn(text: str) -> str:
