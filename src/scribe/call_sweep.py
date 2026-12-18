@@ -8,7 +8,7 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from pydantic import ValidationError
@@ -37,9 +37,10 @@ class Unfinished:
     stranded: bool
     # The receipt a published call was found by.
     receipt: Path | None = None
-    # Whether a published call's merge was done when it was found: only then does call-finish
-    # skip it, which leaves its failed speaker pass to run again, once a sweep, after it.
-    merge_done: bool = False
+    # The speakers file a published call was found with: its failed speaker pass runs again only
+    # while that file is there, so a pass run since, by call-finish or by the job of another
+    # receipt of the call, is not run again in the same sweep.
+    speakers: tuple[int, int, int] | None = None
 
 
 def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
@@ -68,12 +69,13 @@ def find(folder: Path, *, now_ns: int, recording: bool) -> list[Unfinished]:
             ticket = Receipt.model_validate_json(path.read_bytes())
         except (OSError, ValidationError):
             continue
+        mic = folder / ticket.mic.path
+        speakers = _fingerprint(mic.with_suffix(".merged.speakers.json"))
         job = Unfinished(
-            folder / ticket.mic.path, folder / ticket.app.path, stranded=False, receipt=path
+            mic, folder / ticket.app.path, stranded=False, receipt=path, speakers=speakers
         )
         if due(job, now_ns=now_ns, recording=recording):
-            done = finished(job.mic.with_suffix(".merged.json"), job.mic, path)
-            found.append(replace(job, merge_done=done))
+            found.append(job)
     return found
 
 
@@ -89,11 +91,7 @@ def due(job: Unfinished, *, now_ns: int, recording: bool) -> bool:
         return False
     if job.stranded:
         return not recording and now_ns - mtime >= AGE_SECONDS * 10**9
-    return (
-        job.receipt is not None
-        and _receipt_due(job.receipt, now_ns=now_ns)
-        and not _merged(job, retry=True)
-    )
+    return job.receipt is not None and _receipt_due(job.receipt, now_ns=now_ns) and not _merged(job)
 
 
 def _receipt_due(receipt: Path, *, now_ns: int) -> bool:
@@ -119,6 +117,15 @@ def gone(path: Path) -> bool:
     return False
 
 
+def _fingerprint(path: Path) -> tuple[int, int, int] | None:
+    # A file replaced has a new inode; one written in place, a new size or modification time.
+    try:
+        found = path.stat()
+    except (OSError, ValueError):
+        return None
+    return found.st_ino, found.st_size, found.st_mtime_ns
+
+
 def _file_mtime(path: Path) -> int | None:
     # Another call's publish can delete a file between the listing and this look, and a path that
     # cannot be looked at holds back only its own call. Whole nanoseconds, since a float of seconds
@@ -132,11 +139,10 @@ def _file_mtime(path: Path) -> int | None:
 
 def unrendered(job: Unfinished) -> bool:
     """Say whether `job`'s merge is done and its turns are not, a call call-finish skips."""
-    merged = job.mic.with_suffix(".merged.json")
-    return finished(merged, job.mic, job.receipt) and not _merged(job, retry=job.merge_done)
+    return finished(job.mic.with_suffix(".merged.json"), job.mic, job.receipt) and not _merged(job)
 
 
-def _merged(job: Unfinished, *, retry: bool) -> bool:
+def _merged(job: Unfinished) -> bool:
     output = job.mic.with_suffix(".merged.md")
     # A `.merged.md` rendered again from the old `.merged.json` after the mic was replaced is
     # newer than the mic, so only the `.merged.json` it came from shows the replacement. A
@@ -145,10 +151,14 @@ def _merged(job: Unfinished, *, retry: bool) -> bool:
     merged = job.mic.with_suffix(".merged.json")
     if _file_mtime(merged) is not None and not finished(merged, job.mic, job.receipt):
         return False
-    # `retry` says a failed speaker pass leaves the markdown not done. Only with a done merge:
-    # call-finish would transcribe a call with none again.
+    # A failed speaker pass leaves the markdown not done while its speakers file is the one the
+    # call was found with. Only with a done merge: call-finish would transcribe a call with none.
     speakers = job.mic.with_suffix(".merged.speakers.json")
-    if retry and _file_mtime(merged) is not None and _speakers_failed(speakers):
+    if (
+        _file_mtime(merged) is not None
+        and _fingerprint(speakers) == job.speakers
+        and _speakers_failed(speakers)
+    ):
         return False
     return finished(output, job.mic, job.receipt) and not aliased(job, output)
 
