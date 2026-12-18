@@ -3563,6 +3563,38 @@ def _refuse_entry_links(
                 raise InputValidationError(f"{label} {path} is the library file {landed}")
 
 
+def _refuse_held_outputs(
+    folder: Path,
+    locked: int,
+    outputs: Mapping[str, Path],
+    recordings: Mapping[str, Path],
+    stored: VoicesFile,
+) -> None:
+    """Refuse an apply output whose write lands on a recording or a library file."""
+    # A sync client's copy of a calibration holds no ".voice". A transcript kept in the library
+    # folder, and its voices file, are none.
+    copies = [
+        path
+        for path in folder.iterdir()
+        if path.name.startswith("calibration.")
+        and path.name.endswith(".json")
+        and not path.name.endswith(".voices.json")
+        and not is_turns_name(path.name)
+        and path.is_file()
+    ]
+    held = sorted({*_held_library(folder), *copies})
+    library = {f"the library file {path}": path for path in held}
+    plan_outputs(outputs, {**recordings, **library})
+    if stored.mic is not None and stored.mic.entry is not None:
+        _refuse_entry_links(outputs, folder, locked, stored.mic.entry)
+    here, mine = folder.stat(), os.fstat(locked)
+    # The files listed by path above would not be the ones a link into the locked folder reaches.
+    if (here.st_dev, here.st_ino) != (mine.st_dev, mine.st_ino):
+        raise InputValidationError(
+            f"the library {folder} was replaced while apply read it; run it again"
+        )
+
+
 @voices_app.command(name="apply")
 def voices_apply(
     turns_path: Path = typer.Argument(..., metavar="TURNS.json", help="A *.turns.json file."),
@@ -3579,7 +3611,7 @@ def voices_apply(
         if not is_turns_name(turns_path.name):
             raise InputValidationError(f"{turns_path} is not a .turns.json file")
         folder = library_dir(os.environ)
-        with _library_held(folder):
+        with _library_held(folder) as locked:
             transcript = _read_turns(turns_path)
             labels = {turn.speaker for turn in transcript.turns}
             _refuse_respelled_numbers(turns_path, labels)
@@ -3623,10 +3655,7 @@ def voices_apply(
                 raise InputValidationError(f"{target} changed while apply read it; run it again")
             # Again with the library: the scan can write a self entry that a link at an output
             # names.
-            library = {f"the library file {path}": path for path in library_files(folder)}
-            plan_outputs(outputs, {**recordings, **library})
-            if stored.mic is not None and stored.mic.entry is not None:
-                _refuse_entry_links(outputs, folder, _HELD_LIBRARY.get(), stored.mic.entry)
+            _refuse_held_outputs(folder, locked, outputs, recordings, stored)
             # The markdown first: a rerun renders only while turns.json is not yet rendered.
             writes = (
                 {}
@@ -3640,6 +3669,8 @@ def voices_apply(
                 _refuse_special(label, outputs[label])
             _rewrite_voices(target, decided)
             for label, text in writes.items():
+                # A link made during the write before would take this one.
+                _refuse_held_outputs(folder, locked, outputs, recordings, stored)
                 _write_artifact(outputs[label], text)
     # ValueError too: a score that overflows to infinity fails the Match.
     except (AppError, OSError, ValueError) as exc:
@@ -3791,6 +3822,16 @@ def _library_entries(paths: Sequence[Path]) -> list[tuple[str, VoiceEntry]]:
         except ValueError as exc:
             _warn(f"voices: skipped {path.name}: {exc}")
     return found
+
+
+def _held_library(folder: Path) -> list[Path]:
+    """Return each file in `folder` an output must not be written through, sorted.
+
+    Conflict copies too: a sync client's copy can be the only file left of an entry. A
+    transcript kept in the library folder is none, though its name holds ".voice".
+    """
+    copies = [path for path in _library_files(folder) if not is_turns_name(path.name)]
+    return sorted({*library_files(folder), *copies})
 
 
 def _refuse_held_name(stored: VoicesFile, target: Path, who: str) -> None:
@@ -3961,11 +4002,7 @@ def _refuse_moved_outputs(
         raise InputValidationError(
             f"the library {folder} was replaced while name read it; run it again"
         )
-    # Conflict copies too: a sync client's copy can be the only file left of an entry. A
-    # transcript kept in the library folder is none, though its name holds ".voice".
-    copies = [path for path in _library_files(folder) if not is_turns_name(path.name)]
-    held = sorted({*library_files(folder), *copies})
-    library = {f"the library file {path}": path for path in held}
+    library = {f"the library file {path}": path for path in _held_library(folder)}
     plan_outputs(outputs, {**_recordings(outputs["turns.json"], loaded), **library})
     entry = entry_file_name(who, stored.audio.sha256, stored.model)
     _refuse_entry_links(outputs, folder, locked, entry)
