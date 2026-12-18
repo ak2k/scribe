@@ -3756,10 +3756,15 @@ def _read_voices(path: Path) -> VoicesFile:
         raise InputValidationError(f"{path} is not a voices file: {exc}") from exc
 
 
-def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
-    """Replace the regular file `path` with `stored`, whole."""
+def _refuse_irregular_voices(path: Path) -> None:
+    """Refuse the voices file `path` when it is a link or another file that is not regular."""
     if not stat.S_ISREG(path.lstat().st_mode):
         raise InputValidationError(f"the voices file {path} is not a regular file")
+
+
+def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
+    """Replace the regular file `path` with `stored`, whole."""
+    _refuse_irregular_voices(path)
     _publish(path, stored.model_dump_json(indent=2) + "\n")
 
 
@@ -3862,8 +3867,13 @@ def _enrolled_file(
     record: VoicesSpeaker,
     who: str,
     found: Sequence[tuple[str, VoiceEntry]],
-) -> str:
-    """Return the library file name of `who`'s entry of `record`, written unless one is held."""
+) -> tuple[str, VoiceEntry]:
+    """Return the library file name of `who`'s entry of `record` and the entry it holds.
+
+    The entry is written unless one is held.
+    """
+    # Its rewrite refuses a link: refused after the entry write, the entry would stay.
+    _refuse_irregular_voices(target)
     label = record.label
     vector = record.centroid
     if vector is None:
@@ -3888,35 +3898,63 @@ def _enrolled_file(
         enrolled_at=now(),
         host=this_host(),
     )
-    # An earlier run's entry is kept, never rewritten, though it or the transcript
-    # was renamed since: when, where and from which file it was written may differ.
-    written = {"enrolled_at": True, "host": True, "source": {"transcript": True}}
-    file_name = next(
-        (
-            each
-            for each, held in found
-            if is_entry_name(each)
-            and held.model_dump(exclude=written) == entry.model_dump(exclude=written)
-        ),
+    kept = next(
+        ((each, held) for each, held in found if is_entry_name(each) and _same_entry(held, entry)),
         None,
     )
-    if file_name is None:
-        # One entry of a name per recording and model, though the earlier one was renamed since.
-        for each, held in found:
-            mine = (fold(held.name), held.source.audio_sha256, held.model)
-            if is_entry_name(each) and mine == (fold(who), stored.audio.sha256, stored.model):
-                raise InputValidationError(
-                    f"{who} already has an entry from {label} of this recording in "
-                    f"{folder / each}; nothing was changed"
-                )
-        file_name, wrote = write_entry(folder, entry, dir_fd=locked)
-        # Anything else at the name would leave the cleared centroid with no readable copy.
-        if not wrote:
+    if kept is not None:
+        _refuse_replaced_entry(folder, locked, kept, stored)
+        return kept
+    _refuse_entry_clash(folder, found, who, stored)
+    file_name, wrote = write_entry(folder, entry, dir_fd=locked)
+    # Anything else at the name would leave the cleared centroid with no readable copy.
+    if not wrote:
+        raise InputValidationError(
+            f"{folder / file_name} exists and is no entry of {who} from {label} "
+            "of this recording; nothing was changed"
+        )
+    return file_name, entry
+
+
+def _same_entry(held: VoiceEntry, entry: VoiceEntry) -> bool:
+    """Whether `held` is `entry` as an earlier run wrote it, which is kept, never rewritten.
+
+    It or the transcript can be renamed since: when, where and from which file it was
+    written may differ.
+    """
+    written = {"enrolled_at": True, "host": True, "source": {"transcript": True}}
+    return held.model_dump(exclude=written) == entry.model_dump(exclude=written)
+
+
+def _refuse_entry_clash(
+    folder: Path, found: Sequence[tuple[str, VoiceEntry]], who: str, stored: VoicesFile
+) -> None:
+    """Refuse `who` when `found` holds an entry of that name, recording and model.
+
+    One entry of a name per recording and model, though the earlier one was renamed since.
+    """
+    for each, held in found:
+        mine = (fold(held.name), held.source.audio_sha256, held.model)
+        if is_entry_name(each) and mine == (fold(who), stored.audio.sha256, stored.model):
             raise InputValidationError(
-                f"{folder / file_name} exists and is no entry of {who} from {label} "
-                "of this recording; nothing was changed"
+                f"{who} already has an entry from {held.source.label} of this recording in "
+                f"{folder / each}; nothing was changed"
             )
-    return file_name
+
+
+def _refuse_replaced_entry(
+    folder: Path, locked: int, enrolled: tuple[str, VoiceEntry], stored: VoicesFile
+) -> None:
+    """Refuse `enrolled` unless its file in the folder `locked` still holds it or one like it.
+
+    A sync can put another label's entry of the same name under the same file name.
+    """
+    file_name, entry = enrolled
+    now = _entry_at(folder, file_name, locked)
+    if not any(_same_entry(held, entry) for _, held in now):
+        # A rerun cannot get past another entry of the name and recording: name it instead.
+        _refuse_entry_clash(folder, now, entry.name, stored)
+        raise InputValidationError(f"the library {folder} changed while name read it; run it again")
 
 
 def _refuse_library_clash(
@@ -3963,6 +4001,17 @@ def _matched_name(record: VoicesSpeaker) -> str | None:
             return None
         case _:
             assert_never(named.by)
+
+
+def _forgotten_voice(record: VoicesSpeaker) -> bool:
+    """Whether a forget or purge cleared `record`'s centroid: its stored intervals remain."""
+    match record.reason:
+        case "forgotten" | "purged":
+            return record.centroid is None
+        case "thin" | "named" | None:
+            return False
+        case _:
+            assert_never(record.reason)
 
 
 def _reembedded(source: Source, turns: Path, record: VoicesSpeaker) -> VoicesSpeaker:
@@ -4061,6 +4110,25 @@ def _write_corrected(
         _write_artifact(outputs[key], text)
 
 
+def _write_enrolled(
+    folder: Path,
+    locked: int,
+    outputs: Mapping[str, Path],
+    loaded: Transcript,
+    stored: VoicesFile,
+    current: VoicesFile,
+    enrolled: tuple[str, VoiceEntry],
+) -> None:
+    """Write `current`, naming the entry `enrolled`, over the voices file `stored` was read from.
+
+    A sync during the entry write, such as another label's purge, would be undone.
+    """
+    _refuse_changed(outputs["turns.json"], loaded, outputs["the voices file"], stored)
+    # Last: a sync during those reads can put another label's entry under the file name.
+    _refuse_replaced_entry(folder, locked, enrolled, stored)
+    _rewrite_voices(outputs["the voices file"], current)
+
+
 @voices_app.command(name="name")
 def voices_name(
     transcript: Path = typer.Argument(..., help="The .md, .turns.json or .voices.json path."),
@@ -4070,7 +4138,8 @@ def voices_name(
     """Enroll one speaker's stored voice as PERSON, then clear it from the voices file.
 
     A label a match named holds no voice: its intervals are embedded again, and the
-    turns and markdown are rendered with PERSON.
+    turns and markdown are rendered with PERSON. So is one a forget or purge cleared,
+    which has no name to replace: its voices file is rewritten and its turns kept.
 
     Run again after a failure between the two writes, it keeps the entry written
     and finishes the voices file.
@@ -4094,21 +4163,22 @@ def voices_name(
             stored_label = rendered_labels(stored, loaded.turns).get(label, label)
             record = next((each for each in stored.speakers if each.label == stored_label), None)
             was = None if record is None else _matched_name(record)
-            if record is None or (record.centroid is None and was is None):
+            reembeds = was is not None or (record is not None and _forgotten_voice(record))
+            if record is None or (record.centroid is None and not reembeds):
                 raise InputValidationError(f"{label} has no stored voice in {target}")
             _refuse_held_name(stored, target, who)
             markdown = companion(transcript, ".md")
             outputs = {"the voices file": target, "turns.json": turns, "the markdown": markdown}
             matched = record.match
-            if was is not None:
-                # A name a match gave holds no voice: embed its stored intervals again.
+            if reembeds:
+                # A name a match gave, or a forget, holds no voice: embed its intervals again.
                 _refuse_special("the markdown", markdown)
                 _refuse_special("turns.json", turns)
                 record = _reembedded(scope.source, turns, record)
             listed = _library_files(folder)
             found = _library_entries(listed)
             _refuse_library_clash(found, stored, record, who, was)
-            if was is not None:
+            if reembeds:
                 # After the worker run and the library read, either of which a change can outlast.
                 _refuse_moved_outputs(folder, locked, stored, loaded, outputs, who)
                 # The checks of the entry write saw only the entries listed: a sync can move one.
@@ -4116,8 +4186,8 @@ def voices_name(
                     raise InputValidationError(
                         f"the library {folder} changed while name read it; run it again"
                     )
-            file_name = _enrolled_file(folder, locked, stored, target, record, who, found)
-            named = VoicesNamed(name=who, by="enrolled", entry=file_name)
+            enrolled = _enrolled_file(folder, locked, stored, target, record, who, found)
+            named = VoicesNamed(name=who, by="enrolled", entry=enrolled[0])
             # A corrected name keeps how it was scored, now as an enrolled name.
             match = (
                 matched.model_copy(update={"decision": "enrolled", "name": who})
@@ -4130,7 +4200,7 @@ def voices_name(
             speakers = [cleared if each.label == stored_label else each for each in stored.speakers]
             current = stored.model_copy(update={"speakers": speakers})
             if was is None:
-                _rewrite_voices(target, current)
+                _write_enrolled(folder, locked, outputs, loaded, stored, current, enrolled)
             else:
                 _write_corrected(folder, locked, outputs, loaded, stored, current, who)
     except (AppError, OSError) as exc:

@@ -4503,6 +4503,83 @@ def test_name_on_a_matched_label_reembeds_it_and_corrects_the_name(
     assert runner.invoke(app, ["voices", "show", str(target)]).exit_code == 0
 
 
+def test_name_on_a_forgotten_label_reembeds_its_stored_intervals_and_enrolls_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "a", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    forget = runner.invoke(app, ["voices", "forget", "bob", "--in", str(turns.parent)])
+    assert forget.exit_code == 0, forget.output
+    record = speakers_of(turns)["Speaker 1"]
+    assert (record["centroid"], record["reason"]) == (None, "forgotten")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    # At the base: exit 2, Speaker 1 has no stored voice.
+    assert result.exit_code == 0, result.output
+    # One embed-only worker run, after its ffmpeg decode.
+    assert [Path(call[0]).name for call in fake.calls] == ["ffmpeg", "uvx"]
+    stored = speakers_of(turns)["Speaker 1"]
+    named = cast("dict[str, object]", stored["named"])
+    assert (named["name"], named["by"]) == ("Dan", "enrolled")
+    assert (stored["centroid"], stored["reason"]) == (None, "named")
+    dans = [made for made in entries(voices) if made["name"] == "Dan"]
+    assert len(dans) == 1
+    assert close(dans[0]["vector"], axis(0))
+    assert named["entry"] in {path.name for path in voices.glob("*.voice.json")}
+    assert runner.invoke(app, ["voices", "show", str(turns)]).exit_code == 0
+
+
+def test_name_on_a_purged_label_reembeds_its_stored_intervals_and_enrolls_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "a", [axis(0), axis(1)], monkeypatch)
+    purged = runner.invoke(app, ["voices", "forget", "--unnamed", "--in", str(turns.parent)])
+    assert purged.exit_code == 0, purged.output
+    record = speakers_of(turns)["Speaker 1"]
+    assert (record["centroid"], record["reason"]) == (None, "purged")
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    # At the base: exit 2, Speaker 1 has no stored voice.
+    assert result.exit_code == 0, result.output
+    assert [Path(call[0]).name for call in fake.calls] == ["ffmpeg", "uvx"]
+    stored = speakers_of(turns)["Speaker 1"]
+    named = cast("dict[str, object]", stored["named"])
+    assert (named["name"], named["by"]) == ("Dan", "enrolled")
+    assert (stored["centroid"], stored["reason"]) == (None, "named")
+    dans = [made for made in entries(voices) if made["name"] == "Dan"]
+    assert len(dans) == 1
+    assert close(dans[0]["vector"], axis(0))
+
+
+def test_name_refuses_a_label_scanned_thin_with_no_worker_run_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = stage(tmp_path / "Calls", "a", 2, turns_each=5)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert runner.invoke(app, ["voices", "scan", str(turns)]).exit_code == 0
+    assert speakers_of(turns)["Speaker 1"]["reason"] == "thin"
+    kept = voices_path(turns).read_bytes()
+    fake = hearing([axis(0), axis(1)])
+    swap(monkeypatch, fake)
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: Speaker 1 has no stored voice in {voices_path(turns)}" in result.output
+    assert fake.calls == []
+    assert entries(voices) == []
+    assert voices_path(turns).read_bytes() == kept
+
+
 def test_name_takes_the_name_a_label_renders_as_for_that_label(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4535,6 +4612,16 @@ def test_readme_says_name_takes_the_name_a_label_renders_as() -> None:
     assert (
         "LABEL is the record's label or the name a label renders as, such as `Bob` for "
         "`Speaker 1` after `voices apply`; the record is the same."
+    ) in " ".join(readme.split())
+
+
+def test_readme_says_name_takes_a_label_a_forget_cleared() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        'A label a forget or purge cleared (`reason` `"forgotten"` or `"purged"`) is named the '
+        "same way: its stored intervals are embedded again in one worker run, and a voice that "
+        "embeds thin is refused."
     ) in " ".join(readme.split())
 
 
@@ -4641,6 +4728,221 @@ def test_name_on_a_matched_label_refuses_a_file_changed_while_it_embeds_and_keep
     assert f"scribe: {changing} changed while name read it; run it again" in result.output
     assert changing.read_bytes() == changed
     assert sorted(path.name for path in voices.iterdir()) == listed
+
+
+def _bob_forgotten(calls: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Scan a with Bob on axis 0 as its Speaker 1, enroll him, forget him; return its turns."""
+    turns = scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    assert _name(turns, "Speaker 1", "Bob").exit_code == 0
+    forget = runner.invoke(app, ["voices", "forget", "bob", "--in", str(calls)])
+    assert forget.exit_code == 0, forget.output
+    assert speakers_of(turns)["Speaker 1"]["reason"] == "forgotten"
+    return turns
+
+
+@pytest.mark.parametrize("edited", ["turns", "voices"])
+def test_name_on_a_forgotten_label_refuses_a_file_changed_while_it_embeds_and_keeps_the_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edited: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = _bob_forgotten(tmp_path / "Calls", monkeypatch)
+    listed = sorted(path.name for path in voices.iterdir())
+    changing = turns if edited == "turns" else voices_path(turns)
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(changing.read_bytes()))
+    if edited == "turns":
+        data["turns"][0]["text"] = f"{data['turns'][0]['text']} edited"
+    else:
+        data["speakers"][1]["split_half"] = 0.123
+    changed = (json.dumps(data, indent=2) + "\n").encode()
+    heard = hearing([axis(0), axis(1)])
+
+    def reply(intervals: list[list[float]]) -> dict[str, object] | str | None:
+        # Another writer, while the worker runs.
+        changing.write_bytes(changed)
+        return heard.reply(intervals)
+
+    swap(monkeypatch, FakeWorker(reply))
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: {changing} changed while name read it; run it again" in result.output
+    assert changing.read_bytes() == changed
+    assert sorted(path.name for path in voices.iterdir()) == listed
+
+
+@pytest.mark.parametrize("state", ["forgotten", "unmatched", "matched"])
+def test_name_refuses_a_voices_file_that_is_a_link_before_it_writes_an_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    heard = [axis(0), axis(1)]
+    if state == "forgotten":
+        turns = _bob_forgotten(calls, monkeypatch)
+    elif state == "unmatched":
+        turns = scanned(calls, "a", heard, monkeypatch)
+    else:
+        _bob_calibrated(calls, monkeypatch)
+        turns = stage(calls, "a", 2)
+        heard = [axis(0), axis(9)]
+        swap(monkeypatch, hearing(heard))
+        assert runner.invoke(app, ["voices", "apply", str(turns)]).exit_code == 0
+    target = voices_path(turns)
+    copy = tmp_path / "copy.voices.json"
+    copy.write_bytes(target.read_bytes())
+    target.unlink()
+    target.symlink_to(copy)
+    kept = copy.read_bytes()
+    listed = sorted(path.name for path in voices.iterdir())
+    swap(monkeypatch, hearing(heard))
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: the voices file {target} is not a regular file" in result.output
+    # An entry written before the refusal would be named by no voices file.
+    assert sorted(path.name for path in voices.iterdir()) == listed
+    assert copy.read_bytes() == kept
+
+
+@pytest.mark.parametrize("state", ["forgotten", "unmatched"])
+def test_name_keeps_a_purge_synced_into_the_voices_file_while_it_writes_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    from scribe.voices import write_entry  # noqa: PLC0415 - see above
+
+    library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = (
+        _bob_forgotten(calls, monkeypatch)
+        if state == "forgotten"
+        else scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    )
+    target = voices_path(turns)
+    data = cast("dict[str, list[dict[str, object]]]", json.loads(target.read_bytes()))
+    for each in data["speakers"]:
+        if each["label"] == "Speaker 2":
+            each.update({"centroid": None, "reason": "purged"})
+    synced = (json.dumps(data, indent=2) + "\n").encode()
+
+    def entry_written(
+        folder: Path, entry: VoiceEntry, *, dir_fd: int | None = None
+    ) -> tuple[str, bool]:
+        written = write_entry(folder, entry, dir_fd=dir_fd)
+        # A sync client brings in Speaker 2's purge, made on another machine.
+        target.write_bytes(synced)
+        return written
+
+    monkeypatch.setattr("scribe.cli.write_entry", entry_written)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    assert f"scribe: {target} changed while name read it; run it again" in result.output
+    assert target.read_bytes() == synced
+    # The rerun the refusal asks for keeps the entry written and the purge.
+    monkeypatch.setattr("scribe.cli.write_entry", write_entry)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    assert _name(turns, "Speaker 1", "Dan").exit_code == 0
+    assert speakers_of(turns)["Speaker 2"]["reason"] == "purged"
+
+
+@pytest.mark.parametrize(
+    ("state", "run", "during"),
+    [
+        ("forgotten", "rerun", "entry read"),
+        ("unmatched", "rerun", "entry read"),
+        ("forgotten", "fresh", "turns reread"),
+        ("unmatched", "fresh", "turns reread"),
+        ("unmatched", "rerun", "turns reread"),
+    ],
+)
+def test_name_refuses_an_entry_a_sync_replaced_naming_the_label_it_now_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, run: str, during: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    turns = (
+        _bob_forgotten(calls, monkeypatch)
+        if state == "forgotten"
+        else scanned(calls, "a", [axis(0), axis(1)], monkeypatch)
+    )
+    target = voices_path(turns)
+    kept = target.read_bytes()
+    if run == "rerun":
+        swap(monkeypatch, hearing([axis(0), axis(1)]))
+        assert _name(turns, "Speaker 1", "Dan").exit_code == 0
+        # A stop after the entry write leaves the voices file as it was.
+        target.write_bytes(kept)
+    replaced: list[bytes] = []
+
+    def racing(path: Path, option: str) -> bytes:
+        read = read_regular_bytes(path, option)
+        dans = list(voices.glob("dan.*.voice.json"))
+        # The sync lands once name has read Dan's entry, or holds it and reads the turns again.
+        if dans and not replaced and path == (dans[0] if during == "entry read" else turns):
+            data = cast("dict[str, object]", json.loads(dans[0].read_bytes()))
+            source = cast("dict[str, object]", data["source"])
+            # Another machine named Speaker 2 Dan: its entry has the same file name.
+            data.update({"vector": axis(1), "source": {**source, "label": "Speaker 2"}})
+            replaced.append((json.dumps(data, indent=2) + "\n").encode())
+            dans[0].write_bytes(replaced[0])
+        return read
+
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", racing)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    result = _name(turns, "Speaker 1", "Dan")
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", read_regular_bytes)
+    swap(monkeypatch, hearing([axis(0), axis(1)]))
+    rerun = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 2, result.output
+    (dan,) = voices.glob("dan.*.voice.json")
+    message = f"scribe: Dan already has an entry from Speaker 2 of this recording in {dan}"
+    assert message in result.output
+    # A rerun is refused too, so the first run must not ask for one.
+    assert rerun.exit_code == 2, rerun.output
+    assert "scribe: Dan already has an entry from this recording" in rerun.output
+    assert target.read_bytes() == kept
+    assert replaced == [dan.read_bytes()]
+
+
+@pytest.mark.parametrize("run", ["fresh", "rerun"])
+def test_name_takes_an_entry_a_sync_replaced_with_one_a_rerun_would_keep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: str
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    turns = scanned(tmp_path / "Calls", "a", [axis(0), axis(1)], monkeypatch)
+    target = voices_path(turns)
+    if run == "rerun":
+        kept = target.read_bytes()
+        assert _name(turns, "Speaker 1", "Dan").exit_code == 0
+        # A stop after the entry write leaves the voices file as it was.
+        target.write_bytes(kept)
+    replaced: list[bytes] = []
+
+    def racing(path: Path, option: str) -> bytes:
+        read = read_regular_bytes(path, option)
+        dans = list(voices.glob("dan.*.voice.json"))
+        # Another machine's run of the same name syncs in as name reads the turns again.
+        if dans and not replaced and path == turns:
+            data = cast("dict[str, object]", json.loads(dans[0].read_bytes()))
+            data["host"] = "elsewhere"
+            replaced.append((json.dumps(data, indent=2) + "\n").encode())
+            dans[0].write_bytes(replaced[0])
+        return read
+
+    monkeypatch.setattr("scribe.cli.read_regular_bytes", racing)
+
+    result = _name(turns, "Speaker 1", "Dan")
+
+    assert result.exit_code == 0, result.output
+    (dan,) = voices.glob("dan.*.voice.json")
+    assert replaced == [dan.read_bytes()]
+    named = cast("dict[str, object]", speakers_of(turns)["Speaker 1"]["named"])
+    assert (named["name"], named["entry"]) == ("Dan", dan.name)
 
 
 def test_name_on_a_matched_label_rerun_writes_no_second_entry_beside_its_renamed_one(
