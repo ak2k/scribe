@@ -3936,6 +3936,17 @@ def _matched_name(record: VoicesSpeaker) -> str | None:
             assert_never(named.by)
 
 
+def _forgotten_voice(record: VoicesSpeaker) -> bool:
+    """Whether a forget or purge cleared `record`'s centroid: its stored intervals remain."""
+    match record.reason:
+        case "forgotten" | "purged":
+            return record.centroid is None
+        case "thin" | "named" | None:
+            return False
+        case _:
+            assert_never(record.reason)
+
+
 def _reembedded(source: Source, turns: Path, record: VoicesSpeaker) -> VoicesSpeaker:
     """Return `record`'s label with its stored intervals embedded again, in one worker run.
 
@@ -4041,7 +4052,8 @@ def voices_name(
     """Enroll one speaker's stored voice as PERSON, then clear it from the voices file.
 
     A label a match named holds no voice: its intervals are embedded again, and the
-    turns and markdown are rendered with PERSON.
+    turns and markdown are rendered with PERSON. So is one a forget or purge cleared,
+    which has no name to replace: its voices file is rewritten and its turns kept.
 
     Run again after a failure between the two writes, it keeps the entry written
     and finishes the voices file.
@@ -4065,21 +4077,22 @@ def voices_name(
             stored_label = rendered_labels(stored, loaded.turns).get(label, label)
             record = next((each for each in stored.speakers if each.label == stored_label), None)
             was = None if record is None else _matched_name(record)
-            if record is None or (record.centroid is None and was is None):
+            reembeds = was is not None or (record is not None and _forgotten_voice(record))
+            if record is None or (record.centroid is None and not reembeds):
                 raise InputValidationError(f"{label} has no stored voice in {target}")
             _refuse_held_name(stored, target, who)
             markdown = companion(transcript, ".md")
             outputs = {"the voices file": target, "turns.json": turns, "the markdown": markdown}
             matched = record.match
-            if was is not None:
-                # A name a match gave holds no voice: embed its stored intervals again.
+            if reembeds:
+                # A name a match gave, or a forget, holds no voice: embed its intervals again.
                 _refuse_special("the markdown", markdown)
                 _refuse_special("turns.json", turns)
                 record = _reembedded(scope.source, turns, record)
             listed = _library_files(folder)
             found = _library_entries(listed)
             _refuse_library_clash(found, stored, record, who, was)
-            if was is not None:
+            if reembeds:
                 # After the worker run and the library read, either of which a change can outlast.
                 _refuse_moved_outputs(folder, locked, stored, loaded, outputs, who)
                 # The checks of the entry write saw only the entries listed: a sync can move one.

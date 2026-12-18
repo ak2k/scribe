@@ -265,7 +265,10 @@ LABEL is the record's label or the name a label renders as, such as `Bob` for
 It writes `SLUG.ID.voice.json` into the library folder, never rewriting a file,
 then rewrites the voices file with that record's `centroid` null,
 `reason: "named"` and `named`. A rerun after a failure between the two writes
-finishes the voices file. PERSON may not be empty, hold a line break, `,`, `|`,
+finishes the voices file. A label a forget or purge cleared (`reason`
+`"forgotten"` or `"purged"`) is named the same way: its stored intervals are
+embedded again in one worker run, and a voice that embeds thin is refused.
+PERSON may not be empty, hold a line break, `,`, `|`,
 `<` or `>`, read like a speaker label (`Speaker 2:` and `**Speaker 2**` too),
 differ from a library name only in case, or already have an entry from another
 label of the recording; LABEL must
