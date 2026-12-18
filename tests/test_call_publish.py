@@ -1938,9 +1938,15 @@ def test_call_finish_pick_keeps_the_held_app_linked_during_the_pick(
     assert f"{alias} is the held APP" in result.output
 
 
-def test_call_finish_disputes_list_keeps_the_held_mic_linked_during_the_pick(
+def _disputes_list_linked_to_the_held_mic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> tuple[Result, Path]:
+    """Run call-finish with the MIC's disputes list linked to the held MIC during its pick.
+
+    Returns:
+        The run and the link, once the held MIC is found to keep its bytes.
+
+    """
     monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
     mic, far = recorded(tmp_path / "rec")
     out = tmp_path / "Calls"
@@ -1971,8 +1977,25 @@ def test_call_finish_disputes_list_keeps_the_held_mic_linked_during_the_pick(
     result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
 
     assert held.read_bytes() == before
+    return result, alias
+
+
+def test_call_finish_disputes_list_keeps_the_held_mic_linked_during_the_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch)
+
     assert result.exit_code == 2, result.output
     assert f"{alias} is the held MIC" in result.output
+
+
+def test_call_finish_disputes_list_refused_leaves_its_link_to_the_held_mic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, alias = _disputes_list_linked_to_the_held_mic(tmp_path, monkeypatch)
+
+    assert result.exit_code == 2, result.output
+    assert alias.is_symlink(), result.output
 
 
 def test_call_finish_cross_check_fill_keeps_the_held_mic_put_back_while_the_fill_writes(

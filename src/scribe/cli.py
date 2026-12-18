@@ -759,13 +759,17 @@ def _pick(
     return picking.transcript
 
 
+class _ListRefused(typer.Exit):
+    """Exit 2 on a disputes list its writer refused; what is at the list's path stays."""
+
+
 def _list_disputes(picked: Transcript | None, out: Path, inputs: dict[str, Path]) -> None:
     """Write `picked`'s disputes list beside `out`, as `scribe disputes` does.
 
     Only a refusal by the writer, such as of a list linked to an original call-finish holds,
-    fails the run (exit 2). With no `picked`, or a list that cannot be written otherwise, a
-    file or link an earlier run left at the list's path is removed instead: it describes
-    another `out`.
+    fails the run (exit 2), and what is at the list's path stays. With no `picked`, or a list
+    that cannot be written otherwise, a file or link an earlier run left at the list's path is
+    removed instead: it describes another `out`.
     """
     path = sibling(out, ".disputes.md")
     read = {"--out": out, **inputs, "the Parakeet transcript": sibling(out, ".parakeet.json")}
@@ -803,7 +807,8 @@ def _list_disputes(picked: Transcript | None, out: Path, inputs: dict[str, Path]
         return
     # A refusal by the writer, such as an output linked to an original call-finish holds.
     except AppError as exc:
-        _fail(exc)
+        _warn(str(exc))
+        raise _ListRefused(2) from exc
     _warn(f"listed the disputes in {path}: {summarize(found)}")
 
 
@@ -845,11 +850,14 @@ def _no_stale_list(out: Path, inputs: dict[str, Path]) -> Generator[None]:
     """Remove the list an earlier run left beside `out` if the body raises once `out` changed.
 
     A body that finishes has run the list step itself; one that raises before
-    `out` changes leaves the list, which still describes `out`.
+    `out` changes leaves the list, which still describes `out`, and so does a list
+    step that refused what is at the list's path.
     """
     before = _fingerprint(out)
     try:
         yield
+    except _ListRefused:
+        raise
     # BaseException: a Ctrl-C or a closed pipe ends the run as surely as a failure does.
     except BaseException:
         if _fingerprint(out) != before:
