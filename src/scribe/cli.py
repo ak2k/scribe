@@ -3756,10 +3756,15 @@ def _read_voices(path: Path) -> VoicesFile:
         raise InputValidationError(f"{path} is not a voices file: {exc}") from exc
 
 
-def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
-    """Replace the regular file `path` with `stored`, whole."""
+def _refuse_irregular_voices(path: Path) -> None:
+    """Refuse the voices file `path` when it is a link or another file that is not regular."""
     if not stat.S_ISREG(path.lstat().st_mode):
         raise InputValidationError(f"the voices file {path} is not a regular file")
+
+
+def _rewrite_voices(path: Path, stored: VoicesFile) -> None:
+    """Replace the regular file `path` with `stored`, whole."""
+    _refuse_irregular_voices(path)
     _publish(path, stored.model_dump_json(indent=2) + "\n")
 
 
@@ -4130,8 +4135,7 @@ def voices_name(
                         f"the library {folder} changed while name read it; run it again"
                     )
             # Its rewrite refuses a link: refused after the entry write, the entry would stay.
-            if not stat.S_ISREG(target.lstat().st_mode):
-                raise InputValidationError(f"the voices file {target} is not a regular file")
+            _refuse_irregular_voices(target)
             file_name = _enrolled_file(folder, locked, stored, target, record, who, found)
             named = VoicesNamed(name=who, by="enrolled", entry=file_name)
             # A corrected name keeps how it was scored, now as an enrolled name.
