@@ -5788,6 +5788,27 @@ def test_apply_refuses_a_markdown_that_links_to_a_library_conflict_copy_and_leav
     assert copy.read_text(encoding="utf-8") == '{"name": "Carol"}\n'
 
 
+def test_apply_refuses_a_turns_json_that_links_to_a_library_conflict_copy_and_leaves_it_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    voices = library(tmp_path, monkeypatch)
+    calls = tmp_path / "Calls"
+    _bob_calibrated(calls, monkeypatch)
+    target = stage(calls, "call", 2)
+    swap(monkeypatch, hearing([axis(0), axis(9)]))
+    # The link must read as this call's turns, so the copy holds them.
+    copy = voices / "carol.0123456789abcdef.voice (1).json"
+    target.rename(copy)
+    target.symlink_to(copy)
+    before = copy.read_bytes()
+
+    result = runner.invoke(app, ["voices", "apply", str(target)])
+
+    assert result.exit_code == 2
+    assert f"scribe: turns.json {target} is the library file {copy}" in result.output
+    assert copy.read_bytes() == before
+
+
 def test_apply_decides_on_the_voices_file_it_checked_though_another_replaces_it_after(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
