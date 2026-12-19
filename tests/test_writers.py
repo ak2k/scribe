@@ -101,10 +101,16 @@ def test_markdown_escapes_a_block_marker_after_leading_spaces() -> None:
     lines = to_markdown(transcript).split("\n")
     texts = [line for line in lines if line and not line.startswith("**")]
 
-    assert len(texts) == len(said)
-    for line, text in zip(texts, said, strict=True):
+    assert texts == [
+        " \\# one",
+        "  \\> five",
+        "   \\- dash",
+        " 1\\. Buy milk",
+        "  \\==",
+        " \\~~~ then the rest",
+    ]
+    for line in texts:
         assert not re.match(r" {0,3}(?:[#>+=~-]|\d{1,9}[.)])", line), line
-        assert line.replace("\\", "").strip() == text.strip()
 
 
 def test_srt_golden() -> None:
