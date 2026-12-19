@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -84,6 +86,31 @@ def test_markdown_escapes_a_turn_that_opens_like_a_setext_underline_or_fence() -
     assert to_markdown(transcript) == (
         "**Speaker 1** [00:00:00]\n\\==\n\n**Speaker 2** [00:00:10]\n\\~~~ then the rest\n\n"
     )
+
+
+def test_markdown_escapes_a_block_marker_after_leading_spaces() -> None:
+    # CommonMark opens a heading, quote, list item, setext underline or fence after up
+    # to three spaces, and a turn's text opens with a space when its first word is empty.
+    said = [" # one", "  > five", "   - dash", " 1. Buy milk", "  ==", " ~~~ then the rest"]
+    turns = [
+        Turn(speaker=f"Speaker {index + 1}", start=index * 10.0, end=index * 10.0 + 5, text=text)
+        for index, text in enumerate(said)
+    ]
+    transcript = Transcript(source=SOURCE, engine=ENGINE, text=" ".join(said), turns=turns)
+
+    lines = to_markdown(transcript).split("\n")
+    texts = [line for line in lines if line and not line.startswith("**")]
+
+    assert texts == [
+        " \\# one",
+        "  \\> five",
+        "   \\- dash",
+        " 1\\. Buy milk",
+        "  \\==",
+        " \\~~~ then the rest",
+    ]
+    for line in texts:
+        assert not re.match(r" {0,3}(?:[#>+=~-]|\d{1,9}[.)])", line), line
 
 
 def test_srt_golden() -> None:

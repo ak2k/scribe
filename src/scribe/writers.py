@@ -50,12 +50,15 @@ def escape_markdown(text: str) -> str:
 # A turn's text opens the line under its speaker heading, so a leading list number
 # ("1." or "1)"), "#", ">", "-" or "+" would render as a list, heading or quote, and a
 # leading "=" or "~" as a setext underline (an H1 on the speaker line) or a code fence.
-_BLOCK_START = re.compile(r"^(?:(\d+)(?=[.)])|(?=[#>+=~-]))")
+# CommonMark allows up to three spaces before the marker, and a turn's text opens with
+# a space when its first word is empty; the spaces stay and the backslash follows them.
+# Four spaces would be indented code, which cannot interrupt the speaker's paragraph.
+_BLOCK_START = re.compile(r"^( {0,3})(?:(\d+)(?=[.)])|(?=[#>+=~-]))")
 
 
 def _escape_turn(text: str) -> str:
     """Escape inline markup in `text`, then a block marker it opens with."""
-    return _BLOCK_START.sub(r"\1\\", escape_markdown(text))
+    return _BLOCK_START.sub(r"\1\2\\", escape_markdown(text))
 
 
 def to_markdown(transcript: Transcript) -> str:
