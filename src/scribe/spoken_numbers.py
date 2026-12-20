@@ -250,6 +250,15 @@ def _year(words: list[_Word], index: int) -> tuple[str, int] | None:
 
 
 def _is_ordinal_after(words: list[_Word], index: int) -> bool:
+    """Whether an ordinal word after the number that ends before `index` is that number's tail.
+
+    Only a tens word, "hundred" or a scale word takes one ("twenty-first", "one
+    hundred and first"); after a unit or teen word ("a five second delay") the
+    ordinal word is a unit noun and the number is a count.
+    """
+    last = words[index - 1].text
+    if last not in _TENS and last != "hundred" and last not in _SCALES:
+        return False
     if _at(words, index) == "and":
         index += 1
     return _at(words, index) in _ORDINALS
@@ -327,7 +336,8 @@ def digitize(text: str) -> str:
     A "minus" or "negative" stays a word ("minus five" is "minus 5"); the
     number check decides whether it is a sign.
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
-    "oh", ordinals ("first", "twenty-first"), and a bare "hundred" right
+    "oh", ordinals ("first", "twenty-first"; a count ending on a unit or teen word
+    before one, "a five second delay", is counted), and a bare "hundred" right
     after a quantifier or a number ("a couple hundred", "zero hundred",
     "1.5 hundred") that opens no longer number ("a few hundred thousand"),
     ends no range ("zero-hundred") and, unless hyphened to its quantifier
