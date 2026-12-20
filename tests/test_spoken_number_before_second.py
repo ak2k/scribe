@@ -1,0 +1,30 @@
+from __future__ import annotations
+
+from scribe.cleanup import NumberDiff, verify_numbers
+
+
+def test_a_count_ending_on_a_unit_or_teen_before_an_ordinal_word_is_checked() -> None:
+    # "second" after a count that ends on a unit or teen word is a time unit, not an ordinal tail.
+    counted = [
+        verify_numbers("a five second delay", "a 5 second delay"),
+        verify_numbers("wait ten second", "wait second"),
+        verify_numbers("a fifteen second ad", "a 15 second ad"),
+    ]
+    # A tens word, "hundred" or a scale word still ends a compound ordinal: no count.
+    tails = [
+        verify_numbers(text, text)
+        for text in (
+            "the twenty-first century",
+            "on the one hundred and first day",
+            "the thirty second mark",
+        )
+    ]
+
+    assert (counted, tails) == (
+        [
+            NumberDiff(checked=1),
+            NumberDiff(missing=["10"], checked=1),
+            NumberDiff(checked=1),
+        ],
+        [NumberDiff(checked=0)] * 3,
+    )
