@@ -28,3 +28,16 @@ def test_a_count_ending_on_a_unit_or_teen_before_an_ordinal_word_is_checked() ->
         ],
         [NumberDiff(checked=0)] * 3,
     )
+
+
+def test_a_count_before_a_scale_ordinal_is_part_of_the_ordinal() -> None:
+    # "two hundredth" is the 200th, a position: dropping it drops no count.
+    texts = (
+        "the two hundredth anniversary",
+        "the twelve hundredth run",
+        "the twenty-five thousandth fan",
+        "the three millionth customer",
+        "the four billionth request",
+    )
+
+    assert [verify_numbers(text, "the day") for text in texts] == [NumberDiff(checked=0)] * 5
