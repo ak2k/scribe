@@ -4954,8 +4954,9 @@ def call_finish_command(
     sources = {"the held MIC": mic_path, "the held APP": app_path}
     held = {label: path.parent / call_publish.HELD / path.name for label, path in sources.items()}
     before = {label: (_file_id(held[label]), _file_id(path)) for label, path in sources.items()}
+    published: dict[Literal["mic", "app"], _FileId] = {}
     try:
-        mic_path, app_path = call_publish.publish(mic_path, app_path, to)
+        mic_path, app_path = call_publish.publish(mic_path, app_path, to, held=published)
     except PublishBusyError as exc:
         typer.echo(f"scribe: {_one_line(exc)}", err=True)
         raise typer.Exit(_EXIT_BUSY) from exc
@@ -4963,16 +4964,17 @@ def call_finish_command(
     # leaves the stems where they were, so the steps go on with them.
     except Exception as exc:  # noqa: BLE001  # see above
         typer.echo(f"scribe: publish failed: {_one_line(exc)}", err=True)
-    held, unreadable, files = _with_receipt_originals(_held_by_publish(held, before), receipt)
+    held, unreadable, files = _with_receipt_originals(
+        _held_by_publish(held, before), receipt, published
+    )
     # The writers each step runs refuse these, whatever link is made at an output meanwhile.
-    ids: dict[_FileId | Path, str] = {}
+    ids: dict[_FileId | Path, str] = {**files}
     for label, path in held.items():
         # Just found: one out of sight now, such as moved aside by a release, can be back while
         # a step writes, and the writers could not tell it.
         if (found := _file_id(path)) is None:
             _fail(InputValidationError(f"cannot look up {label} {path}"))
-        ids[found] = label
-        ids[path.resolve()] = label
+        ids[found] = ids[path.resolve()] = label
     token = _HELD_ORIGINALS.set(ids)
     try:
         try:
@@ -5119,18 +5121,30 @@ def _plan_call_outputs(
 
 
 def _with_receipt_originals(
-    found: tuple[dict[str, Path], dict[str, Path], dict[_FileId, str]], receipt: Path | None
+    found: tuple[dict[str, Path], dict[str, Path], dict[_FileId, str]],
+    receipt: Path | None,
+    published: Mapping[Literal["mic", "app"], _FileId],
 ) -> tuple[dict[str, Path], dict[str, Path], dict[_FileId, str]]:
     """Add to the held paths in `found` the originals under the receipt's folder `published/`.
 
     A retry on the published stems finds no original beside them: the receipt's folder holds
     them, and the receipt's md5 says which. A label already held keeps its path, and an
     original another path holds it for is held under a label that names its own path.
+
+    `published` gives the file the publish itself held for each side. The source is read before
+    the publish, which holds whatever file has its name once it takes the lock, so the file
+    held for a label whose held path cannot be looked up is one the plan refuses an output to be.
+    A held path that is absent has its file given up, and no output is refused for it.
     """
     # Imported here so no other command pays for what it loads.
     from scribe import call_publish  # noqa: PLC0415  # see above
 
     held, unreadable, files = found
+    files |= {
+        identity: label
+        for side, identity in published.items()
+        if (label := f"the held {side.upper()}") in unreadable
+    }
     if receipt is not None:
         for side, path in call_publish.held_by_receipt(receipt):
             label = f"the held {side.upper()}"

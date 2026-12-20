@@ -387,6 +387,7 @@ def publish(
     host: str | None = None,
     state: Path | None = None,
     lock_timeout: float | None = None,
+    held: dict[Side, tuple[int, int]] | None = None,
 ) -> tuple[Path, Path]:
     """Put a call's mic and app stems in `to` with their sidecar; return the two final paths.
 
@@ -396,7 +397,8 @@ def publish(
     and a source is held in `published/` beside it, never deleted, once both
     copies and the sidecar are in place. A run after one that stopped partway
     finishes its work. Runs wait on one lock in `state` (scribe's state
-    directory) and give up after `lock_timeout`.
+    directory) and give up after `lock_timeout`. A given `held` dict receives,
+    for each side whose source was held, that file's device and inode.
     """
     base, number = _split(mic, far)
     sources: dict[Side, Path] = {"mic": mic.absolute(), "app": far.absolute()}
@@ -416,7 +418,7 @@ def publish(
             _logger().info("call sidecar written", call=name, folder=str(folder), moved=False)
             return folder / mic.name, folder / far.name
         receipt = folder / f"{base}{_suffix(number)}.published.json"
-        return _publish_into(target, base, number, sources, receipt, probe, machine)
+        return _publish_into(target, base, number, sources, receipt, probe, machine, held)
 
 
 def _publish_into(
@@ -427,6 +429,7 @@ def _publish_into(
     receipt: Path,
     probe: Runner,
     machine: str,
+    held: dict[Side, tuple[int, int]] | None = None,
 ) -> tuple[Path, Path]:
     if not target.is_dir():
         raise NotFoundError(f"no folder {target} to publish into")
@@ -473,18 +476,22 @@ def _publish_into(
         # A copy in a synced folder is not yet an upload: the sync client can
         # cancel it and delete the copy, so the original is held, never deleted.
         try:
-            _hold(sources[side])
+            identity = _hold(sources[side])
         except OSError as exc:
             # TRY400: an expected, recovered failure; a traceback would add nothing.
             log.error("cannot hold a published source", path=str(sources[side]), error=str(exc))  # noqa: TRY400
+        else:
+            if held is not None:
+                held[side] = identity
     log.info("call published", copied=copying)
     return finals["mic"], finals["app"]
 
 
-def _hold(source: Path) -> None:
+def _hold(source: Path) -> tuple[int, int]:
     """Move a published original into `published/` beside it, under its own name.
 
     A different file already held under the name stays, and the source stays too.
+    Returns the device and inode of the file held.
     """
     held = source.parent / HELD
     held.mkdir(exist_ok=True)
@@ -499,9 +506,11 @@ def _hold(source: Path) -> None:
         os.link(original, final)
     # A run that stopped between its link and its unlink finds the same file here;
     # any other file under the name, a symlink included, keeps the source.
-    if not os.path.samestat(final.lstat(), original.lstat()):
+    found = original.lstat()
+    if not os.path.samestat(final.lstat(), found):
         raise OSError(errno.EEXIST, "another file is held under the name", str(final))
     source.unlink()
+    return found.st_dev, found.st_ino
 
 
 def reinstall_held(

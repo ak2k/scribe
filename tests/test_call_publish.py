@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, assert_never, cast, override
 
 import pytest
@@ -3050,6 +3051,57 @@ def test_call_finish_refuses_a_link_into_a_held_folder_it_cannot_search_after_th
     assert f"the turns file {alias} is the held MIC" in result.output
     assert calls == []
     assert held.read_bytes() == body
+
+
+def test_call_finish_refuses_a_hard_link_to_a_replaced_held_mic_in_a_held_folder_it_cannot_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    calls = _steps(monkeypatch, "transcribe", "merge", "turns")
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    held = mic.parent / "published" / mic.name
+    body = mic.read_bytes()
+    # Made while the MIC is still there, so it is another file.
+    spare = _stem(tmp_path, "spare", body, MIC_MTIME_NS)
+    alias = out / mic.with_suffix(".merged.turns.json").name
+    os.link(spare, alias)
+    spare_id = (spare.stat().st_dev, spare.stat().st_ino)
+    # What the writers are told to refuse, as call-finish sets it.
+    refused: list[Mapping[object, str]] = []
+    held_originals = scribe_cli._HELD_ORIGINALS  # pyright: ignore[reportPrivateUsage]
+
+    def record(ids: Mapping[object, str]) -> object:
+        refused.append(ids)
+        return held_originals.set(cast("Mapping[scribe_cli._FileId | Path, str]", ids))  # pyright: ignore[reportPrivateUsage]
+
+    monkeypatch.setattr(
+        scribe_cli,
+        "_HELD_ORIGINALS",
+        SimpleNamespace(set=record, get=held_originals.get, reset=held_originals.reset),
+    )
+    publish = call_publish.publish
+
+    def replace_publish_then_lock(*args: Path, **kwargs: Path | None) -> tuple[Path, Path]:
+        # Another MIC takes the name after call-finish read the source; the publish holds it.
+        spare.replace(mic)
+        found = publish(*args, **kwargs)
+        # The held name cannot be looked up now, so no path leads to the file held there.
+        held.parent.chmod(0o000)
+        return found
+
+    monkeypatch.setattr(call_publish, "publish", replace_publish_then_lock)
+    try:
+        result = cli.invoke(app, ["call-finish", str(mic), str(far), "--to", str(out)])
+    finally:
+        held.parent.chmod(0o700)
+
+    assert result.exit_code == 2, result.output
+    assert f"the turns file {alias} is the held MIC" in result.output
+    assert calls == []
+    assert held.read_bytes() == body
+    assert [ids.get(spare_id) for ids in refused] == ["the held MIC"]
 
 
 class _ReadOnly[K, V](Mapping[K, V]):
