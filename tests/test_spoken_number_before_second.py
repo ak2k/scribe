@@ -41,3 +41,10 @@ def test_a_count_before_a_scale_ordinal_is_part_of_the_ordinal() -> None:
     )
 
     assert [verify_numbers(text, "the day") for text in texts] == [NumberDiff(checked=0)] * 5
+
+
+def test_a_scale_word_before_an_ordinal_word_ends_a_compound_ordinal() -> None:
+    # "two thousand first" is the 2001st, a position, as "twenty-first" is.
+    texts = ("the two thousand first visitor", "the three million and second try")
+
+    assert [verify_numbers(text, "the visitor") for text in texts] == [NumberDiff(checked=0)] * 2
