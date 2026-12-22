@@ -539,6 +539,13 @@ A published call whose `.merged.speakers.json` lists failed chunks in
 `chunks_failed` (the speaker pass fell back to the diarizer's speakers, as when
 claude is logged out) has no `.merged.md` that counts as done either, so the
 sweep runs `turns` on it again within the same 7 days.
+The `.merged.md` that `turns` renders from a call's `.merged.json` opens with a
+`<!-- scribe merge sha256:... -->` line that names the sha256 of that file. A
+`.merged.md` whose line names a file other than the `.merged.json` there now does
+not count as done, whatever its modification time, so a render of an earlier merge
+that lands late is rendered again. A hand edit that keeps the line of the current
+merge counts as it did before. A `.merged.md` without the line, such as one
+`voices apply` rewrote, counts by the rules above.
 A call whose `.merged.json`, `.merged.md` or
 `.merged.turns.json` is the same file as its mic or app stem (a hard link or symlink) runs
 no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
