@@ -6109,6 +6109,51 @@ def test_call_sweep_runs_voices_apply_on_a_new_merge_after_a_late_failed_pass_of
     assert applied_after_a_sweep() == 1
 
 
+def test_call_sweep_runs_voices_apply_after_a_late_markdown_only_failed_pass_of_an_old_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    merged = mic.with_suffix(".merged.json")
+    old = merged.read_bytes()
+    applied = _steps(monkeypatch, "voices_apply")
+
+    def render(input_path: Path, failed: str, *formats: str) -> None:
+        flags = ["--no-llm-speakers", "--no-audio-speakers", *formats]
+        rendered = CliRunner().invoke(app, ["turns", str(input_path), *flags])
+        assert rendered.exit_code == 0, rendered.output
+        input_path.with_suffix(".speakers.json").write_text(f'{{"chunks_failed": {failed}}}')
+
+    def passes(input_path: Path) -> None:
+        render(input_path, "[]")
+
+    def fails_a_chunk(input_path: Path) -> None:
+        render(input_path, "[1]")
+
+    def applied_after_a_sweep() -> int:
+        swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+        assert swept.exit_code == 0, swept.output
+        return len(applied)
+
+    monkeypatch.setattr(scribe_cli, "turns", passes)
+    assert applied_after_a_sweep() == 1
+    # A render of the old merge that writes no turns JSON ends after the new merge's pass.
+    new, stamp = merged.read_bytes(), merged.stat().st_mtime_ns
+    merged.write_bytes(old)
+    render(merged, "[1]", "--format", "md")
+    merged.write_bytes(new)
+    os.utime(merged, ns=(stamp, stamp))
+    monkeypatch.setattr(scribe_cli, "turns", fails_a_chunk)
+
+    assert applied_after_a_sweep() == 2
+    assert "CORRECTED" in mic.with_suffix(".merged.md").read_text()
+    # The list is now of a pass over the new merge, and the next one is the same.
+    assert applied_after_a_sweep() == 2
+
+
 @pytest.mark.parametrize("after", ["merge-dated-ahead", "turns-json-renamed", "markdown-unwritten"])
 def test_call_sweep_judges_the_markdown_of_a_redone_mic_by_the_turns_json_written_with_it(
     tmp_path: Path,
@@ -6367,6 +6412,17 @@ def test_the_readme_says_call_sweep_renders_again_a_markdown_of_another_merge() 
         "lands late is rendered again. A hand edit that keeps the line of the current merge "
         "counts as it did before. A `.merged.md` without the line, such as one `voices apply` "
         "rewrote, counts by the rules above."
+    ) in readme
+
+
+def test_the_readme_says_a_list_beside_a_markdown_of_another_merge_is_not_of_this_one() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8").split()
+    )
+
+    assert (
+        "A list beside a `.merged.md` whose merge line names another file is of that earlier "
+        "merge, not one the speaker pass had listed on this `.merged.json`."
     ) in readme
 
 
