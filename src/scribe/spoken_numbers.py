@@ -196,6 +196,10 @@ def _cardinal(words: list[_Word], index: int) -> tuple[int, int] | None:
         # A group followed by a scale no smaller than this one starts a new number.
         if following is None or _SCALES.get(_at(words, following[1]), 0) >= scale:
             break
+        lone_article = following[1] == start + 1 and _at(words, start) in _ARTICLES
+        # "five thousand a month": the article is prose unless a scale word follows it.
+        if lone_article and _at(words, following[1]) not in _SCALES:
+            break
         group, index = following
     return total + group, index
 
