@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from scribe.call_publish import STEM, Receipt
 from scribe.schema import Transcript
-from scribe.writers import to_markdown
+from scribe.writers import MERGE_STAMP_LINE, to_markdown
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -167,7 +167,27 @@ def _merged(job: Unfinished) -> bool:
         and _speakers_failed(speakers)
     ):
         return False
-    return finished(output, job.mic, job.receipt) and not aliased(job, output)
+    return (
+        finished(output, job.mic, job.receipt)
+        and not aliased(job, output)
+        and not _of_another_merge(output, merged)
+    )
+
+
+def _of_another_merge(output: Path, merged: Path) -> bool:
+    """Say whether `output` names, in its merge stamp, a file other than the one at `merged`.
+
+    A render of an earlier merge that lands late is newer than every other file, so its mtime
+    does not show it. With no stamp, or no merge to read, there is nothing to compare: False.
+    """
+    try:
+        stamp = MERGE_STAMP_LINE.search(_read_file(output))
+        return (
+            stamp is not None
+            and stamp[1] != hashlib.sha256(_read_file(merged)).hexdigest().encode()
+        )
+    except (OSError, ValueError):
+        return False
 
 
 def _speakers_failed(path: Path) -> bool:
@@ -263,7 +283,8 @@ def _rendered_from(output: Path, merged: Path, built: str) -> bool:
     if turns is not None and rendered is not None:
         if rendered != built:
             return False
-        if _read_file(output) == to_markdown(turns).encode():
+        # The turns JSON does not hold the stamp that turns writes above its markdown.
+        if MERGE_STAMP_LINE.sub(b"", _read_file(output), count=1) == to_markdown(turns).encode():
             return True
     return not _newer(merged, output)
 

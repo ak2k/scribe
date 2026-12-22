@@ -21,6 +21,9 @@ _SECONDS_PER_MINUTE = 60
 _MS_PER_HOUR = 3_600_000
 _MS_PER_MINUTE = 60_000
 _MS_PER_SECOND = 1000
+# The line `merge_stamp` writes, with LF, CRLF or the end of the file after it. No turn's text
+# can hold one: `escape_markdown` escapes its `<`.
+MERGE_STAMP_LINE = re.compile(rb"(?m)^<!-- scribe merge sha256:([0-9a-f]{64}) -->\r?(?:\n|\Z)")
 
 
 def hms(seconds: float) -> str:
@@ -59,6 +62,11 @@ _BLOCK_START = re.compile(r"^( {0,3})(?:(\d+)(?=[.)])|(?=[#>+=~-]))")
 def _escape_turn(text: str) -> str:
     """Escape inline markup in `text`, then a block marker it opens with."""
     return _BLOCK_START.sub(r"\1\2\\", escape_markdown(text))
+
+
+def merge_stamp(digest: str) -> str:
+    """Return the line that names `digest`, the sha256 of the merge a markdown renders."""
+    return f"<!-- scribe merge sha256:{digest} -->\n"
 
 
 def to_markdown(transcript: Transcript) -> str:

@@ -180,7 +180,7 @@ from scribe.voices import (
     write_once,
 )
 from scribe.vote import first_decrease, vote_transcripts
-from scribe.writers import to_markdown, to_srt, to_vtt
+from scribe.writers import merge_stamp, to_markdown, to_srt, to_vtt
 from scribe.xai_stt import (
     DEFAULT_MODEL,
     DEFAULT_VAD_THRESHOLD,
@@ -998,19 +998,25 @@ def _report_speakers(result: Relabeling, backend: ClaudeCliBackend, *, words: in
     )
 
 
-def _words_input(path: Path) -> tuple[Transcript, bool]:
+def _words_input(path: Path) -> tuple[Transcript, bool, str]:
     """Load the transcript `turns` reads, and whether its words came from a diarized one.
 
+    The third value is the sha256 of the bytes parsed: a second read could find another file.
+
     Raises:
-        InputValidationError: `Transcript.load` refuses it, it has neither
-            words nor turns, or its pick_diarized is not true or false.
+        InputValidationError: it cannot be read or is no transcript, it has
+            neither words nor turns, or its pick_diarized is not true or false.
 
     """
-    transcript = Transcript.load(path)
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise InputValidationError(f"cannot read transcript {path}: {exc}") from exc
+    transcript = Transcript.parse(raw, path)
     if not transcript.words and not transcript.turns:
         raise InputValidationError(f"{path} has neither words nor turns")
     # A pick that restored every word leaves none with a speaker (pick.assemble).
-    return transcript, _diarized(transcript, str(path))
+    return transcript, _diarized(transcript, str(path)), hashlib.sha256(raw).hexdigest()
 
 
 def _diarized(transcript: Transcript, named: str) -> bool:
@@ -1141,7 +1147,7 @@ def turns(
     try:
         _check_audio(audio, audio_speakers=audio_speakers)
         listed = _check_attendees(attendees, llm_speakers=llm_speakers)
-        transcript, diarized = _words_input(input_path)
+        transcript, diarized, digest = _words_input(input_path)
     except AppError as exc:
         _fail(exc)
 
@@ -1242,7 +1248,15 @@ def turns(
             typer.echo(to_markdown(built), nl=False)
         else:
             _write_turn_artifacts(
-                plan, fifos, directory, formats, built, relabeled, naming, words=len(scope.held)
+                plan,
+                fifos,
+                directory,
+                formats,
+                built,
+                relabeled,
+                naming,
+                words=len(scope.held),
+                stamp=_stamp_of(input_path, transcript, digest),
             )
     if relabeled is not None:
         _finish_speakers(*relabeled, words=len(scope.held), printed=plan is None)
@@ -1761,6 +1775,15 @@ def _write_artifact(path: Path, text: str) -> None:
         raise
 
 
+def _stamp_of(input_path: Path, transcript: Transcript, digest: str) -> str:
+    """Return the merge stamp of the markdown of a call's ".merged.json", else "".
+
+    call-sweep reads it to tell which merge the markdown renders. `digest` is the input's sha256.
+    """
+    merged = transcript.tracks is not None and input_path.name.endswith(".merged.json")
+    return merge_stamp(digest) if merged else ""
+
+
 def _write_turn_artifacts(
     plan: OutputPlan,
     fifos: Mapping[str, int],
@@ -1771,6 +1794,7 @@ def _write_turn_artifacts(
     naming: dict[str, object] | None,
     *,
     words: int,
+    stamp: str,
 ) -> None:
     def put(label: str, text: str) -> None:
         # A FIFO output is written through the descriptor held since its proof.
@@ -1784,7 +1808,7 @@ def _write_turn_artifacts(
         if Format.json in formats:
             put(Format.json, built.model_dump_json(indent=2) + "\n")
         if Format.md in formats:
-            put(Format.md, to_markdown(built))
+            put(Format.md, stamp + to_markdown(built))
         if Format.srt in formats:
             put(Format.srt, to_srt(built))
         if Format.vtt in formats:

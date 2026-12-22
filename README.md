@@ -546,6 +546,13 @@ apply follows it: `turns` still writes the names the call's `.voices.json` holds
 when that file fits the new turns. When the two lists differ and `turns` exits 0,
 voices apply follows the run, even one that recovers no chunk and fails another.
 `turns` exits 4 when every chunk failed.
+The `.merged.md` that `turns` renders from a call's `.merged.json` opens with a
+`<!-- scribe merge sha256:... -->` line that names the sha256 of that file. A
+`.merged.md` whose line names a file other than the `.merged.json` there now does
+not count as done, whatever its modification time, so a render of an earlier merge
+that lands late is rendered again. A hand edit that keeps the line of the current
+merge counts as it did before. A `.merged.md` without the line, such as one
+`voices apply` rewrote, counts by the rules above.
 A call whose `.merged.json`, `.merged.md` or
 `.merged.turns.json` is the same file as its mic or app stem (a hard link or symlink) runs
 no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
