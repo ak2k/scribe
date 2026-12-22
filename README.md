@@ -182,7 +182,8 @@ names no folder, every `scribe voices` command, `--help` of a subcommand
 included, prints one line to stderr naming the setting and exits 2. With the
 library set, bare `scribe voices` prints the group help and exits 0. Only
 `call-finish` and `call-sweep` read the setting besides: with it set, each runs
-`scribe voices apply` on a call's `.merged.turns.json` after its turns step, and a
+`scribe voices apply` on a call's `.merged.turns.json` after its turns step,
+except after a retry that recovers no chunk (below), if it fails no other chunk, and a
 failure of that step never changes the exit code: an error voices apply reports
 prints its own `scribe: <cause>` line to stderr, and any other failure, a bad
 setting included, prints one line, `scribe: voices: <cause>`. The step holds
@@ -539,6 +540,12 @@ A published call whose `.merged.speakers.json` lists failed chunks in
 `chunks_failed` (the speaker pass fell back to the diarizer's speakers, as when
 claude is logged out) has no `.merged.md` that counts as done either, so the
 sweep runs `turns` on it again within the same 7 days.
+When the speaker pass had listed failed chunks on this `.merged.json` and the new
+run lists the same `chunks_failed`, the run recovered no chunk and no voices
+apply follows it: `turns` still writes the names the call's `.voices.json` holds
+when that file fits the new turns. When the two lists differ and `turns` exits 0,
+voices apply follows the run, even one that recovers no chunk and fails another.
+`turns` exits 4 when every chunk failed.
 The `.merged.md` that `turns` renders from a call's `.merged.json` opens with a
 `<!-- scribe merge sha256:... -->` line that names the sha256 of that file. A
 `.merged.md` whose line names a file other than the `.merged.json` there now does

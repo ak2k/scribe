@@ -191,7 +191,12 @@ def _of_another_merge(output: Path, merged: Path) -> bool:
 
 
 def _speakers_failed(path: Path) -> bool:
-    """Say whether the speakers file `path` lists chunks of the speaker pass that failed.
+    """Say whether the speakers file `path` lists chunks of the speaker pass that failed."""
+    return bool(failed_chunks(path))
+
+
+def failed_chunks(path: Path) -> list[object]:
+    """Return the chunks of the speaker pass the speakers file `path` lists as failed.
 
     One that is absent, unreadable or not such a list says none failed, as a call whose pass
     never ran does.
@@ -200,11 +205,11 @@ def _speakers_failed(path: Path) -> bool:
         loaded = cast("object", json.loads(_read_file(path), parse_constant=_not_json))
     # json raises RecursionError, not ValueError, on a file nested deeper than it can decode.
     except (OSError, ValueError, RecursionError):
-        return False
+        return []
     if not isinstance(loaded, dict):
-        return False
+        return []
     failed = cast("dict[str, object]", loaded).get("chunks_failed")
-    return isinstance(failed, list) and len(cast("list[object]", failed)) > 0
+    return cast("list[object]", failed) if isinstance(failed, list) else []
 
 
 def _not_json(constant: str) -> NoReturn:
@@ -282,6 +287,18 @@ def _rendered_from(output: Path, merged: Path, built: str) -> bool:
         if MERGE_STAMP_LINE.sub(b"", _read_file(output), count=1) == to_markdown(turns).encode():
             return True
     return not _newer(merged, output)
+
+
+def rendered_from_another(merged: Path) -> bool:
+    """Say whether the `.turns.json` beside `merged` was rendered from another merge.
+
+    turns copies the words and tracks of its merge into that file. When either file is absent or
+    not a transcript, this is not known and the answer is no.
+    """
+    source, rendered = _transcript(merged), _transcript(merged.with_suffix(".turns.json"))
+    if source is None or rendered is None:
+        return False
+    return (rendered.words, rendered.tracks) != (source.words, source.tracks)
 
 
 def _transcript(path: Path) -> Transcript | None:

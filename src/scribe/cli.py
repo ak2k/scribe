@@ -5055,7 +5055,7 @@ def call_finish_command(
         # A caption an earlier `turns --format srt` or `--format vtt` wrote from an old merge holds
         # its words, so a redo renders it again; one that is absent is not created.
         formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
-        _turns_and_voices(mic_path, formats=formats)
+        _turns_and_voices(mic_path, just_merged=True, formats=formats)
     finally:
         _HELD_ORIGINALS.reset(token)
 
@@ -5241,16 +5241,45 @@ def _file_id(path: Path) -> _FileId | None:
     return found.st_dev, found.st_ino
 
 
-def _turns_and_voices(mic_path: Path, **given: object) -> None:
-    """Run turns on the call's merged file, then the voices step on the turns it wrote."""
+def _turns_and_voices(mic_path: Path, *, just_merged: bool = False, **given: object) -> None:
+    """Run turns on the call's merged file, then the voices step on the turns it wrote.
+
+    A retry of the speaker pass that fails the same chunks runs no voices step.
+    """
+    merged = mic_path.with_suffix(".merged.json")
+    # A speakers file there just after the merge is of an earlier merge, whatever its date.
+    failed_before = [] if just_merged else _failed_chunks_of(merged)
     said: list[AppError] = []
     token = _REFUSALS_SAID.set(said)
     try:
-        _call_with_defaults(turns, input_path=mic_path.with_suffix(".merged.json"), **given)
+        _call_with_defaults(turns, input_path=merged, **given)
     finally:
         _REFUSALS_SAID.reset(token)
-    if not said:
-        _voices_after_turns(mic_path.with_suffix(".merged.turns.json"))
+    if said or (failed_before and _failed_chunks_of(merged) == failed_before):
+        return
+    _voices_after_turns(mic_path.with_suffix(".merged.turns.json"))
+
+
+def _failed_chunks_of(merged: Path) -> list[object]:
+    """Return the failed chunks the last speaker pass over `merged` listed.
+
+    A speakers file older than `merged` is of an earlier merge, and one beside turns rendered from
+    another merge is of that one, so neither lists this one's.
+    """
+    from scribe import call_sweep  # noqa: PLC0415  # imported only by the call commands
+
+    speakers = merged.with_suffix(".speakers.json")
+    try:
+        if speakers.stat().st_mtime_ns < merged.stat().st_mtime_ns:
+            return []
+    except OSError:
+        return []
+    failed = call_sweep.failed_chunks(speakers)
+    # A render of an earlier merge can end after this merge, so its list can be the newer file.
+    if failed and call_sweep.rendered_from_another(merged):
+        return []
+    # turns lists whole numbers; a true or 1.0 it never wrote would equal the 1 of its next list.
+    return failed if all(type(chunk) is int for chunk in failed) else []
 
 
 def _voices_after_turns(turns_path: Path) -> None:
@@ -5515,7 +5544,10 @@ def call_sweep_command(
     mic stem call-finish leaves has a done
     merged.json and no done merged.md, turns runs on that merged.json, and renders again the
     srt and vtt captions that are beside it, then voices apply on its
-    turns when SCRIBE_VOICES_DIR is set. A call whose merged.json, merged.md or
+    turns when SCRIBE_VOICES_DIR is set. A retry of the speaker pass that recovers no chunk runs
+    no voices apply. One that fails another chunk as well runs it, unless every chunk failed:
+    turns then exits 4.
+    A call whose merged.json, merged.md or
     merged.turns.json is the same file as its mic or app stem runs no step: one stderr line says
     "<output> is MIC" (or "is APP"). After a
     stranded pair publishes and its call-finish succeeds, the transcripts, merged.json and merged.md
