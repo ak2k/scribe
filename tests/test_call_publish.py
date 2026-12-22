@@ -5928,6 +5928,157 @@ def test_call_sweep_renders_again_a_markdown_of_another_merge_beside_an_older_tu
     assert len(transcribed) == 6
 
 
+def test_call_sweep_renders_again_a_markdown_of_the_old_merge_written_after_the_redo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    merged, rendered = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.md")
+    record = mic.with_suffix(".merged.turns.json")
+    plain = ["turns", str(merged), "--no-llm-speakers", "--no-audio-speakers"]
+    assert cli.invoke(app, plain).exit_code == 0
+    stale = rendered.read_bytes()
+    assert b"ORIGINAL" in stale
+    said[MIC] = "CORRECTED"
+    _real_turns(monkeypatch)
+    redone = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert redone.exit_code == 0, redone.output
+    assert "CORRECTED" in rendered.read_text()
+    assert len(transcribed) == 4
+    # A render of the old merge that started before the redo writes its markdown last.
+    rendered.write_bytes(stale)
+    now = time.time_ns()
+    for step, path in enumerate((mic, merged, record, rendered)):
+        os.utime(path, ns=(now + step * 10**9, now + step * 10**9))
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert "CORRECTED" in rendered.read_text()
+    assert "ORIGINAL" not in rendered.read_text()
+    assert len(transcribed) == 4
+
+
+def _merge_stamp(merged: bytes) -> str:
+    return f"<!-- scribe merge sha256:{hashlib.sha256(merged).hexdigest()} -->\n"
+
+
+def test_turns_stamps_only_a_merged_calls_markdown_with_the_bytes_it_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    _, _, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    merged = mic.with_suffix(".merged.json")
+    read = merged.read_bytes()
+    speak = scribe_cli.word_speakers
+
+    def replaced_meanwhile(*args: object, **kwargs: object) -> object:
+        # Another run writes the merge again after this one has read it.
+        merged.write_bytes(read + b"\n")
+        return speak(*args, **kwargs)  # pyright: ignore[reportArgumentType]  # forwards as is
+
+    monkeypatch.setattr(scribe_cli, "word_speakers", replaced_meanwhile)
+    monkeypatch.setattr(scribe_cli, "turns", _TURNS)
+    plain = ["--no-llm-speakers", "--no-audio-speakers"]
+
+    result = cli.invoke(app, ["turns", str(merged), *plain])
+
+    assert result.exit_code == 0, result.output
+    built = Transcript.load(mic.with_suffix(".merged.turns.json"))
+    markdown = mic.with_suffix(".merged.md").read_text(encoding="utf-8")
+    assert markdown == _merge_stamp(read) + to_markdown(built)
+
+    printed = cli.invoke(app, ["turns", str(merged), "--stdout", *plain])
+
+    assert printed.exit_code == 0, printed.output
+    assert "<!--" not in printed.stdout
+
+    # A merge under another name, and a transcript with no tracks, are not a call's merge.
+    renamed = tmp_path / "talk.json"
+    renamed.write_bytes(read)
+    single = tmp_path / "talk.merged.json"
+    loaded = Transcript.load(merged)
+    words = [word.model_copy(update={"track": None}) for word in loaded.words]
+    loaded.model_copy(update={"tracks": None, "words": words}).dump(single)
+    for source in (renamed, single):
+        other = cli.invoke(app, ["turns", str(source), *plain])
+
+        assert other.exit_code == 0, other.output
+        shown = Transcript.load(source.with_suffix(".turns.json"))
+        assert source.with_suffix(".md").read_text(encoding="utf-8") == to_markdown(shown)
+
+
+def test_call_sweep_keeps_a_markdown_stamped_with_the_merge_that_is_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    _real_turns(monkeypatch)
+    sweep = ["call-sweep", str(rec), "--to", str(out)]
+    redone = cli.invoke(app, sweep)
+    assert redone.exit_code == 0, redone.output
+    merged, rendered = mic.with_suffix(".merged.json"), mic.with_suffix(".merged.md")
+    stamp = _merge_stamp(merged.read_bytes())
+    assert rendered.read_text().startswith(stamp)
+
+    # Clocks that date the mic and its merge after their own render change nothing.
+    later = rendered.stat().st_mtime_ns + 10**9
+    for path in (mic, merged):
+        os.utime(path, ns=(later, later))
+    before = rendered.stat().st_mtime_ns
+    skewed = cli.invoke(app, sweep)
+
+    assert skewed.exit_code == 0, skewed.output
+    assert rendered.stat().st_mtime_ns == before
+
+    # A hand edit that keeps the line is kept.
+    edited = rendered.read_text() + "a note by hand\n"
+    rendered.write_text(edited)
+    os.utime(rendered, ns=(later + 10**9, later + 10**9))
+    kept = cli.invoke(app, sweep)
+
+    assert kept.exit_code == 0, kept.output
+    assert rendered.read_text() == edited
+
+    # With no merge to compare, the line says nothing.
+    held = merged.read_bytes()
+    merged.unlink()
+    unmerged = cli.invoke(app, sweep)
+
+    assert unmerged.exit_code == 0, unmerged.output
+    assert rendered.read_text() == edited
+
+    # The line of another merge counts wherever it is, whatever ends it.
+    merged.write_bytes(held)
+    os.utime(merged, ns=(later, later))
+    old = f"# Notes\r\n<!-- scribe merge sha256:{'0' * 64} -->\r\nORIGINAL\r\n"
+    rendered.write_bytes(old.encode())
+    os.utime(rendered, ns=(later + 10**9, later + 10**9))
+    stale = cli.invoke(app, sweep)
+
+    assert stale.exit_code == 0, stale.output
+    assert rendered.read_text().startswith(stamp)
+    assert "CORRECTED" in rendered.read_text()
+    assert len(transcribed) == 4
+
+
+def test_the_readme_says_call_sweep_renders_again_a_markdown_of_another_merge() -> None:
+    readme = " ".join(
+        (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8").split()
+    )
+
+    assert (
+        "The `.merged.md` that `turns` renders from a call's `.merged.json` opens with a "
+        "`<!-- scribe merge sha256:... -->` line that names the sha256 of that file. A "
+        "`.merged.md` whose line names a file other than the `.merged.json` there now does not "
+        "count as done, whatever its modification time, so a render of an earlier merge that "
+        "lands late is rendered again. A hand edit that keeps the line of the current merge "
+        "counts as it did before. A `.merged.md` without the line, such as one `voices apply` "
+        "rewrote, counts by the rules above."
+    ) in readme
+
+
 def test_call_sweep_renders_again_the_captions_an_earlier_turns_wrote_for_a_replaced_mic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
