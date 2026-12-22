@@ -73,8 +73,10 @@ _DIGIT_LED = re.compile(r"[~$]?\d")
 # spelled only in a-f, such as "defaced", are not taken for one.
 _HEX_RUN = re.compile(r"(?=[a-f]*\d)[\da-f]{7,}|(?=[A-F]*\d)[\dA-F]{7,}")
 # A known key prefix followed by key material; "xai-stt" is not a key.
+# A Hugging Face key holds no "_" or "-" after its prefix, so "hf_hub_download" is not one.
 _KEY_PREFIX = re.compile(
-    r"(?<![A-Za-z0-9])(?:gh[opusr]_|github_pat_|sk-|xai-|AKIA|xox[a-z]-)[A-Za-z0-9_-]{16,}"
+    r"(?<![A-Za-z0-9])(?:(?:gh[opusr]_|github_pat_|sk-|xai-|AKIA|xox[a-z]-)[A-Za-z0-9_-]{16,}"
+    r"|hf_[A-Za-z0-9]{30,})"
 )
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{20,}")
 _BLOCK_HEADER = re.compile(
