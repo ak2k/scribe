@@ -290,11 +290,15 @@ def _rendered_from(output: Path, merged: Path, built: str) -> bool:
 
 
 def rendered_from_another(merged: Path) -> bool:
-    """Say whether the `.turns.json` beside `merged` was rendered from another merge.
+    """Say whether the `.md` or `.turns.json` beside `merged` was rendered from another merge.
 
-    turns copies the words and tracks of its merge into that file. When either file is absent or
-    not a transcript, this is not known and the answer is no.
+    A render that writes no turns JSON names its merge only in the stamp of its markdown. One that
+    writes it copies the words and tracks of its merge into it. With no stamp of another merge,
+    and `merged` or the turns JSON absent or not a transcript, this is not known and the answer
+    is no.
     """
+    if _of_another_merge(merged.with_suffix(".md"), merged):
+        return True
     source, rendered = _transcript(merged), _transcript(merged.with_suffix(".turns.json"))
     if source is None or rendered is None:
         return False
