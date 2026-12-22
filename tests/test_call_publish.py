@@ -4551,6 +4551,43 @@ def _merge_and_turns_failing_a_chunk(
     return runs
 
 
+def test_call_sweep_runs_no_voices_apply_after_a_speaker_pass_that_recovers_no_chunk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    _write_failed_pass(mic.with_suffix(".merged.json"), time.time_ns() + 10**9)
+    calls = _steps(monkeypatch, "transcribe", "voices_apply")
+    recovered = False
+
+    def recover() -> None:
+        if recovered:
+            speakers = mic.with_suffix(".merged.speakers.json")
+            speakers.write_text(json.dumps({"chunks_failed": []}))
+
+    runs = _merge_and_turns_failing_a_chunk(monkeypatch, recover)
+
+    for _ in range(3):
+        swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+        assert swept.exit_code == 0, swept.output
+    # Each sweep retries the failed chunk, which fails again: the turns are the same.
+    assert len(runs) == 3
+    assert [name for name, _args in calls if name == "voices_apply"] == []
+    recovered = True
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert len(runs) == 4
+    assert [(name, args.get("turns_path")) for name, args in calls] == [
+        ("voices_apply", mic.with_suffix(".merged.turns.json"))
+    ]
+
+
 def test_call_sweep_runs_a_failed_speaker_pass_once_a_sweep_on_a_call_two_receipts_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4640,6 +4677,21 @@ def test_the_readme_says_a_speakers_file_with_failed_chunks_makes_call_sweep_run
     assert (
         "A published call whose `.merged.speakers.json` lists failed chunks in `chunks_failed`"
     ) in " ".join(readme.split())
+
+
+def test_the_readme_says_a_sweep_that_recovers_no_chunk_runs_no_voices_apply() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    text = " ".join(readme.split())
+
+    assert "after its turns step, except after a retry that recovers no chunk (below)," in text
+    assert (
+        "When the speaker pass had listed failed chunks on this `.merged.json` and the new run "
+        "lists the same `chunks_failed`, the run recovered no chunk and no voices apply follows "
+        "it: `turns` still writes the names the call's `.voices.json` holds when that file fits "
+        "the new turns."
+    ) in text
+    help_text = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
+    assert "A retry of the speaker pass that recovers no chunk runs no voices apply." in help_text
 
 
 def test_call_sweep_runs_voices_after_turns_on_a_call_whose_merge_is_done_and_turns_are_not(
