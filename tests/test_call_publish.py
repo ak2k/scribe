@@ -4735,6 +4735,13 @@ def test_call_sweep_runs_voices_apply_on_a_done_merge_newer_than_its_speakers_fi
     assert steps == ["voices_apply"]
 
 
+@pytest.mark.parametrize("before", ["[true]", "[1.0]"])
+def test_call_sweep_runs_voices_apply_after_a_speakers_file_whose_chunk_only_equals_a_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str
+) -> None:
+    assert _steps_of_a_retry(tmp_path, monkeypatch, before, "[1]") == ["voices_apply"]
+
+
 def test_call_sweep_runs_a_failed_speaker_pass_once_a_sweep_on_a_call_two_receipts_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

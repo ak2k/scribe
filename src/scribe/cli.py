@@ -5249,7 +5249,9 @@ def _failed_chunks_of(merged: Path) -> list[object]:
             return []
     except OSError:
         return []
-    return call_sweep.failed_chunks(speakers)
+    failed = call_sweep.failed_chunks(speakers)
+    # turns lists whole numbers; a true or 1.0 it never wrote would equal the 1 of its next list.
+    return failed if all(type(chunk) is int for chunk in failed) else []
 
 
 def _voices_after_turns(turns_path: Path) -> None:
