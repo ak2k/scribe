@@ -5031,7 +5031,7 @@ def call_finish_command(
         # A caption an earlier `turns --format srt` or `--format vtt` wrote from an old merge holds
         # its words, so a redo renders it again; one that is absent is not created.
         formats = [*_DEFAULT_FORMATS, *_captions_to_render(mic_path, app_path)]
-        _turns_and_voices(mic_path, formats=formats)
+        _turns_and_voices(mic_path, just_merged=True, formats=formats)
     finally:
         _HELD_ORIGINALS.reset(token)
 
@@ -5217,13 +5217,14 @@ def _file_id(path: Path) -> _FileId | None:
     return found.st_dev, found.st_ino
 
 
-def _turns_and_voices(mic_path: Path, **given: object) -> None:
+def _turns_and_voices(mic_path: Path, *, just_merged: bool = False, **given: object) -> None:
     """Run turns on the call's merged file, then the voices step on the turns it wrote.
 
     A retry of the speaker pass that fails the same chunks runs no voices step.
     """
     merged = mic_path.with_suffix(".merged.json")
-    failed_before = _failed_chunks_of(merged)
+    # A speakers file there just after the merge is of an earlier merge, whatever its date.
+    failed_before = [] if just_merged else _failed_chunks_of(merged)
     said: list[AppError] = []
     token = _REFUSALS_SAID.set(said)
     try:

@@ -4665,6 +4665,76 @@ def test_call_sweep_runs_voices_apply_after_a_speaker_pass_that_fails_another_ch
     assert [args["turns_path"] for _name, args in calls] == [mic.with_suffix(".merged.turns.json")]
 
 
+@pytest.mark.parametrize("ahead_ns", [0, 60 * 10**9])
+def test_call_sweep_runs_voices_apply_on_a_new_merge_no_newer_than_a_speakers_file_left_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ahead_ns: int
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    # With the clock stopped, the stubs date the new merge and speakers file 1 s from now.
+    now = time.time_ns()
+    monkeypatch.setattr(time, "time_ns", lambda: now)
+    speakers = mic.with_suffix(".merged.speakers.json")
+    speakers.write_text(json.dumps({"chunks_failed": [1]}))
+    os.utime(speakers, ns=(now, now + 10**9 + ahead_ns))
+    calls = _steps(monkeypatch, "transcribe", "voices_apply")
+    runs = _merge_and_turns_failing_a_chunk(monkeypatch)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert runs == [mic.with_suffix(".merged.json")]
+    assert [args["turns_path"] for name, args in calls if name == "voices_apply"] == [
+        mic.with_suffix(".merged.turns.json")
+    ]
+
+
+def _steps_of_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str, *, older_ns: int = 0
+) -> list[str]:
+    """Sweep a merged call whose speakers file lists `before`, and whose retry lists `after`.
+
+    Both are JSON. The file with `before` is `older_ns` older than the merge. Return the steps
+    the sweep ran besides turns.
+    """
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    stamp = time.time_ns() + 10**9
+    _write_failed_pass(mic.with_suffix(".merged.json"), stamp)
+    speakers = mic.with_suffix(".merged.speakers.json")
+
+    def write(chunks: str, mtime_ns: int) -> None:
+        speakers.write_text(f'{{"chunks_failed": {chunks}}}')
+        os.utime(speakers, ns=(mtime_ns, mtime_ns))
+
+    write(before, stamp - older_ns)
+    calls = _steps(monkeypatch, "transcribe", "voices_apply")
+    runs = _merge_and_turns_failing_a_chunk(monkeypatch, lambda: write(after, stamp))
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert runs == [mic.with_suffix(".merged.json")]
+    return [name for name, _args in calls]
+
+
+def test_call_sweep_runs_voices_apply_on_a_done_merge_newer_than_its_speakers_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A call-finish that ended between its merge and its turns leaves the file of the merge before.
+    steps = _steps_of_a_retry(tmp_path, monkeypatch, "[1]", "[1]", older_ns=1)
+
+    assert steps == ["voices_apply"]
+
+
 def test_call_sweep_runs_a_failed_speaker_pass_once_a_sweep_on_a_call_two_receipts_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
