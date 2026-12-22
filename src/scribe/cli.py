@@ -5239,7 +5239,8 @@ def _turns_and_voices(mic_path: Path, *, just_merged: bool = False, **given: obj
 def _failed_chunks_of(merged: Path) -> list[object]:
     """Return the failed chunks the last speaker pass over `merged` listed.
 
-    A speakers file older than `merged` is of an earlier merge, so it lists none of this one's.
+    A speakers file older than `merged` is of an earlier merge, and one beside turns rendered from
+    another merge is of that one, so neither lists this one's.
     """
     from scribe import call_sweep  # noqa: PLC0415  # imported only by the call commands
 
@@ -5250,6 +5251,9 @@ def _failed_chunks_of(merged: Path) -> list[object]:
     except OSError:
         return []
     failed = call_sweep.failed_chunks(speakers)
+    # A render of an earlier merge can end after this merge, so its list can be the newer file.
+    if failed and call_sweep.rendered_from_another(merged):
+        return []
     # turns lists whole numbers; a true or 1.0 it never wrote would equal the 1 of its next list.
     return failed if all(type(chunk) is int for chunk in failed) else []
 

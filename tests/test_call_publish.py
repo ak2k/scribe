@@ -6066,6 +6066,49 @@ def test_call_sweep_renders_again_a_redone_mic_whose_old_merge_was_rendered_afte
     assert len(transcribed) == 4
 
 
+@pytest.mark.parametrize("old_mic", ["another", "same"])
+def test_call_sweep_runs_voices_apply_on_a_new_merge_after_a_late_failed_pass_of_the_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old_mic: Literal["another", "same"]
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    merged = mic.with_suffix(".merged.json")
+    old = merged.read_bytes()
+    applied = _steps(monkeypatch, "voices_apply")
+
+    def refuses(input_path: Path) -> None:
+        raise typer.Exit(2)
+
+    def fails_a_chunk(input_path: Path) -> None:
+        flags = ["--no-llm-speakers", "--no-audio-speakers"]
+        rendered = CliRunner().invoke(app, ["turns", str(input_path), *flags])
+        assert rendered.exit_code == 0, rendered.output
+        input_path.with_suffix(".speakers.json").write_text('{"chunks_failed": [1]}')
+
+    def applied_after_a_sweep() -> int:
+        swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+        assert swept.exit_code == 0, swept.output
+        return len(applied)
+
+    monkeypatch.setattr(scribe_cli, "turns", refuses)
+    assert applied_after_a_sweep() == 0
+    # A render of the old merge, started before the new merge, writes its outputs after it.
+    new, stamp = merged.read_bytes(), merged.stat().st_mtime_ns
+    merged.write_bytes(old if old_mic == "another" else new.replace(b"CORRECTED", b"ORIGINAL"))
+    fails_a_chunk(merged)
+    merged.write_bytes(new)
+    os.utime(merged, ns=(stamp, stamp))
+    monkeypatch.setattr(scribe_cli, "turns", fails_a_chunk)
+
+    assert applied_after_a_sweep() == 1
+    assert "CORRECTED" in mic.with_suffix(".merged.md").read_text()
+    # The list is now of a pass over the new merge, and the next one is the same.
+    assert applied_after_a_sweep() == 1
+
+
 @pytest.mark.parametrize("after", ["merge-dated-ahead", "turns-json-renamed", "markdown-unwritten"])
 def test_call_sweep_judges_the_markdown_of_a_redone_mic_by_the_turns_json_written_with_it(
     tmp_path: Path,

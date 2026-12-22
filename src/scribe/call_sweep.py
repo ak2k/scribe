@@ -268,6 +268,18 @@ def _rendered_from(output: Path, merged: Path, built: str) -> bool:
     return not _newer(merged, output)
 
 
+def rendered_from_another(merged: Path) -> bool:
+    """Say whether the `.turns.json` beside `merged` was rendered from another merge.
+
+    turns copies the words and tracks of its merge into that file. When either file is absent or
+    not a transcript, this is not known and the answer is no.
+    """
+    source, rendered = _transcript(merged), _transcript(merged.with_suffix(".turns.json"))
+    if source is None or rendered is None:
+        return False
+    return (rendered.words, rendered.tracks) != (source.words, source.tracks)
+
+
 def _transcript(path: Path) -> Transcript | None:
     try:
         return Transcript.model_validate_json(_read_file(path))
