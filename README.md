@@ -553,6 +553,8 @@ not count as done, whatever its modification time, so a render of an earlier mer
 that lands late is rendered again. A hand edit that keeps the line of the current
 merge counts as it did before. A `.merged.md` without the line, such as one
 `voices apply` rewrote, counts by the rules above.
+A list beside a `.merged.md` whose merge line names another file is of that
+earlier merge, not one the speaker pass had listed on this `.merged.json`.
 A call whose `.merged.json`, `.merged.md` or
 `.merged.turns.json` is the same file as its mic or app stem (a hard link or symlink) runs
 no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
