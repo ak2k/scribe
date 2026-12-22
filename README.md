@@ -183,7 +183,7 @@ included, prints one line to stderr naming the setting and exits 2. With the
 library set, bare `scribe voices` prints the group help and exits 0. Only
 `call-finish` and `call-sweep` read the setting besides: with it set, each runs
 `scribe voices apply` on a call's `.merged.turns.json` after its turns step,
-except after a retry that recovers no chunk (below), and a
+except after a retry that recovers no chunk (below), if it fails no other chunk, and a
 failure of that step never changes the exit code: an error voices apply reports
 prints its own `scribe: <cause>` line to stderr, and any other failure, a bad
 setting included, prints one line, `scribe: voices: <cause>`. The step holds
@@ -543,7 +543,8 @@ sweep runs `turns` on it again within the same 7 days.
 When the speaker pass had listed failed chunks on this `.merged.json` and the new
 run lists the same `chunks_failed`, the run recovered no chunk and no voices
 apply follows it: `turns` still writes the names the call's `.voices.json` holds
-when that file fits the new turns.
+when that file fits the new turns. When the two lists differ, voices apply follows
+the run, even one that recovers no chunk and fails another.
 A call whose `.merged.json`, `.merged.md` or
 `.merged.turns.json` is the same file as its mic or app stem (a hard link or symlink) runs
 no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to
