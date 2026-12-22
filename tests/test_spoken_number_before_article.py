@@ -15,3 +15,7 @@ def test_a_lone_article_after_a_scale_word_adds_nothing_to_the_number() -> None:
         ("two million a thousand", "2,001,000"),
     ]
     assert [verify_numbers(b, a) for b, a in rows] == [NumberDiff(checked=1)] * len(rows)
+
+
+def test_a_lone_article_after_billion_adds_nothing_to_the_number() -> None:
+    assert verify_numbers("three billion a year", "3 billion a year") == NumberDiff(checked=1)
