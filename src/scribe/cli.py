@@ -5517,7 +5517,8 @@ def call_sweep_command(
     merged.json and no done merged.md, turns runs on that merged.json, and renders again the
     srt and vtt captions that are beside it, then voices apply on its
     turns when SCRIBE_VOICES_DIR is set. A retry of the speaker pass that recovers no chunk runs
-    no voices apply. One that fails another chunk as well runs it.
+    no voices apply. One that fails another chunk as well runs it, unless every chunk failed:
+    turns then exits 4.
     A call whose merged.json, merged.md or
     merged.turns.json is the same file as its mic or app stem runs no step: one stderr line says
     "<output> is MIC" (or "is APP"). After a

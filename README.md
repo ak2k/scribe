@@ -543,8 +543,9 @@ sweep runs `turns` on it again within the same 7 days.
 When the speaker pass had listed failed chunks on this `.merged.json` and the new
 run lists the same `chunks_failed`, the run recovered no chunk and no voices
 apply follows it: `turns` still writes the names the call's `.voices.json` holds
-when that file fits the new turns. When the two lists differ, voices apply follows
-the run, even one that recovers no chunk and fails another.
+when that file fits the new turns. When the two lists differ and `turns` exits 0,
+voices apply follows the run, even one that recovers no chunk and fails another.
+`turns` exits 4 when every chunk failed.
 A call whose `.merged.json`, `.merged.md` or
 `.merged.turns.json` is the same file as its mic or app stem (a hard link or symlink) runs
 no step: the sweep writes `scribe: call-sweep: <output> is MIC` (or `APP`) to

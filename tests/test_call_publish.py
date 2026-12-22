@@ -4694,12 +4694,18 @@ def test_call_sweep_runs_voices_apply_on_a_new_merge_no_newer_than_a_speakers_fi
 
 
 def _steps_of_a_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, after: str, *, older_ns: int = 0
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    after: str,
+    *,
+    older_ns: int = 0,
+    turns_exit: int = 0,
 ) -> list[str]:
     """Sweep a merged call whose speakers file lists `before`, and whose retry lists `after`.
 
-    Both are JSON. The file with `before` is `older_ns` older than the merge. Return the steps
-    the sweep ran besides turns.
+    Both are JSON. The file with `before` is `older_ns` older than the merge, and the retry
+    exits `turns_exit`. Return the steps the sweep ran besides turns.
     """
     rec, out = tmp_path / "rec", tmp_path / "Calls"
     out.mkdir()
@@ -4715,9 +4721,14 @@ def _steps_of_a_retry(
         speakers.write_text(f'{{"chunks_failed": {chunks}}}')
         os.utime(speakers, ns=(mtime_ns, mtime_ns))
 
+    def end_retry() -> None:
+        write(after, stamp)
+        if turns_exit:
+            raise typer.Exit(turns_exit)
+
     write(before, stamp - older_ns)
     calls = _steps(monkeypatch, "transcribe", "voices_apply")
-    runs = _merge_and_turns_failing_a_chunk(monkeypatch, lambda: write(after, stamp))
+    runs = _merge_and_turns_failing_a_chunk(monkeypatch, end_retry)
 
     swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
 
@@ -4746,6 +4757,13 @@ def test_call_sweep_runs_voices_apply_after_a_current_speakers_file_that_lists_n
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert _steps_of_a_retry(tmp_path, monkeypatch, "[1]", "[]") == ["voices_apply"]
+
+
+def test_call_sweep_runs_no_voices_apply_after_a_speaker_pass_that_fails_every_chunk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # turns exits 4 when no chunk of the pass succeeded.
+    assert _steps_of_a_retry(tmp_path, monkeypatch, "[1]", "[0, 1, 2]", turns_exit=4) == []
 
 
 def test_call_sweep_runs_a_failed_speaker_pass_once_a_sweep_on_a_call_two_receipts_name(
@@ -4862,12 +4880,13 @@ def test_the_readme_and_help_say_a_retry_that_fails_another_chunk_as_well_runs_v
 
     assert "after a retry that recovers no chunk (below), if it fails no other chunk, and" in text
     assert (
-        "When the two lists differ, voices apply follows the run, even one that recovers no chunk "
-        "and fails another."
+        "When the two lists differ and `turns` exits 0, voices apply follows the run, even one "
+        "that recovers no chunk and fails another. `turns` exits 4 when every chunk failed."
     ) in text
     help_text = " ".join((scribe_cli.call_sweep_command.__doc__ or "").split())
     assert (
-        "recovers no chunk runs no voices apply. One that fails another chunk as well runs it."
+        "recovers no chunk runs no voices apply. One that fails another chunk as well runs it, "
+        "unless every chunk failed: turns then exits 4."
     ) in help_text
 
 
