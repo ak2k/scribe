@@ -4742,6 +4742,12 @@ def test_call_sweep_runs_voices_apply_after_a_speakers_file_whose_chunk_only_equ
     assert _steps_of_a_retry(tmp_path, monkeypatch, before, "[1]") == ["voices_apply"]
 
 
+def test_call_sweep_runs_voices_apply_after_a_current_speakers_file_that_lists_no_failed_chunk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _steps_of_a_retry(tmp_path, monkeypatch, "[1]", "[]") == ["voices_apply"]
+
+
 def test_call_sweep_runs_a_failed_speaker_pass_once_a_sweep_on_a_call_two_receipts_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
