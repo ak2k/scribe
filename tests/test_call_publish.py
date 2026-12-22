@@ -4588,6 +4588,55 @@ def test_call_sweep_runs_no_voices_apply_after_a_speaker_pass_that_recovers_no_c
     ]
 
 
+def test_call_sweep_runs_voices_apply_on_a_call_merged_again_whose_pass_fails_the_same_chunk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    # Left by a failed pass on a merge since removed: its chunks are not this merge's.
+    speakers = mic.with_suffix(".merged.speakers.json")
+    speakers.write_text(json.dumps({"chunks_failed": [1]}))
+    calls = _steps(monkeypatch, "transcribe", "voices_apply")
+    runs = _merge_and_turns_failing_a_chunk(monkeypatch)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert runs == [mic.with_suffix(".merged.json")]
+    assert [args["turns_path"] for name, args in calls if name == "voices_apply"] == [
+        mic.with_suffix(".merged.turns.json")
+    ]
+
+
+def test_call_sweep_runs_voices_apply_after_a_speaker_pass_that_recovers_one_of_two_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    (tmp_path / "library").mkdir()
+    monkeypatch.setenv("SCRIBE_VOICES_DIR", str(tmp_path / "library"))
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, _far = publish(*recorded(rec), out, run=ffprobe())
+    stamp = time.time_ns() + 10**9
+    _write_failed_pass(mic.with_suffix(".merged.json"), stamp)
+    speakers = mic.with_suffix(".merged.speakers.json")
+    speakers.write_text(json.dumps({"chunks_failed": [0, 1]}))
+    os.utime(speakers, ns=(stamp, stamp))
+    calls = _steps(monkeypatch, "transcribe", "voices_apply")
+    # The retry fails chunk 1 alone.
+    runs = _merge_and_turns_failing_a_chunk(monkeypatch)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert len(runs) == 1
+    assert [args["turns_path"] for _name, args in calls] == [mic.with_suffix(".merged.turns.json")]
+
+
 def test_call_sweep_runs_a_failed_speaker_pass_once_a_sweep_on_a_call_two_receipts_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
