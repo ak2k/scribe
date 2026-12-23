@@ -168,7 +168,8 @@ def _below_thousand(words: list[_Word], index: int) -> tuple[int, int] | None:
         return value, index
     value, index = value * _HUNDRED, index + 1
     rest = _after_and(words, index)
-    if rest is not None and rest[0] > 0:
+    # A tail followed by "hundred" opens the next number ("four hundred and five hundred").
+    if rest is not None and rest[0] > 0 and _at(words, rest[1]) != "hundred":
         return value + rest[0], rest[1]
     return value, index
 
