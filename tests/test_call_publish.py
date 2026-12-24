@@ -6410,8 +6410,9 @@ def test_the_readme_says_call_sweep_renders_again_a_markdown_of_another_merge() 
         "`.merged.md` whose line names a file other than the `.merged.json` there now does not "
         "count as done, whatever its modification time, so a render of an earlier merge that "
         "lands late is rendered again. A hand edit that keeps the line of the current merge "
-        "counts as it did before. A `.merged.md` without the line, such as one `voices apply` "
-        "rewrote, counts by the rules above."
+        "counts as it did before. The `voices apply`, `voices name` and `voices forget` "
+        "commands keep that line in a markdown they rewrite. A `.merged.md` without the line, "
+        "such as an older one or one whose line was removed by hand, counts by the rules above."
     ) in readme
 
 
@@ -6530,6 +6531,43 @@ def test_call_sweep_writes_the_captions_a_failed_write_left_uncorrected(
 
     assert again.exit_code == 0, again.output
     assert ["CORRECTED" in caption.read_text() for caption in captions] == [True, True]
+    assert len(transcribed) == paid
+
+
+def test_call_sweep_writes_the_outputs_a_failed_write_left_beside_a_markdown_of_the_old_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_turns = scribe_cli.turns
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    markdown = mic.with_suffix(".merged.md")
+    caption = mic.with_suffix(".merged.srt")
+    # What voices apply leaves: the old words under the line of the merge they render.
+    markdown.write_text(_merge_stamp(mic.with_suffix(".merged.json").read_bytes()) + "ORIGINAL")
+    caption.write_text("ORIGINAL")
+    later = mic.stat().st_mtime_ns + 10**9
+    os.utime(markdown, ns=(later, later))
+    failures = [OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))]
+
+    def full_disk_once(built: Transcript) -> str:
+        if failures:
+            raise failures.pop()
+        return to_srt(built)
+
+    monkeypatch.setattr(scribe_cli, "turns", real_turns)
+    monkeypatch.setattr(scribe_cli, "to_srt", full_disk_once)
+
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert failures == [], first.output
+    assert "No space left on device" in first.output
+    paid = len(transcribed)
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert ["CORRECTED" in output.read_text() for output in (markdown, caption)] == [True, True]
     assert len(transcribed) == paid
 
 

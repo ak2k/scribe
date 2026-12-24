@@ -180,7 +180,7 @@ from scribe.voices import (
     write_once,
 )
 from scribe.vote import first_decrease, vote_transcripts
-from scribe.writers import merge_stamp, to_markdown, to_srt, to_vtt
+from scribe.writers import MERGE_STAMP_LINE, merge_stamp, to_markdown, to_srt, to_vtt
 from scribe.xai_stt import (
     DEFAULT_MODEL,
     DEFAULT_VAD_THRESHOLD,
@@ -3700,6 +3700,9 @@ def voices_apply(
             )
             for label in writes:
                 _refuse_special(label, outputs[label])
+            if writes:
+                stamp = _merge_line_of(outputs["the markdown"])
+                writes["the markdown"] = stamp + writes["the markdown"]
             _rewrite_voices(target, decided)
             for label, text in writes.items():
                 # A link made during the write before would take this one.
@@ -3770,6 +3773,19 @@ def _refuse_special(label: str, path: Path) -> None:
         return
     if not stat.S_ISREG(mode):
         raise InputValidationError(f"cannot write {label} {path}: not a regular file")
+
+
+def _merge_line_of(markdown: Path) -> str:
+    """Return the first merge stamp `markdown` holds, or "" when it holds none or does not read.
+
+    Never computed from the `.merged.json` there now: that can be of a later merge than the one
+    the markdown renders, and call-sweep tells the two apart by this line.
+    """
+    try:
+        found = MERGE_STAMP_LINE.search(read_regular_bytes(markdown, "the markdown"))
+    except InputValidationError:
+        return ""
+    return "" if found is None else merge_stamp(found[1].decode())
 
 
 def _read_voices(path: Path) -> VoicesFile:
@@ -4131,7 +4147,7 @@ def _write_corrected(
     shown = _corrected_turns(loaded, stored, current)
     # The markdown first, in apply's order.
     writes = {
-        "the markdown": to_markdown(shown),
+        "the markdown": _merge_line_of(outputs["the markdown"]) + to_markdown(shown),
         "turns.json": shown.model_dump_json(indent=2) + "\n",
     }
     for key, text in writes.items():
@@ -4391,7 +4407,7 @@ def _unrendered(
     return (
         kept.model_copy(update={"turns_fingerprint": fingerprint}),
         {
-            outputs["the markdown"]: to_markdown(shown),
+            outputs["the markdown"]: _merge_line_of(outputs["the markdown"]) + to_markdown(shown),
             turns_path: shown.model_dump_json(indent=2) + "\n",
         },
         check,
