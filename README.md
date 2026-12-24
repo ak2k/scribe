@@ -553,8 +553,10 @@ The `.merged.md` that `turns` renders from a call's `.merged.json` opens with a
 `.merged.md` whose line names a file other than the `.merged.json` there now does
 not count as done, whatever its modification time, so a render of an earlier merge
 that lands late is rendered again. A hand edit that keeps the line of the current
-merge counts as it did before. A `.merged.md` without the line, such as one
-`voices apply` rewrote, counts by the rules above.
+merge counts as it did before. The `voices apply`, `voices name` and
+`voices forget` commands keep that line in a markdown they rewrite. A `.merged.md`
+without the line, such as an older one or one whose line was removed by hand,
+counts by the rules above.
 A list beside a `.merged.md` whose merge line names another file is of that
 earlier merge, not one the speaker pass had listed on this `.merged.json`.
 A call whose `.merged.json`, `.merged.md` or
