@@ -4,7 +4,7 @@ import os
 import string
 import unicodedata
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from hypothesis import assume, given
@@ -24,9 +24,6 @@ from scribe.vocab import (
     parse_terms,
     snap,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 TERMS = ["herdr", "kbx25", "VoiceInk", "MacWhisper", "modules/darwin/base.nix"]
 
@@ -436,3 +433,42 @@ def test_an_alias_matches_its_heard_words_in_any_case_and_runs_before_snapping(
     vocab = Vocab(terms=("zq-ui",), aliases=(Alias(heard=" ".join(heard), written="zq"),))
 
     assert deliver([*said, "ui"], vocab)[0] == ["zq-ui"]
+
+
+def test_snapping_respells_the_possessive_of_an_identifier() -> None:
+    vocab = Vocab(terms=("VoiceInk", "deploy-targets.nix"), aliases=())
+
+    for mark in ("'", "\u2019"):
+        heard = f"open voice ink{mark}s settings and deploy targets.nix{mark}s hosts"
+        expected = f"open VoiceInk{mark}s settings and deploy-targets.nix{mark}s hosts"
+        assert _deliver(heard, vocab) == expected
+    # A plain plural is another word, not the term.
+    assert _deliver("two voice inks", vocab) == "two voice inks"
+
+
+def test_a_possessive_snap_keeps_the_rest_as_heard() -> None:
+    vocab = Vocab(terms=("VoiceInk", "kube-ctl"), aliases=())
+    words = ["my", "kube", "ctl's,", "and", "voice", "ink", "'s"]
+
+    delivered, edits = deliver(words, vocab)
+
+    # The possessive is attached to its word; one heard apart stays apart.
+    assert " ".join(delivered) == "my kube-ctl's, and VoiceInk 's"
+    assert edits == [
+        Edit(rule="snap", before="kube ctl's,", after="kube-ctl's,"),
+        Edit(rule="snap", before="voice ink", after="VoiceInk"),
+    ]
+    # A term that itself ends in a possessive is matched whole first.
+    longer = Vocab(terms=("VoiceInk", "Voice-Ink's"), aliases=())
+    assert _deliver("voice ink's", longer) == "Voice-Ink's"
+    # A run already spelled as a term keeps its spelling.
+    assert deliver(["VoiceInk's"], vocab) == (["VoiceInk's"], [])
+
+
+def test_the_readme_says_a_possessive_is_kept() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        'A possessive "\'s" on the run is kept: "voice ink\'s" becomes "VoiceInk\'s", '
+        "with the apostrophe as it was heard."
+    ) in " ".join(readme.split())
