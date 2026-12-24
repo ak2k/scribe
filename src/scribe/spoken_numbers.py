@@ -290,9 +290,25 @@ def _year(words: list[_Word], index: int) -> tuple[str, int] | None:
     return None if second is None else (f"{century}{second[0]:02d}", second[1])
 
 
+def _before_basis_points(words: list[_Word], index: int) -> bool:
+    return _at(words, index) == "basis" and _at(words, index + 1) in ("point", "points")
+
+
+def _basis_points(words: list[_Word], index: int) -> tuple[str, int] | None:
+    """Read the "one fifty" before "basis points" at `index` as one number of hundreds."""
+    hundreds = _UNITS.get(_at(words, index))
+    if not hundreds:
+        return None
+    rest = _second_half(words, index + 1)
+    if rest is None or not _before_basis_points(words, rest[1]):
+        return None
+    return str(hundreds * _HUNDRED + rest[0]), rest[1]
+
+
 def _is_range(words: list[_Word], index: int, end: int) -> bool:
     """Whether the pair read from `index` to `end` is a range before a unit; an "oh" keeps it."""
-    return _at(words, end) in _UNIT_WORDS and all(word.text != "oh" for word in words[index:end])
+    before_unit = _at(words, end) in _UNIT_WORDS or _before_basis_points(words, end)
+    return before_unit and all(word.text != "oh" for word in words[index:end])
 
 
 def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
@@ -371,6 +387,11 @@ def _replacements(
             found.append((words[year_index].start, words[end - 1].end, year))
             index = last_end = end
             continue
+        amount = _basis_points(words, index)
+        if amount is not None:
+            found.append((words[index].start, words[amount[1] - 1].end, amount[0]))
+            index = last_end = amount[1]
+            continue
         paired = _clock(words, index) or _year(words, index)
         # A range ("ten fifteen minutes") is left to the cardinal path.
         if paired is not None and not _is_range(words, index, paired[1]):
@@ -415,6 +436,11 @@ def digitize(text: str) -> str:
     ("ten fifteen minutes" becomes "10 15 minutes"), not a clock time or a
     year, unless the pair holds an "oh" ("six oh five minutes" stays "6:05
     minutes").
+    Directly before "basis point" or "basis points" a pair is never a clock
+    time or a year: after a first word of one to nine it is one number of
+    hundreds ("one fifty basis points" becomes "150 basis points"), and after
+    ten or more it is a range ("ten fifteen basis points" becomes "10 15 basis
+    points") unless it holds an "oh".
     A "minus" or "negative" stays a word ("minus five" is "minus 5"); the
     number check decides whether it is a sign.
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
