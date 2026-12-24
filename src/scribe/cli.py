@@ -1807,12 +1807,13 @@ def _write_turn_artifacts(
     try:
         if Format.json in formats:
             put(Format.json, built.model_dump_json(indent=2) + "\n")
-        if Format.md in formats:
-            put(Format.md, stamp + to_markdown(built))
         if Format.srt in formats:
             put(Format.srt, to_srt(built))
         if Format.vtt in formats:
             put(Format.vtt, to_vtt(built))
+        # After the captions: call-sweep reads it as done, so a failed caption write is retried.
+        if Format.md in formats:
+            put(Format.md, stamp + to_markdown(built))
         if relabeled is not None:
             put(
                 _SPEAKERS_SIDECAR,
