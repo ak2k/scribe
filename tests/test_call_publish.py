@@ -43,7 +43,7 @@ from scribe.errors import (
 )
 from scribe.pick import ChunkPick, Picking
 from scribe.schema import Engine, Source, Transcript, Word
-from scribe.writers import to_markdown
+from scribe.writers import to_markdown, to_srt, to_vtt
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator, Sequence
@@ -6497,6 +6497,75 @@ def test_call_sweep_renders_the_captions_of_a_redone_merge_whose_turns_failed(
     assert (
         "turns runs on that merged.json, and renders again the srt and vtt captions that are"
         " beside it" in sweep
+    )
+
+
+def test_call_sweep_writes_the_captions_a_failed_write_left_uncorrected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_turns = scribe_cli.turns
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    captions = [mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")]
+    for caption in captions:
+        caption.write_text("ORIGINAL")
+    failures = [OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))]
+
+    def full_disk_once(built: Transcript) -> str:
+        if failures:
+            raise failures.pop()
+        return to_srt(built)
+
+    monkeypatch.setattr(scribe_cli, "turns", real_turns)
+    monkeypatch.setattr(scribe_cli, "to_srt", full_disk_once)
+
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert failures == [], first.output
+    assert "No space left on device" in first.output
+    paid = len(transcribed)
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert ["CORRECTED" in caption.read_text() for caption in captions] == [True, True]
+    assert len(transcribed) == paid
+
+
+def test_call_sweep_writes_the_vtt_a_failed_write_left_uncorrected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_turns = scribe_cli.turns
+    said: dict[str, str] = {}
+    rec, out, mic, transcribed = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    caption = mic.with_suffix(".merged.vtt")
+    caption.write_text("ORIGINAL")
+    failures = [OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))]
+
+    def full_disk_once(built: Transcript) -> str:
+        if failures:
+            raise failures.pop()
+        return to_vtt(built)
+
+    monkeypatch.setattr(scribe_cli, "turns", real_turns)
+    monkeypatch.setattr(scribe_cli, "to_vtt", full_disk_once)
+
+    first = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert failures == [], first.output
+    paid = len(transcribed)
+
+    again = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert again.exit_code == 0, again.output
+    assert "CORRECTED" in caption.read_text()
+    assert len(transcribed) == paid
+    readme = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
+    assert (
+        "`turns` writes its markdown after the captions, so a caption it fails to write leaves"
+        " the call undone and the next sweep renders it again." in readme
     )
 
 
