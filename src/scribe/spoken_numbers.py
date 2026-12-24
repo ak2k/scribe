@@ -384,6 +384,9 @@ def digitize(text: str) -> str:
     token), and a year spoken in halves ("twenty twenty-six" becomes "2026").
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
+    Only a number below 100 right before a year spoken in halves is read so,
+    with no punctuation from the month to the year: "May one two thousand six"
+    becomes "May one 2006".
     A "minus" or "negative" stays a word ("minus five" is "minus 5"); the
     number check decides whether it is a sign.
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone

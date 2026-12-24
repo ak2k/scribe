@@ -35,3 +35,19 @@ def test_a_day_between_a_month_and_a_spoken_year_is_a_day() -> None:
         '"one" included: "May six twenty twenty six" becomes "May 6 2026".'
     )
     assert stated in " ".join((digitize.__doc__ or "").split())
+
+
+def test_the_docstring_limits_the_day_to_a_year_spoken_in_halves() -> None:
+    rows = [
+        ("May one two thousand six", "May one 2006"),
+        ("May one nineteen hundred", "May one 1900"),
+        ("May one, twenty twenty six", "May one, 2026"),
+        ("May one hundred twenty twenty six", "May 120 26"),
+    ]
+    assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]
+    stated = (
+        "Only a number below 100 right before a year spoken in halves is read so, "
+        'with no punctuation from the month to the year: "May one two thousand six" '
+        'becomes "May one 2006".'
+    )
+    assert stated in " ".join((digitize.__doc__ or "").split())
