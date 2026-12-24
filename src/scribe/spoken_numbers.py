@@ -92,6 +92,22 @@ _ARTICLES = frozenset({"a", "an"})
 # hundred"), not a separate 100.
 _QUANTIFIERS = frozenset({"couple", "few", "several"})
 _SIGNS = frozenset({"minus", "negative"})
+# Two numbers directly before one of these are a range. "second" is also an
+# ordinal, and a year can precede "day", "week", "month" or "year".
+_UNIT_WORDS = frozenset(
+    {
+        "seconds",
+        "minute",
+        "minutes",
+        "hour",
+        "hours",
+        "days",
+        "weeks",
+        "months",
+        "years",
+        "percent",
+    }
+)
 _LAST_HOUR = 12
 _FIRST_MINUTE = 10
 _LAST_MINUTE = 59
@@ -274,6 +290,11 @@ def _year(words: list[_Word], index: int) -> tuple[str, int] | None:
     return None if second is None else (f"{century}{second[0]:02d}", second[1])
 
 
+def _is_range(words: list[_Word], index: int, end: int) -> bool:
+    """Whether the pair read from `index` to `end` is a range before a unit; an "oh" keeps it."""
+    return _at(words, end) in _UNIT_WORDS and all(word.text != "oh" for word in words[index:end])
+
+
 def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
     """Read the day and spoken year after a month name, as "six twenty twenty six".
 
@@ -285,7 +306,9 @@ def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
     if day is None or _at(words, day[1]) not in _DATE_CENTURIES:
         return None
     year = _year(words, day[1])
-    return None if year is None else (day[0], day[1], *year)
+    if year is None or _is_range(words, day[1], year[1]):
+        return None
+    return (day[0], day[1], *year)
 
 
 def _is_ordinal_after(words: list[_Word], index: int) -> bool:
@@ -349,7 +372,8 @@ def _replacements(
             index = last_end = end
             continue
         paired = _clock(words, index) or _year(words, index)
-        if paired is not None:
+        # A range ("ten fifteen minutes") is left to the cardinal path.
+        if paired is not None and not _is_range(words, index, paired[1]):
             found.append((words[index].start, words[paired[1] - 1].end, paired[0]))
             index = last_end = paired[1]
             continue
@@ -387,6 +411,10 @@ def digitize(text: str) -> str:
     Only a number below 100 right before a year spoken in halves is read so,
     with no punctuation from the month to the year: "May one two thousand six"
     becomes "May one 2006".
+    Two numbers directly before a unit of time or "percent" are a range
+    ("ten fifteen minutes" becomes "10 15 minutes"), not a clock time or a
+    year, unless the pair holds an "oh" ("six oh five minutes" stays "6:05
+    minutes").
     A "minus" or "negative" stays a word ("minus five" is "minus 5"); the
     number check decides whether it is a sign.
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
