@@ -99,6 +99,25 @@ _LAST_MINUTE = 59
 # to the clock ("twelve fifteen" is far more often 12:15 than the year 1215),
 # and one past twenty is a range ("fifty fifty", "forty five fifty"), not a year.
 _CENTURIES = {word: value for word, value in _TEENS.items() if value > _LAST_HOUR} | {"twenty": 20}
+_MONTHS = frozenset(
+    {
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    }
+)
+# A number after a month name is a day only before a year of the 1900s or 2000s,
+# so a run of small numbers after the verb "may" or "march" stays a clock time.
+_DATE_CENTURIES = frozenset({"nineteen", "twenty"})
 
 _WORD = re.compile(r"[A-Za-z]+")
 # Words join into one number across spaces or one hyphen ("forty-two"), never
@@ -255,6 +274,20 @@ def _year(words: list[_Word], index: int) -> tuple[str, int] | None:
     return None if second is None else (f"{century}{second[0]:02d}", second[1])
 
 
+def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
+    """Read the day and spoken year after a month name, as "six twenty twenty six".
+
+    Returns the day, the index where the year starts, the year and the index after it.
+    """
+    if index == 0 or words[index - 1].text not in _MONTHS:
+        return None
+    day = _tens_part(words, index)
+    if day is None or _at(words, day[1]) not in _DATE_CENTURIES:
+        return None
+    year = _year(words, day[1])
+    return None if year is None else (day[0], day[1], *year)
+
+
 def _is_ordinal_after(words: list[_Word], index: int) -> bool:
     """Whether an ordinal word after the number that ends before `index` is that number's tail.
 
@@ -308,6 +341,13 @@ def _replacements(
     index = 0
     last_end = 0 if after_number else -1
     while index < len(words):
+        dated = _date(words, index)
+        if dated is not None:
+            day, year_index, year, end = dated
+            found.append((words[index].start, words[year_index - 1].end, str(day)))
+            found.append((words[year_index].start, words[end - 1].end, year))
+            index = last_end = end
+            continue
         paired = _clock(words, index) or _year(words, index)
         if paired is not None:
             found.append((words[index].start, words[paired[1] - 1].end, paired[0]))
@@ -342,6 +382,8 @@ def digitize(text: str) -> str:
     Counted: "zero", "two" through "nine" on their own ("six PM"), any larger
     cardinal or decimal, a clock time ("six thirty" becomes "6:30", one
     token), and a year spoken in halves ("twenty twenty-six" becomes "2026").
+    Between a month name and a year of the 1900s or 2000s a number is the day,
+    "one" included: "May six twenty twenty six" becomes "May 6 2026".
     A "minus" or "negative" stays a word ("minus five" is "minus 5"); the
     number check decides whether it is a sign.
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
