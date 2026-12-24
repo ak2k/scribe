@@ -1809,3 +1809,110 @@ def test_names_leave_every_identifier_term_and_its_count_as_extracted(text: str)
         assert name.isascii()
         assert name.isalpha()
         assert name.istitle()
+
+
+def test_a_stop_hook_reads_the_reply_the_transcript_does_not_hold_yet(tmp_path: Path) -> None:
+    # Claude Code writes the transcript behind the conversation and hands Stop the reply itself.
+    prompt: dict[str, object] = {
+        "type": "user",
+        "origin": {"kind": "human"},
+        "timestamp": "2026-10-05T11:00:00Z",
+        "message": {"role": "user", "content": "rename the helper"},
+    }
+    payload = {
+        "session_id": "s1",
+        "hook_event_name": "Stop",
+        "cwd": "/x",
+        "transcript_path": str(_transcript(tmp_path, [prompt])),
+        "last_assistant_message": "Renamed it to `load_sprocket_map`.",
+    }
+    at = datetime(2026, 10, 5, 11, 1, tzinfo=UTC)
+    run_hook(json.dumps(payload).encode(), state=tmp_path, now=at, clock=lambda: at, host="b")
+    assert "load_sprocket_map" in _terms(tmp_path / "terms" / "sessions" / "s1.json")
+
+
+def _replied(*texts: str) -> dict[str, object]:
+    content = [{"type": "text", "text": text} for text in texts]
+    message: dict[str, object] = {"role": "assistant", "content": content}
+    return {"type": "assistant", "message": message}
+
+
+def _called(name: str, **tool_input: object) -> dict[str, object]:
+    content = [{"type": "tool_use", "name": name, "input": tool_input}]
+    message: dict[str, object] = {"role": "assistant", "content": content}
+    return {"type": "assistant", "message": message}
+
+
+def _asked(text: str) -> dict[str, object]:
+    message: dict[str, object] = {"role": "user", "content": text}
+    return {"type": "user", "origin": {"kind": "human"}, "message": message}
+
+
+def _stopped(tmp_path: Path, records: list[dict[str, object]], reply: str) -> list[tuple[str, int]]:
+    """The session's terms and counts after a Stop handed `reply` and then another event."""
+    transcript = _transcript(tmp_path, records)
+    _event(tmp_path, "s1", "Stop", transcript=transcript, last_assistant_message=reply)
+    record_path = tmp_path / "terms" / "sessions" / "s1.json"
+    at_stop = SessionRecord.model_validate_json(record_path.read_text()).terms
+    _event(tmp_path, "s1", "SessionStart", transcript=transcript)
+    after = SessionRecord.model_validate_json(record_path.read_text()).terms
+    counted = [(term.term, term.count) for term in at_stop]
+    assert [(term.term, term.count) for term in after] == counted
+    return counted
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [_asked("go"), _replied("Checked.", "Renamed it to `load_sprocket_map`.\n", " ")],
+        [_replied("Checked.\nRenamed it to `load_sprocket_map`."), _asked("thanks")],
+    ],
+    ids=["last block of the reply", "next prompt already after it"],
+)
+def test_a_reply_the_tail_holds_counts_once(
+    tmp_path: Path, records: list[dict[str, object]]
+) -> None:
+    reply = "Checked.\nRenamed it to `load_sprocket_map`.\n"
+
+    assert _stopped(tmp_path, records, reply) == [("load_sprocket_map", 1)]
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [_replied("Done."), _asked("now rename the helper")],
+        [_replied("Checking.", " ")],
+        [_asked("rename the helper"), _called("Grep", pattern="helper", path=".")],
+    ],
+    ids=["an earlier reply ends this one", "a blank text", "a tool input ends this one"],
+)
+def test_a_reply_the_tail_does_not_hold_is_read(
+    tmp_path: Path, records: list[dict[str, object]]
+) -> None:
+    transcript = _transcript(tmp_path, records)
+    reply = "Renamed it to `load_sprocket_map`. Done."
+
+    _event(tmp_path, "s1", "Stop", transcript=transcript, last_assistant_message=reply)
+
+    assert "load_sprocket_map" in _terms(tmp_path / "terms" / "sessions" / "s1.json")
+
+
+def test_a_stop_failure_hooks_message_is_not_read(tmp_path: Path) -> None:
+    _event(
+        tmp_path,
+        "s1",
+        "StopFailure",
+        transcript=_cli_transcript(tmp_path),
+        last_assistant_message="API Error: see load_sprocket_map",
+    )
+
+    assert _terms(tmp_path / "terms" / "sessions" / "s1.json") == []
+
+
+def test_the_readme_says_a_stop_reads_the_last_reply() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        "A Stop event refreshes a session's terms, its last reply included even when the "
+        "transcript does not hold it yet, without making it more recent."
+    ) in " ".join(readme.split())
