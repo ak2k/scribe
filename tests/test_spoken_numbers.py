@@ -482,6 +482,18 @@ def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     assert sentence in doc
 
 
+def test_a_lone_one_before_and_is_not_counted_without_a_half() -> None:
+    # Only the before side holds "one", so counting it reports a missing 1.
+    rows = [
+        ("one and a few more", "a few more"),
+        ("one and done", "done"),
+    ]
+
+    diffs = [verify_numbers(before, after) for before, after in rows]
+
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], []) for _ in rows]
+
+
 def test_a_decimal_spoken_without_its_zero_is_checked_as_a_decimal() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("up point five percent", "up 5%", ["0.5%"], ["5%"]),
