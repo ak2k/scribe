@@ -167,7 +167,7 @@ def test_a_count_from_a_trillion_up_is_checked_before_an_ordinal_word() -> None:
     assert [verify_numbers(before, after) for before, after in same] == [
         NumberDiff(checked=1)
     ] * len(same)
-    assert changed == NumberDiff(missing=["2000000000000"], checked=1)
+    assert changed == NumberDiff(missing=["2000000000000"], added=["2000000000"], checked=1)
 
 
 def test_an_amount_is_scaled_exactly_under_any_decimal_precision() -> None:
