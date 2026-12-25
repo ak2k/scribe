@@ -190,8 +190,8 @@ class _Transcript:
     # Every operator prompt in the tail, oldest first: where it sits in `texts`, its record's
     # timestamp (taken as UTC when it names no zone) and its text.
     prompts: list[tuple[int, datetime | None, str]] = field(default_factory=list)
-    # Where in `texts` the strings of the assistant's tool calls sit.
-    tool_inputs: set[int] = field(default_factory=set[int])
+    # Where in `texts` the assistant's own texts sit, oldest first.
+    replies: list[int] = field(default_factory=list[int])
     # Oldest first, as the transcript holds them.
     custom_titles: list[str] = field(default_factory=list[str])
     ai_titles: list[str] = field(default_factory=list[str])
@@ -428,7 +428,7 @@ def _strings(value: JsonValue) -> Iterator[str]:
 
 
 def _record_texts(record: _Record) -> list[tuple[str, bool]]:
-    """Each text of `record`, with whether it is a string of a tool call's input."""
+    """Each text of `record`, with whether the assistant said it, not a tool call."""
     if record.type not in {"user", "assistant"} or record.is_meta:
         return []
     # The operator's prompts carry origin kind "human"; task notifications carry
@@ -441,9 +441,9 @@ def _record_texts(record: _Record) -> list[tuple[str, bool]]:
     texts: list[tuple[str, bool]] = []
     for part in content or []:
         if part.type == "text" and part.text is not None:
-            texts.append((part.text, False))
+            texts.append((part.text, record.type == "assistant"))
         elif part.type == "tool_use" and part.tool_input is not None:
-            texts.extend((text, True) for text in _strings(part.tool_input))
+            texts.extend((text, False) for text in _strings(part.tool_input))
     return texts
 
 
@@ -461,9 +461,9 @@ def _read_transcript(lines: list[str]) -> _Transcript:
         when = record.timestamp
         if when is not None and when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
-        for text, is_tool_input in texts:
-            if is_tool_input:
-                found.tool_inputs.add(len(found.texts))
+        for text, is_reply in texts:
+            if is_reply:
+                found.replies.append(len(found.texts))
             found.texts.append((when, text))
         if record.type == "user" and texts:
             found.prompts.append((len(found.texts) - 1, when, texts[-1][0]))
@@ -556,21 +556,19 @@ def _match_prompts(
     return (prompts[own][0] if own is not None else None), held, copies, pending
 
 
-def _holds(found: _Transcript, reply: str) -> bool:
-    """Whether the tail already holds `reply`, the stripped reply a Stop hook was given."""
-    prompts = {index for index, _, _ in found.prompts}
-    last_prompt = max(prompts, default=-1)
-    for index in range(len(found.texts) - 1, -1, -1):
-        text = found.texts[index][1].strip()
-        if not text or index in prompts:
-            continue
-        # The turn's last reply comes after its tool calls.
-        if index in found.tool_inputs:
-            return False
-        # Before a prompt sits this reply or the turn before's, which may be short enough
-        # to end this one ("Done."), so only the whole reply counts there.
-        return text == reply if index < last_prompt else reply.endswith(text)
-    return False
+def _blank_reply(texts: list[tuple[datetime, str]], replies: list[int], reply: str) -> None:
+    """Blank the assistant's newest texts in the tail while they end `reply`.
+
+    Each is a block of `reply` or an earlier reply that ends it ("Done."), and `reply` counts
+    whole either way. A text with a term `reply` lacks ("a_map" before "load_a_map") stays.
+    """
+    terms = set(extract_terms(reply))
+    for index in reversed(replies):
+        when, text = texts[index]
+        if not reply.endswith(text.strip()) or not terms.issuperset(extract_terms(text)):
+            break
+        texts[index] = (when, "")
+        reply = reply.removesuffix(text.strip()).rstrip()
 
 
 def _session_record(
@@ -589,9 +587,11 @@ def _session_record(
     if own is not None:
         texts[own] = (texts[own][0], "")
     # Claude Code writes the transcript behind the conversation, so Stop hands over the
-    # reply itself. On StopFailure the field holds an API error.
-    reply = (hook.last_assistant_message or "").strip()
-    if hook.hook_event_name == "Stop" and not _holds(found, reply):
+    # reply itself, and it counts as the prompt does: the hook's copy, not the tail's. On
+    # StopFailure the field holds an API error.
+    if hook.hook_event_name == "Stop":
+        reply = (hook.last_assistant_message or "").strip()
+        _blank_reply(texts, found.replies, reply)
         texts.append((now, reply))
     texts.append((now, hook.prompt or ""))
     extracted = [extract_terms(text) for _, text in texts]
