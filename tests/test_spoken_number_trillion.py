@@ -101,6 +101,7 @@ def test_an_amount_dropped_before_a_trillion_is_lost() -> None:
         ("$200 million, $2 trillion", "$2 trillion", "$200000000"),
         ("two thousand, two trillion", "two trillion", "2000"),
         ("$2.5B, $2.5T", "$2.5T", "$2500000000"),
+        ("$1.5K, $1.5T", "$1.5T", "$1500"),
         ("$2T, $200T", "$200T", "$2000000000000"),
         ("two billion, two trillion and five", "two trillion and five", "2000000000"),
     ]
