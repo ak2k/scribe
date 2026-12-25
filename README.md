@@ -153,7 +153,8 @@ pass them to xAI as keyterms. It writes under `$XDG_STATE_HOME/scribe`, else
   session contributes only once its transcript shows it is interactive, so a
   new session's terms join from its first prompt rather than from its start,
   and headless (`claude -p`) sessions are left out. A Stop event
-  refreshes a session's terms without making it more recent.
+  refreshes a session's terms, its last reply included even when the transcript
+  does not hold it yet, without making it more recent.
 - `prompts.jsonl`: every prompt you submit, with time, host, session and
   directory. It holds your prompts verbatim; delete it whenever you like. Past
   64 MiB it moves aside to `prompts.jsonl.1`, replacing the older one, so the

@@ -1809,3 +1809,382 @@ def test_names_leave_every_identifier_term_and_its_count_as_extracted(text: str)
         assert name.isascii()
         assert name.isalpha()
         assert name.istitle()
+
+
+def test_a_stop_hook_reads_the_reply_the_transcript_does_not_hold_yet(tmp_path: Path) -> None:
+    # Claude Code writes the transcript behind the conversation and hands Stop the reply itself.
+    prompt: dict[str, object] = {
+        "type": "user",
+        "origin": {"kind": "human"},
+        "timestamp": "2026-10-05T11:00:00Z",
+        "message": {"role": "user", "content": "rename the helper"},
+    }
+    payload = {
+        "session_id": "s1",
+        "hook_event_name": "Stop",
+        "cwd": "/x",
+        "transcript_path": str(_transcript(tmp_path, [prompt])),
+        "last_assistant_message": "Renamed it to `load_sprocket_map`.",
+    }
+    at = datetime(2026, 10, 5, 11, 1, tzinfo=UTC)
+    run_hook(json.dumps(payload).encode(), state=tmp_path, now=at, clock=lambda: at, host="b")
+    assert "load_sprocket_map" in _terms(tmp_path / "terms" / "sessions" / "s1.json")
+
+
+def _replied(*texts: str) -> dict[str, object]:
+    content = [{"type": "text", "text": text} for text in texts]
+    message: dict[str, object] = {"role": "assistant", "content": content}
+    return {"type": "assistant", "message": message}
+
+
+def _called(name: str, **tool_input: object) -> dict[str, object]:
+    content = [{"type": "tool_use", "name": name, "input": tool_input}]
+    message: dict[str, object] = {"role": "assistant", "content": content}
+    return {"type": "assistant", "message": message}
+
+
+def _asked(text: str) -> dict[str, object]:
+    message: dict[str, object] = {"role": "user", "content": text}
+    return {"type": "user", "origin": {"kind": "human"}, "message": message}
+
+
+def _stopped(tmp_path: Path, records: list[dict[str, object]], reply: str) -> list[tuple[str, int]]:
+    """The session's terms and counts after a Stop handed `reply` and then another event."""
+    transcript = _transcript(tmp_path, records)
+    _event(tmp_path, "s1", "Stop", transcript=transcript, last_assistant_message=reply)
+    record_path = tmp_path / "terms" / "sessions" / "s1.json"
+    at_stop = SessionRecord.model_validate_json(record_path.read_text()).terms
+    _event(tmp_path, "s1", "SessionStart", transcript=transcript)
+    after = SessionRecord.model_validate_json(record_path.read_text()).terms
+    counted = [(term.term, term.count) for term in at_stop]
+    assert [(term.term, term.count) for term in after] == counted
+    return counted
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [_asked("go"), _replied("Checked.", "Renamed it to `load_sprocket_map`.\n", " ")],
+        [_replied("Checked.\nRenamed it to `load_sprocket_map`."), _asked("thanks")],
+        [_replied("Renamed it to `load_sprocket_map`.")],
+    ],
+    ids=["last block of the reply", "next prompt already after it", "only its last block"],
+)
+def test_a_reply_the_tail_holds_counts_once(
+    tmp_path: Path, records: list[dict[str, object]]
+) -> None:
+    reply = "Checked.\nRenamed it to `load_sprocket_map`.\n"
+
+    assert _stopped(tmp_path, records, reply) == [("load_sprocket_map", 1)]
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [_replied("Done."), _asked("now rename the helper")],
+        [_replied("Checking.", " ")],
+        [_asked("rename the helper"), _called("Grep", pattern="helper", path=".")],
+    ],
+    ids=["an earlier reply ends this one", "a blank text", "a tool input ends this one"],
+)
+def test_a_reply_the_tail_does_not_hold_is_read(
+    tmp_path: Path, records: list[dict[str, object]]
+) -> None:
+    transcript = _transcript(tmp_path, records)
+    reply = "Renamed it to `load_sprocket_map`. Done."
+
+    _event(tmp_path, "s1", "Stop", transcript=transcript, last_assistant_message=reply)
+
+    assert "load_sprocket_map" in _terms(tmp_path / "terms" / "sessions" / "s1.json")
+
+
+_NOTIFIED: dict[str, object] = {
+    "type": "user",
+    "origin": {"kind": "task-notification"},
+    "message": {"role": "user", "content": "the build ended"},
+}
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        [],
+        [_NOTIFIED],
+        [{"type": "user", "message": {"role": "user", "content": "from a peer"}}],
+        [{"type": "user", "isMeta": True, "message": {"role": "user", "content": "go on"}}],
+        [_called("TaskList")],
+        [_called("Wait", seconds=3)],
+        [_called("Ask", question="")],
+    ],
+    ids=["nothing", "notification", "peer", "meta", "no input", "number input", "empty input"],
+)
+def test_an_earlier_reply_that_ends_this_one_does_not_hide_it(
+    tmp_path: Path, later: list[dict[str, object]]
+) -> None:
+    records = [_asked("rename the helper"), _replied("Done."), *later]
+    reply = "Renamed it to `load_sprocket_map`. Done."
+
+    assert _stopped(tmp_path, records, reply) == [("load_sprocket_map", 1)]
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        [_NOTIFIED],
+        [_asked("thanks")],
+        [_replied("the open file", "thanks") | {"type": "user", "origin": _HUMAN}],
+        [_asked("thanks"), _called("Grep", pattern="helper")],
+        [_asked("thanks"), _replied(" ")],
+    ],
+    ids=["notification", "prompt", "prompt in two parts", "prompt and tool call", "blank text"],
+)
+@pytest.mark.parametrize(
+    "handed",
+    ["Read `gear_map`.\n", "Read `gear_map`.", ""],
+    ids=["both blocks", "both without a separator", "last block"],
+)
+def test_a_reply_of_two_blocks_counts_once_behind_later_records(
+    tmp_path: Path, later: list[dict[str, object]], handed: str
+) -> None:
+    block = "Renamed it to `load_sprocket_map`."
+    records = [_asked("rename the helper"), _replied("Read `gear_map`.", block), *later]
+
+    counted = _stopped(tmp_path, records, handed + block)
+
+    assert sorted(counted) == [("gear_map", 1), ("load_sprocket_map", 1)]
+
+
+@pytest.mark.parametrize(
+    ("earlier", "counted"),
+    [
+        ("sprocket_map", {"load_sprocket_map": 1, "sprocket_map": 1}),
+        ("Read `load_sprocket_map`.", {"load_sprocket_map": 2}),
+    ],
+    ids=["ends a term of this one", "does not end this one"],
+)
+def test_an_earlier_reply_keeps_the_terms_this_one_does_not_repeat(
+    tmp_path: Path, earlier: str, counted: dict[str, int]
+) -> None:
+    transcript = _transcript(tmp_path, [_asked("go"), _replied(earlier), _asked("rename it")])
+    reply = "Renamed it to load_sprocket_map"
+
+    _event(tmp_path, "s1", "Stop", transcript=transcript, last_assistant_message=reply)
+
+    record = (tmp_path / "terms" / "sessions" / "s1.json").read_text()
+    terms = SessionRecord.model_validate_json(record).terms
+    assert {term.term: term.count for term in terms} == counted
+
+
+@pytest.mark.parametrize(
+    ("later", "reply"),
+    [
+        ([], "I've finished. Ask Zorvath."),
+        ([_asked("and now?")], "I've finished.\nAsk Zorvath."),
+        ([_NOTIFIED], "I've finished.\nAsk Zorvath."),
+        ([_called("TaskList")], "I've finished.\nAsk Zorvath."),
+        ([_asked("and now?"), _replied("It works.")], "Ask Zorvath.\nIt works."),
+    ],
+    ids=["nothing", "prompt", "notification", "tool call", "a reply of the next turn"],
+)
+def test_an_earlier_reply_this_one_repeats_still_counts_toward_a_name(
+    tmp_path: Path, later: list[dict[str, object]], reply: str
+) -> None:
+    records = [_asked("who knows this?"), _replied("Ask Zorvath."), *later]
+
+    assert _stopped(tmp_path, records, reply) == [("Zorvath", 2)]
+
+
+@pytest.mark.parametrize("written", [0, 1, 2, 3])
+def test_a_reply_written_in_part_counts_once(tmp_path: Path, written: int) -> None:
+    blocks = ["I asked Zorvath.", "It works.", "Read `gear_map`."]
+    asked = _asked("who knows this?")
+
+    at_stop = _stopped(tmp_path, [asked, _replied(*blocks[:written])], "\n".join(blocks))
+    _event(tmp_path, "s1", "Stop", transcript=_transcript(tmp_path, [asked, _replied(*blocks)]))
+
+    assert at_stop == [("gear_map", 1)]
+    assert _terms(tmp_path / "terms" / "sessions" / "s1.json") == ["gear_map"]
+
+
+@pytest.mark.parametrize("later", [_NOTIFIED, _called("TaskList")], ids=["notified", "tool call"])
+def test_an_earlier_reply_that_begins_this_one_still_counts_toward_a_name(
+    tmp_path: Path, later: dict[str, object]
+) -> None:
+    records = [_asked("who knows this?"), _replied("Ask Zorvath."), later]
+
+    assert _stopped(tmp_path, records, "Ask Zorvath.\nIt works.") == [("Zorvath", 2)]
+
+
+@pytest.mark.parametrize("text", ["sprocket_map", "load_sprocket"], ids=["end", "start"])
+def test_a_text_that_matches_only_part_of_a_word_keeps_its_term(tmp_path: Path, text: str) -> None:
+    transcript = _transcript(tmp_path, [_replied(text)])
+    reply = "load_sprocket_map"
+
+    _event(tmp_path, "s1", "Stop", transcript=transcript, last_assistant_message=reply)
+
+    terms = _terms(tmp_path / "terms" / "sessions" / "s1.json")
+    assert sorted(terms) == sorted([text, reply])
+
+
+def test_a_tool_call_without_a_string_does_not_date_the_text_after_it(tmp_path: Path) -> None:
+    records = [
+        _asked("use first_key, then first_key") | {"timestamp": "2026-10-05T11:00:00Z"},
+        _called("Wait", seconds=3) | {"timestamp": "2026-10-05T11:05:00Z"},
+        _replied("Read `gear_map`."),
+    ]
+
+    _event(tmp_path, "s1", "SessionStart", transcript=_transcript(tmp_path, records))
+
+    # Both terms have the prompt's time, so the one used more often leads.
+    assert _terms(tmp_path / "terms" / "sessions" / "s1.json") == ["first_key", "gear_map"]
+
+
+@pytest.mark.parametrize(
+    ("blocks", "counted"),
+    [
+        (["Checked.", "`sprocket_map` now calls gear_map."], {"sprocket_map": 1, "gear_map": 1}),
+        (["Ask Zorvath.", "Ask Zorvath."], {"Zorvath": 2}),
+    ],
+    ids=["identifiers", "name"],
+)
+@pytest.mark.parametrize("held", [slice(2), slice(1), slice(1, 2)], ids=["both", "first", "last"])
+def test_blocks_joined_without_a_separator_count_as_the_transcript_holds_them(
+    tmp_path: Path, held: slice, blocks: list[str], counted: dict[str, int]
+) -> None:
+    records = [_asked("go"), _replied(*blocks[held])]
+
+    assert dict(_stopped(tmp_path, records, "".join(blocks))) == counted
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        ["Read `gear_map`", "It works.", "Read `gear_map`"],
+        ["Read `gear_map` and `gear_map`.", "It works.", "It works."],
+    ],
+    ids=["first and last", "last two"],
+)
+@pytest.mark.parametrize("written", [0, 1, 2, 3])
+def test_a_reply_that_repeats_a_block_counts_as_the_transcript_will_hold_it(
+    tmp_path: Path, written: int, blocks: list[str]
+) -> None:
+    records = [_asked("go"), _replied(*blocks[:written])]
+
+    assert _stopped(tmp_path, records, "\n".join(blocks)) == [("gear_map", 2)]
+
+
+@pytest.mark.parametrize("later", [[], [_asked("try again")]], ids=["nothing", "prompt"])
+def test_an_earlier_reply_spaced_otherwise_still_counts_toward_a_name(
+    tmp_path: Path, later: list[dict[str, object]]
+) -> None:
+    records = [_asked("go"), _replied("I cannot reach Zorvath."), *later]
+
+    assert _stopped(tmp_path, records, "I can not reach Zorvath.") == [("Zorvath", 2)]
+
+
+@pytest.mark.parametrize(
+    ("said", "reply", "counted"),
+    [
+        ("Tell Zorvath", "Tell Zorvathson about gear_map", {"Zorvath": 2, "gear_map": 1}),
+        ("Tell Zorvath", "Tell Zorvath's friend about gear_map", {"Zorvath": 3, "gear_map": 1}),
+    ],
+    ids=["another word", "possessive"],
+)
+def test_an_earlier_reply_that_ends_inside_a_word_of_this_one_counts_too(
+    tmp_path: Path, said: str, reply: str, counted: dict[str, int]
+) -> None:
+    records = [_asked("who?"), _replied("Ask Zorvath."), _asked("and now?"), _replied(said)]
+
+    assert dict(_stopped(tmp_path, records, reply)) == counted
+
+
+def test_a_first_block_behind_another_text_counts_once(tmp_path: Path) -> None:
+    records = [_asked("go"), _replied("Let me look.", "I asked Zorvath.")]
+    reply = "I asked Zorvath.\nRead `gear_map`."
+
+    assert _stopped(tmp_path, records, reply) == [("gear_map", 1)]
+
+
+@pytest.mark.parametrize("separator", ["\n", " "], ids=["line break", "space"])
+def test_a_reply_the_tail_starts_inside_counts_once_behind_a_notification(
+    tmp_path: Path, separator: str
+) -> None:
+    blocks = ["Checked.", "I asked Zorvath about gear_map."]
+    kept = [_replied(blocks[1]), _NOTIFIED]
+    room = TAIL_BYTES - sum(len(json.dumps(record)) + 1 for record in kept)
+    long = _NOTIFIED | {"message": {"role": "user", "content": "the build ended" + "." * room}}
+    records = [_asked("go"), _replied(blocks[0]), kept[0], long]
+    assert len(read_tail(_transcript(tmp_path, records))) == len(kept)
+
+    assert _stopped(tmp_path, records, separator.join(blocks)) == [("gear_map", 1)]
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [_replied("Let me look.", "Ask Zorvath."), _NOTIFIED],
+        [_replied("Ask Zorvath."), _asked("and now?")],
+        [_called("TaskList"), _replied("Ask Zorvath."), _NOTIFIED],
+        [_replied("Ask Zorvath."), _called("TaskList")],
+    ],
+    ids=["a text before it", "prompt", "tool call before it", "tool call"],
+)
+def test_an_earlier_reply_near_the_start_of_the_tail_still_counts_toward_a_name(
+    tmp_path: Path, records: list[dict[str, object]]
+) -> None:
+    assert _stopped(tmp_path, records, "I've finished.\nAsk Zorvath.") == [("Zorvath", 2)]
+
+
+@pytest.mark.parametrize(
+    "before",
+    [[], [_called("TaskList")], [_NOTIFIED], [_replied("Let me look.")]],
+    ids=["prompt", "tool call", "notification", "another text"],
+)
+def test_the_last_block_of_a_reply_held_alone_counts_once(
+    tmp_path: Path, before: list[dict[str, object]]
+) -> None:
+    blocks = ["Checked `gear_map`.", "Renamed it to `load_sprocket_map`."]
+    records = [_asked("rename the helper"), *before]
+    reply = "\n".join(blocks)
+
+    for event, written, handed in (("Stop", blocks[1:], reply), ("SessionStart", blocks, None)):
+        transcript = _transcript(tmp_path, [*records, _replied(*written)])
+        _event(tmp_path, "s1", event, transcript=transcript, last_assistant_message=handed)
+        record = (tmp_path / "terms" / "sessions" / "s1.json").read_text()
+        terms = SessionRecord.model_validate_json(record).terms
+        counted = {term.term: term.count for term in terms}
+        assert counted == {"gear_map": 1, "load_sprocket_map": 1}
+
+
+@pytest.mark.parametrize(
+    "call",
+    [_called("TaskList"), _called("Grep", pattern="helper")],
+    ids=["no input", "string input"],
+)
+def test_a_text_before_a_tool_call_is_not_the_last_reply(
+    tmp_path: Path, call: dict[str, object]
+) -> None:
+    records = [_asked("who knows this?"), _replied("Ask Zorvath."), call]
+
+    assert _stopped(tmp_path, records, "Ask Zorvath.") == [("Zorvath", 2)]
+
+
+def test_a_stop_failure_hooks_message_is_not_read(tmp_path: Path) -> None:
+    _event(
+        tmp_path,
+        "s1",
+        "StopFailure",
+        transcript=_cli_transcript(tmp_path),
+        last_assistant_message="API Error: see load_sprocket_map",
+    )
+
+    assert _terms(tmp_path / "terms" / "sessions" / "s1.json") == []
+
+
+def test_the_readme_says_a_stop_reads_the_last_reply() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        "A Stop event refreshes a session's terms, its last reply included even when the "
+        "transcript does not hold it yet, without making it more recent."
+    ) in " ".join(readme.split())
