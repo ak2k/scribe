@@ -51,3 +51,13 @@ def test_a_one_before_percent_or_dollar_is_checked() -> None:
         '"bucks" is counted'
     )
     assert stated in documented
+
+
+def test_a_hyphenated_100_apart_from_a_quantifier_takes_its_unit() -> None:
+    pairs = [
+        ("a few fifty, one hundred dollar bills", "a few 50, 100-dollar bills"),
+        ("I have few. One hundred dollar bills help", "I have few. 100-dollar bills help"),
+        ("a hundred percent stake", "100-percent stake"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in pairs]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)

@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from scribe.claude_cli import DEFAULT_MODEL, Completion
 from scribe.errors import InputValidationError
 from scribe.schema import Turn
-from scribe.spoken_numbers import digitize
+from scribe.spoken_numbers import digitize, ends_in_quantifier
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -162,18 +162,19 @@ _SPOKEN_SIGN = re.compile(
 _SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
-# rewrite compares equal and a changed value still differs.
+# rewrite compares equal and a changed value still differs. One unspaced hyphen
+# joins a unit as blanks do ("a two-dollar bill"); a spaced one is a dash.
 _AMOUNT = re.compile(
     rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?)"
     r"(?:(?P<suffix>[kK]|M|B|bn)(?![A-Za-z])"
     rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion))\b)?"
-    r"(?:[ \t]+(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)?"
+    r"(?:(?:[ \t]+|(?P<hyphen>[-\u2010\u2011]))(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)?"
 )
 # A written ".5%" is "0.5%". Only a decimal that `_AMOUNT` or a percent sign
 # gives a unit takes the zero: a bare ".45" (a caliber) stays as it is.
 _BARE_POINT = re.compile(
     r"(?<![^\W_])(?<![.,])(?=\.\d+"
-    r"(?: ?%|[ \t]+(?i:percent|per cent)\b"
+    r"(?: ?%|(?:[ \t]+|[-\u2010\u2011])(?i:percent|per cent)\b"
     rf"|{_SCALE_GAP}(?i:million|billion)\b|(?:M|B|bn)(?![A-Za-z])))"
 )
 _MULTIPLIERS = {
@@ -700,9 +701,12 @@ def _normalize(token: str) -> str:
 
 
 def _fold_amount(match: re.Match[str]) -> str:
-    sign, currency, number, suffix, scale, unit = match.group(
-        "sign", "currency", "number", "suffix", "scale", "unit"
+    sign, currency, number, suffix, scale, hyphen, unit = match.group(
+        "sign", "currency", "number", "suffix", "scale", "hyphen", "unit"
     )
+    # "a few hundred-dollar bills" counts bills of a 100, not a "$100".
+    if hyphen and number == "100" and ends_in_quantifier(match.string[: match.start()]):
+        unit = None
     if suffix is None and scale is None and unit is None:
         return match.group()
     multiplier = suffix or scale

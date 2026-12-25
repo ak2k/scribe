@@ -58,6 +58,9 @@ _POINT_DETERMINERS = frozenset(
 )
 # The words that make a "point five" with no whole part an amount.
 _BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion"})
+# The words that make a lone "one" an amount; "per cent" is two words and is
+# read apart from these.
+_ONE_UNITS = frozenset({"percent", "dollar", "dollars", "bucks"})
 _ORDINALS = frozenset(
     {
         "first",
@@ -408,6 +411,22 @@ def _before_and_a_half(words: list[_Word], index: int) -> bool:
     return (_at(words, index), _at(words, index + 1), _at(words, index + 2)) == ("and", "a", "half")
 
 
+def _is_one_unit(words: list[_Word], index: int) -> bool:
+    """Whether a percent or dollar word at `index` makes a "one" before it an amount."""
+    per_cent = (_at(words, index), _at(words, index + 1)) == ("per", "cent")
+    return per_cent or _at(words, index) in _ONE_UNITS
+
+
+def ends_in_quantifier(text: str) -> bool:
+    """Whether a word joined to the end of `text` would come right after a quantifier."""
+    chains = _chains(text)
+    if not chains:
+        return False
+    last = chains[-1][-1]
+    joined = last.end == len(text) or _JOIN.fullmatch(text, last.end) is not None
+    return joined and last.text in _QUANTIFIERS
+
+
 def _replacements(
     text: str, words: list[_Word], *, after_number: bool
 ) -> list[tuple[int, int, str]]:
@@ -450,10 +469,11 @@ def _replacements(
         # A lone "one" is far more often a pronoun or "one of them" than a
         # count, and a count spelled that way is rarely what a number check is
         # for; "one hundred", "one point five", "one and a half" or "minus one"
-        # still count.
+        # still count. Before a percent or dollar word it is an amount.
         signed = index > 0 and words[index - 1].text in _SIGNS
         halved = _before_and_a_half(words, value_end)
-        lone_one = value == 1 and value_end == index + 1 and not (fraction or signed or halved)
+        counted = fraction or signed or halved or _is_one_unit(words, value_end)
+        lone_one = value == 1 and value_end == index + 1 and not counted
         bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
         if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end):
@@ -491,6 +511,9 @@ def digitize(text: str) -> str:
     points") unless it holds an "oh".
     A "minus" or "negative" stays a word ("minus five" is "minus 5"); the
     number check decides whether it is a sign.
+    As an exception to the next sentence, a lone "one" directly before "percent",
+    "per cent", "dollar", "dollars" or "bucks" is counted ("one percent" becomes
+    "1 percent").
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first", "two hundredth"; a count ending on a
     unit or teen word before any other ordinal word, "a five second delay", is
