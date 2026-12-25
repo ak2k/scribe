@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import localcontext
+
 from scribe.cleanup import NumberDiff, spoken_values, verify_numbers
 
 
@@ -164,3 +166,18 @@ def test_a_count_from_a_trillion_up_is_checked_before_an_ordinal_word() -> None:
         NumberDiff(checked=1)
     ] * len(same)
     assert changed == NumberDiff(missing=["2000000000000"], checked=1)
+
+
+def test_an_amount_is_scaled_exactly_under_any_decimal_precision() -> None:
+    rows = [
+        ("two trillion dollars", "$2.001T", "$2001000000000"),
+        ("$2T", "$2,001 billion", "$2001000000000"),
+        ("$2T", f"$2.{'0' * 27}1T", f"$2000000000000.{'0' * 15}1"),
+    ]
+    with localcontext(prec=3):
+        narrow = [verify_numbers(before, after) for before, after, _ in rows]
+    default = [verify_numbers(before, after) for before, after, _ in rows]
+
+    assert (narrow, default) == (
+        [NumberDiff(missing=["$2000000000000"], added=[new], checked=1) for _, _, new in rows],
+    ) * 2

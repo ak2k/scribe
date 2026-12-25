@@ -19,7 +19,7 @@ import stat
 import time
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Context, Decimal
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -715,8 +715,12 @@ def _fold_amount(match: re.Match[str]) -> str:
         return match.group()
     multiplier = suffix or scale
     if multiplier is not None:
-        value = Decimal(number.replace(",", "")) * _MULTIPLIERS[multiplier.lower()]
-        number = f"{value.normalize():f}"
+        factor = _MULTIPLIERS[multiplier.lower()]
+        # Room for every digit of the product: the caller's precision would
+        # round "$2.001T" to the amount of "$2T".
+        exact = Context(prec=len(number) + len(str(factor)))
+        value = exact.multiply(Decimal(number.replace(",", "")), factor)
+        number = f"{exact.normalize(value):f}"
     unit = (unit or "").lower()
     if unit.startswith("per"):
         return f"{sign or ''}{currency or ''}{number}%"
