@@ -51,6 +51,13 @@ _TENS = {
 }
 _HUNDRED = 100
 _SCALES = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
+# After one of these "point" is a noun ("at this point five percent left").
+_POINT_DETERMINERS = frozenset(
+    {"a", "an", "the", "this", "that", "some", "which", "what"}
+    | {"any", "each", "every", "no", "another"}
+)
+# The words that make a "point five" with no whole part an amount.
+_BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion"})
 _ORDINALS = frozenset(
     {
         "first",
@@ -313,6 +320,16 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
     return None if scale is None else (str(scale // 2), index + 3)
 
 
+def _bare_decimal(words: list[_Word], index: int) -> tuple[str, int] | None:
+    """Read "point five" before "percent", "million" or "billion" at `index` as "0.5"."""
+    if index > 0 and words[index - 1].text in _POINT_DETERMINERS:
+        return None
+    fraction, end = _decimal(words, index)
+    if not fraction or _at(words, end) not in _BARE_DECIMAL_UNITS:
+        return None
+    return f"0{fraction}", end
+
+
 def _is_range(words: list[_Word], index: int, end: int) -> bool:
     """Whether the pair read from `index` to `end` is a range before a unit; an "oh" keeps it."""
     before_unit = _at(words, end) in _UNIT_WORDS or _before_basis_points(words, end)
@@ -395,7 +412,11 @@ def _replacements(
             found.append((words[year_index].start, words[end - 1].end, year))
             index = last_end = end
             continue
-        amount = _basis_points(words, index) or _half_of_scale(words, index)
+        amount = (
+            _basis_points(words, index)
+            or _half_of_scale(words, index)
+            or _bare_decimal(words, index)
+        )
         if amount is not None:
             found.append((words[index].start, words[amount[1] - 1].end, amount[0]))
             index = last_end = amount[1]
@@ -437,6 +458,9 @@ def digitize(text: str) -> str:
     token), and a year spoken in halves ("twenty twenty-six" becomes "2026").
     "half a" or "half an" before a scale word is half of that scale ("half a
     million" becomes "500000").
+    "point" and its digit words right before "percent", "million" or "billion"
+    are a decimal below one ("point five percent" becomes "0.5 percent"), unless
+    a determiner such as "a", "the" or "this" comes right before "point".
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,
