@@ -98,3 +98,24 @@ def test_a_hyphenated_100_parted_from_a_quantifier_by_a_dash_takes_its_unit() ->
     ]
     diffs = [verify_numbers(before, after) for before, after in pairs]
     assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)
+
+
+def test_a_spoken_decimal_below_one_keeps_its_point_before_every_counted_unit() -> None:
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        ("up point one per cent", "up 0.1%", [], []),
+        ("up point oh one per cent", "up 0.01%", [], []),
+        ("down minus point one per cent", "down -0.1%", [], []),
+        ("point one dollars a mile", "$0.10 a mile", [], []),
+        ("a rate of point five-dollar steps", "a rate of $0.50 steps", [], []),
+        ("point two five bucks a mile", "$0.25 a mile", [], []),
+        ("up point one per cent", "up 1%", ["0.1%"], ["1%"]),
+        ("point one dollars a mile", "$1 a mile", ["$0.1"], ["$1"]),
+        ("point five bucks a mile", "$5 a mile", ["$0.5"], ["$5"]),
+        # After a determiner, or before a dash, "point" is a noun.
+        ("at that point one dollar was left", "at that point, $1 was left", [], []),
+        ("point five - dollars are scarce", "point 5. Dollars are scarce", [], []),
+    ]
+    diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (missing, added) for _, _, missing, added in rows
+    ]
