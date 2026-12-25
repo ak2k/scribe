@@ -163,3 +163,21 @@ def test_a_unit_after_any_blank_the_one_is_counted_across_is_checked() -> None:
     units += [f"one per{blank}cent" for blank in (*blanks, "-", "\u2011")]
     lost = [verify_numbers(f"up {spoken}", "up 1") for spoken in units]
     assert [(diff.missing, diff.added) for diff in lost] == [(["1%"], ["1"])] * len(units)
+
+
+def test_a_hyphenated_price_dropped_from_a_list_is_no_false_start() -> None:
+    # "1-dollar" is said whole, so it is not the start of the "1.50" after it.
+    listed = "We sell 1-dollar, 1.50-dollar and 2-dollar stamps"
+    rows: list[tuple[str, str, list[str]]] = [
+        (listed, "We sell 1.50-dollar and 2-dollar stamps", ["$1"]),
+        ("a one-dollar, 1.50-dollar or 2-dollar stamp", "a $1.50 or $2 stamp", ["$1"]),
+        ("a 5\u2011dollar 500-dollar pair", "a $500 pair", ["$5"]),
+        (listed, "We sell $1, $1.50 and $2 stamps", []),
+        # A repeat is still a stutter, and "minus" between two prices no sign.
+        ("a two-dollar, two-dollar bill", "a $2 bill", []),
+        ("the five-dollar minus three-dollar deal", "the $5 minus $3 deal", []),
+    ]
+    diffs = [verify_numbers(before, after) for before, after, _ in rows]
+    assert [(diff.missing, diff.reduced, diff.added) for diff in diffs] == [
+        (missing, [], []) for _, _, missing in rows
+    ]

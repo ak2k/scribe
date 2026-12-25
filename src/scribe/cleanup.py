@@ -152,9 +152,9 @@ _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # is "-5"), except as subtraction after an amount ("$10 minus $5", "5% minus 3%")
 # or in a tolerance ("plus or minus 5%"). Any other word before it ("zero or
 # negative five") leaves it a sign. It runs after amount folding, so "ten dollars"
-# already reads "$10" and one rule covers both sides.
+# already reads "$10" (and "ten-dollar" "$10-") and one rule covers both sides.
 _SPOKEN_SIGN = re.compile(
-    r"\b(?:(?<![\d%][ \t])(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
+    r"\b(?:(?<![\d%][ \t])(?<!\d-[ \t])(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
     r"|(?i:negative))"
     rf"(?:[ \t]+|-)(?=(?:{_CURRENCY})?\d)"
 )
@@ -724,9 +724,12 @@ def _fold_amount(match: re.Match[str]) -> str:
     unit = (unit or "").lower()
     if unit.startswith("per"):
         return f"{sign or ''}{currency or ''}{number}%"
+    # A hyphenated price is a whole word: its hyphen stays, so "1-dollar" in
+    # "1-dollar, 1.50-dollar" does not read as a false start of the longer one.
+    whole = "-" if unit and hyphen else ""
     if unit:
         currency = currency or "$"
-    return f"{sign or ''}{currency or ''}{number}"
+    return f"{sign or ''}{currency or ''}{number}{whole}"
 
 
 def spoken_values(text: str) -> str:
