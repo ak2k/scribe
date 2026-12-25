@@ -6,6 +6,7 @@ from hypothesis import strategies as st
 
 from scribe.cleanup import NumberDiff, chunk_turns, verify_numbers
 from scribe.schema import Turn
+from scribe.spoken_numbers import digitize
 
 _ONES = [
     "",
@@ -413,6 +414,27 @@ def test_a_changed_value_is_reported_whatever_its_form(
     before: str, after: str, missing: str, added: str
 ) -> None:
     assert verify_numbers(before, after) == NumberDiff(missing=[missing], added=[added], checked=1)
+
+
+def test_half_a_million_is_checked_as_half_of_it() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("half a million users", "1 million users", ["500000"], ["1000000"]),
+        ("half a billion dollars", "$1 billion", ["$500000000"], ["$1000000000"]),
+        ("half a million users", "500,000 users", [], []),
+        ("half a million users", "0.5 million users", [], []),
+        ("half a million users", "half a million users", [], []),
+    ]
+    for before, after, missing, added in cases:
+        diff = verify_numbers(before, after)
+
+        assert (diff.missing, diff.added) == (missing, added), (before, after)
+
+    doc = " ".join((digitize.__doc__ or "").split())
+    sentence = (
+        '"half a" or "half an" before a scale word is half of that scale '
+        '("half a million" becomes "500000").'
+    )
+    assert sentence in doc
 
 
 @pytest.mark.parametrize(
