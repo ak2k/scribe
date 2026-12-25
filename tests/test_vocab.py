@@ -472,3 +472,20 @@ def test_the_readme_says_a_possessive_is_kept() -> None:
         'A possessive "\'s" on the run is kept: "voice ink\'s" becomes "VoiceInk\'s", '
         "with the apostrophe as it was heard."
     ) in " ".join(readme.split())
+
+
+def test_a_run_spelled_as_a_possessive_term_is_never_respelled_from_its_stem() -> None:
+    # The plural comes first, so it is the target for the letters of all three.
+    terms = ("VoiceInks", "Voiceink's", "VoiceInk")
+    for heard in ("Voiceink's", "(Voiceink's),"):
+        assert snap([heard], terms) == ([heard], [])
+    assert snap(["voice", "ink's"], terms)[0] == ["VoiceInk's"]
+
+    # The whole run stays, not only its longest part that matches no stem.
+    spaced = ("VoiceInks", "Voice Ink's", "iNk")
+    assert snap(["Voice", "Ink's"], spaced) == (["Voice", "Ink's"], [])
+
+    # A term's own edge punctuation does not hide its spelling.
+    edged = ("AbCDEs", "@abCDE's", "AbCDE")
+    for heard in ("@abCDE's", "(@abCDE's)"):
+        assert snap([heard], edged) == ([heard], [])

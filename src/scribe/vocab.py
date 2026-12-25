@@ -145,6 +145,7 @@ def snap(words: Sequence[str], terms: Sequence[str]) -> tuple[list[str], list[Ed
         if _target(term):
             targets.setdefault(_key(term), term)
     exact = frozenset(terms)
+    cores = frozenset(_edges(term)[1] for term in terms)
 
     def match(run: str) -> str | None:
         term = targets.get(_key(run))
@@ -166,6 +167,10 @@ def snap(words: Sequence[str], terms: Sequence[str]) -> tuple[list[str], list[Ed
         possessive = _POSSESSIVE.search(core)
         if possessive is None:
             return None
+        # A run spelled as a term stays, though `match` misses it when an earlier
+        # term with its letters lacks the apostrophe.
+        if core in cores:
+            return run
         stem = match(lead + core[: possessive.start()])
         return None if stem is None else stem + possessive[0] + trail
 
