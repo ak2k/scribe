@@ -1970,6 +1970,25 @@ def test_an_earlier_reply_keeps_the_terms_this_one_does_not_repeat(
     assert {term.term: term.count for term in terms} == counted
 
 
+@pytest.mark.parametrize(
+    ("later", "reply"),
+    [
+        ([], "I've finished. Ask Zorvath."),
+        ([_asked("and now?")], "I've finished.\nAsk Zorvath."),
+        ([_NOTIFIED], "I've finished.\nAsk Zorvath."),
+        ([_called("TaskList")], "I've finished.\nAsk Zorvath."),
+        ([_asked("and now?"), _replied("It works.")], "Ask Zorvath.\nIt works."),
+    ],
+    ids=["nothing", "prompt", "notification", "tool call", "a reply of the next turn"],
+)
+def test_an_earlier_reply_this_one_repeats_still_counts_toward_a_name(
+    tmp_path: Path, later: list[dict[str, object]], reply: str
+) -> None:
+    records = [_asked("who knows this?"), _replied("Ask Zorvath."), *later]
+
+    assert _stopped(tmp_path, records, reply) == [("Zorvath", 2)]
+
+
 def test_a_stop_failure_hooks_message_is_not_read(tmp_path: Path) -> None:
     _event(
         tmp_path,

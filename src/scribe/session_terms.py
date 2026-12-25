@@ -192,6 +192,9 @@ class _Transcript:
     prompts: list[tuple[int, datetime | None, str]] = field(default_factory=list)
     # Where in `texts` the assistant's own texts sit, oldest first.
     replies: list[int] = field(default_factory=list[int])
+    # Where in `texts` the assistant's newest message starts, behind the last user record of any
+    # origin and the last tool call; None when the tail holds neither.
+    newest: int | None = None
     # Oldest first, as the transcript holds them.
     custom_titles: list[str] = field(default_factory=list[str])
     ai_titles: list[str] = field(default_factory=list[str])
@@ -442,8 +445,9 @@ def _record_texts(record: _Record) -> list[tuple[str, bool]]:
     for part in content or []:
         if part.type == "text" and part.text is not None:
             texts.append((part.text, record.type == "assistant"))
-        elif part.type == "tool_use" and part.tool_input is not None:
-            texts.extend((text, False) for text in _strings(part.tool_input))
+        elif part.type == "tool_use":
+            # The blank text marks a call whose input holds no string.
+            texts.extend((text, False) for text in ("", *_strings(part.tool_input)))
     return texts
 
 
@@ -465,6 +469,8 @@ def _read_transcript(lines: list[str]) -> _Transcript:
             if is_reply:
                 found.replies.append(len(found.texts))
             found.texts.append((when, text))
+        if record.type == "user" or not all(is_reply for _, is_reply in texts):
+            found.newest = len(found.texts)
         if record.type == "user" and texts:
             found.prompts.append((len(found.texts) - 1, when, texts[-1][0]))
         if record.type == "custom-title" and record.custom_title:
@@ -556,19 +562,26 @@ def _match_prompts(
     return (prompts[own][0] if own is not None else None), held, copies, pending
 
 
-def _blank_reply(texts: list[tuple[datetime, str]], replies: list[int], reply: str) -> None:
-    """Blank the assistant's newest texts in the tail while they end `reply`.
+def _blank_reply(texts: list[tuple[datetime, str]], found: _Transcript, reply: str) -> None:
+    """Blank the tail's own copy of `reply`, which counts whole, so its terms count once.
 
-    Each is a block of `reply` or an earlier reply that ends it ("Done."), and `reply` counts
-    whole either way. A text with a term `reply` lacks ("a_map" before "load_a_map") stays.
+    The transcript is written in order, so a copy has every block of `reply`, or its last ones
+    where the tail starts inside it. Any other text that ends `reply` ("Done.") is an earlier
+    reply's and counts too.
     """
-    terms = set(extract_terms(reply))
-    for index in reversed(replies):
-        when, text = texts[index]
-        if not reply.endswith(text.strip()) or not terms.issuperset(extract_terms(text)):
+    said, held = reply.split(), list[str]()
+    whole = "".join(said)
+    blocks = [index for index in found.replies if texts[index][1].strip()]
+    for index in reversed(blocks):
+        if any(index < asked < blocks[-1] for asked, _, _ in found.prompts):
             break
-        texts[index] = (when, "")
-        reply = reply.removesuffix(text.strip()).rstrip()
+        held = [*texts[index][1].split(), *held]
+        cut = found.newest is None and index == blocks[0] and said[-len(held) :] == held
+        # Joined without white space, as what separates the blocks in `reply` is not documented.
+        if cut or "".join(held) == whole:
+            for block in blocks[blocks.index(index) :]:
+                texts[block] = (texts[block][0], "")
+            break
 
 
 def _session_record(
@@ -591,7 +604,7 @@ def _session_record(
     # StopFailure the field holds an API error.
     if hook.hook_event_name == "Stop":
         reply = (hook.last_assistant_message or "").strip()
-        _blank_reply(texts, found.replies, reply)
+        _blank_reply(texts, found, reply)
         texts.append((now, reply))
     texts.append((now, hook.prompt or ""))
     extracted = [extract_terms(text) for _, text in texts]
