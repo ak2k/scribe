@@ -607,7 +607,7 @@ def _unwritten(found: _Transcript, reply: str) -> str:
         if not rest:
             return ""
         gap = rest[len(rest.rstrip()) :]
-        is_cut = index == 0 and start is None and is_last
+        is_cut = index == 0 and start is None and not found.prompts
         if is_cut and (gap or _ENDS.search(rest)):
             unwritten = rest
     return unwritten

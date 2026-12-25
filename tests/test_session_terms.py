@@ -2098,6 +2098,33 @@ def test_an_earlier_reply_that_ends_inside_a_word_of_this_one_counts_too(
     assert dict(_stopped(tmp_path, records, reply)) == counted
 
 
+def test_a_reply_the_tail_starts_inside_counts_once_behind_a_notification(tmp_path: Path) -> None:
+    blocks = ["Checked.", "I asked Zorvath about gear_map."]
+    kept = [_replied(blocks[1]), _NOTIFIED]
+    room = TAIL_BYTES - sum(len(json.dumps(record)) + 1 for record in kept)
+    long = _NOTIFIED | {"message": {"role": "user", "content": "the build ended" + "." * room}}
+    records = [_asked("go"), _replied(blocks[0]), kept[0], long]
+    assert len(read_tail(_transcript(tmp_path, records))) == len(kept)
+
+    assert _stopped(tmp_path, records, "\n".join(blocks)) == [("gear_map", 1)]
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [_replied("Let me look.", "Ask Zorvath."), _NOTIFIED],
+        [_replied("Ask Zorvath."), _asked("and now?")],
+        [_called("TaskList"), _replied("Ask Zorvath."), _NOTIFIED],
+        [_replied("Ask Zorvath."), _called("TaskList")],
+    ],
+    ids=["a text before it", "prompt", "tool call before it", "tool call"],
+)
+def test_an_earlier_reply_near_the_start_of_the_tail_still_counts_toward_a_name(
+    tmp_path: Path, records: list[dict[str, object]]
+) -> None:
+    assert _stopped(tmp_path, records, "I've finished.\nAsk Zorvath.") == [("Zorvath", 2)]
+
+
 @pytest.mark.parametrize(
     "call",
     [_called("TaskList"), _called("Grep", pattern="helper")],
