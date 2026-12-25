@@ -2047,7 +2047,7 @@ def test_a_tool_call_without_a_string_does_not_date_the_text_after_it(tmp_path: 
     ],
     ids=["identifiers", "name"],
 )
-@pytest.mark.parametrize("held", [slice(2), slice(1)], ids=["both", "first"])
+@pytest.mark.parametrize("held", [slice(2), slice(1), slice(1, 2)], ids=["both", "first", "last"])
 def test_blocks_joined_without_a_separator_count_as_the_transcript_holds_them(
     tmp_path: Path, held: slice, blocks: list[str], counted: dict[str, int]
 ) -> None:
@@ -2123,6 +2123,27 @@ def test_an_earlier_reply_near_the_start_of_the_tail_still_counts_toward_a_name(
     tmp_path: Path, records: list[dict[str, object]]
 ) -> None:
     assert _stopped(tmp_path, records, "I've finished.\nAsk Zorvath.") == [("Zorvath", 2)]
+
+
+@pytest.mark.parametrize(
+    "before",
+    [[], [_called("TaskList")], [_NOTIFIED], [_replied("Let me look.")]],
+    ids=["prompt", "tool call", "notification", "another text"],
+)
+def test_the_last_block_of_a_reply_held_alone_counts_once(
+    tmp_path: Path, before: list[dict[str, object]]
+) -> None:
+    blocks = ["Checked `gear_map`.", "Renamed it to `load_sprocket_map`."]
+    records = [_asked("rename the helper"), *before]
+    reply = "\n".join(blocks)
+
+    for event, written, handed in (("Stop", blocks[1:], reply), ("SessionStart", blocks, None)):
+        transcript = _transcript(tmp_path, [*records, _replied(*written)])
+        _event(tmp_path, "s1", event, transcript=transcript, last_assistant_message=handed)
+        record = (tmp_path / "terms" / "sessions" / "s1.json").read_text()
+        terms = SessionRecord.model_validate_json(record).terms
+        counted = {term.term: term.count for term in terms}
+        assert counted == {"gear_map": 1, "load_sprocket_map": 1}
 
 
 @pytest.mark.parametrize(

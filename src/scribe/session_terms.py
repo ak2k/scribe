@@ -578,9 +578,9 @@ def _unwritten(found: _Transcript, reply: str) -> str:
     """The part of `reply` the tail does not hold, which counts beside the tail's own copy.
 
     No user record or tool call splits a reply, and the transcript is written in order. So only
-    the assistant's newest unbroken texts can be a copy. They are every block of `reply`, or its
-    first ones while nothing follows them, or its last ones where the tail starts inside it. Any
-    other text that begins or ends `reply` ("Done.") is an earlier reply's.
+    the assistant's newest unbroken texts can be a copy. They are every block of `reply`, or some
+    of them while nothing follows, or its last ones where the tail starts inside it. Any other
+    text that begins or ends `reply` ("Done.") is an earlier reply's.
     """
     if not found.replies:
         return reply
@@ -608,7 +608,9 @@ def _unwritten(found: _Transcript, reply: str) -> str:
             return ""
         gap = rest[len(rest.rstrip()) :]
         is_cut = index == 0 and start is None and not found.prompts
-        if is_cut and (gap or _ENDS.search(rest)):
+        # With its first blocks missing, a last block is told from an earlier text by its line.
+        is_line = "\n" in gap or (not gap and _ENDS.search(rest) is not None)
+        if (is_last and is_line) or (is_cut and (gap or is_line)):
             unwritten = rest
     return unwritten
 
