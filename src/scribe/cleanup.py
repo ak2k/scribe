@@ -766,11 +766,11 @@ def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
         )
         # A false start of the value said next ("86, 86,400") is a stutter of
         # its leading part: the longer value stands for both, but only when it
-        # adds two or more characters ("2, 25" is two values).
+        # adds two or more characters to the number ("2, 25%" is two values).
         false_start = (
             false_starts
             and bool(tokens)
-            and len(token) >= len(tokens[-1]) + 2
+            and len(token.removesuffix("%")) >= len(tokens[-1]) + 2
             and token.startswith(tokens[-1])
             and _FALSE_START_GAP.fullmatch(digits, previous_end, match.start()) is not None
             and not digits.startswith(_ONE_WORD, match.end())

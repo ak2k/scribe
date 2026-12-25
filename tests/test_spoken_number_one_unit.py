@@ -253,3 +253,22 @@ def test_a_spoken_sign_joins_its_amount_across_any_blank_or_hyphen() -> None:
     signs += ["negative\u2011one\u2011percent", "minus\u2010one percent"]
     lost = [verify_numbers(f"it was {spoken}", "it was 1%") for spoken in signs]
     assert [(diff.missing, diff.added) for diff in lost] == [(["-1%"], ["1%"])] * len(signs)
+
+
+def test_a_number_before_a_percentage_one_digit_longer_is_its_own_value() -> None:
+    units = ("-percent", "\u2011percent", "-per cent", " percent", " per cent", "%")
+    rows = [
+        *[(f"On day 2, 20{unit} discounts begin.", f"20{unit} discounts begin.") for unit in units],
+        ("two, twenty five percent of them", "25% of them"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in rows]
+    assert [(diff.missing, diff.added) for diff in diffs] == [(["2"], [])] * len(rows)
+
+    # Two characters longer without the sign, it is the value a false start began.
+    folded = [
+        *[(f"five, five hundred{unit} more", f"500{unit} more") for unit in units[:-1]],
+        ("two, two point five percent", "2.5%"),
+        ("On day 2, 20% discounts begin.", "On day 2, 20-percent discounts begin."),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in folded]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(folded)
