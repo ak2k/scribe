@@ -59,13 +59,12 @@ _POINT_DETERMINERS = frozenset(
 # These make a noun of it too, and the dollar amount after it a whole one.
 _POINT_NOUNS = frozenset({"price", "basis"})
 # After one of these "point" is no noun, so the dollar amount it opens is a decimal.
-# Any other word may make a noun of it ("breaking point", "charge point"), so a word
-# goes on this list only when no such noun starts with it.
+# Any other word may make a noun of it ("charge point", "pick-up point"), so a word
+# goes on this list only when it comes before "point" in no such noun.
 _DECIMAL_LEAD = re.compile(
     r"(?i:(?:(?<=\bit['\u2019])|(?<=\bthat['\u2019])|(?<=\bthere['\u2019]))s"
-    r"|is|are|was|were|be|been|of|at|by|to|from|for|with|than|about|around|over|under"
-    r"|up|down|and|or|minus|negative|just|like|roughly|nearly|almost"
-    r"|costs|costing|pays|paid|charges|charged)"
+    r"|is|are|was|were|be|been|of|at|by|to|from|for|with|than|about|under|and|or"
+    r"|just|like|maybe|roughly|nearly|almost|costs|pays|paid|charges|charged|spent|says)"
 )
 # The words that make a "point five" with no whole part an amount, beside
 # those that make a lone "one" one.
@@ -525,10 +524,10 @@ def _replacements(
         # may be a tenth ("the breaking point one dollar").
         signed = index > 0 and words[index - 1].text in _SIGNS
         halved = _before_and_a_half(words, value_end)
-        unclear = _after_unclear_point(text, words, index)
-        amount = _is_one_unit(text, words, value_end) and not unclear
-        counted = fraction or signed or halved or amount
+        counted = fraction or signed or halved
         lone_one = value == 1 and value_end == index + 1 and not counted
+        if lone_one and _is_one_unit(text, words, value_end):
+            lone_one = _after_unclear_point(text, words, index)
         bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
         if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end):

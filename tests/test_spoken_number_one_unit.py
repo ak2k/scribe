@@ -325,8 +325,8 @@ def test_a_thousand_percent_after_a_point_reads_alike_in_both_spellings() -> Non
         (f"{spoken} percent fell", "the price point, 5,000%, fell", [], []),
         (f"{spoken} per cent fell", "the price point, 5,000%, fell", [], []),
         (f"{spoken} per cent fell", "the price 500% fell", ["5000%"], ["500%"]),
-        ("up point five thousand per cent", "up 500%", [], []),
-        ("up point five thousand percent", "up 500%", [], []),
+        ("by point five thousand per cent", "by 500%", [], []),
+        ("by point five thousand percent", "by 500%", [], []),
     ]
     diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
     assert [(diff.missing, diff.added) for diff in diffs] == [
@@ -347,6 +347,20 @@ def test_a_price_written_with_no_zero_after_its_sign_matches_either_way_it_was_s
         ("a .50-dollar fee", "a $.05 fee", ["$0.5"], ["$0.05"]),
         ("a $.50 fee", "a $50 fee", ["$0.5"], ["$50"]),
         ("a fifty dollar fee", "a $.50 fee", ["$50"], ["$0.5"]),
+    ]
+    diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (missing, added) for _, _, missing, added in rows
+    ]
+
+
+def test_a_dollar_amount_after_a_point_named_by_two_words_reads_as_no_decimal() -> None:
+    nouns = ("pick-up", "break down", "cross-over", "turn around", "negative", "minus")
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        *[(f"the {noun} point five dollars", f"the {noun} point, $5", [], []) for noun in nouns],
+        *[(f"{noun} point one dollar", f"{noun} point, $0.10", [], ["$0.1"]) for noun in nouns],
+        ("they spent point five dollars", "they spent $0.50", [], []),
+        ("the tag says point five dollars", "the tag says $5", ["$0.5"], ["$5"]),
     ]
     diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
     assert [(diff.missing, diff.added) for diff in diffs] == [
