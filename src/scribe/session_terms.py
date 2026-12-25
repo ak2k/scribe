@@ -79,6 +79,7 @@ _KEY_PREFIX = re.compile(
     r"|hf_[A-Za-z0-9]{30,})"
 )
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{20,}")
+_JOINS = re.compile(r"[:@]")
 _BLOCK_HEADER = re.compile(
     r"# session (?P<id>\S+) ranked (?P<ranked>\S+) expires (?P<expires>\S+) (?P<about>\{.*\})"
 )
@@ -293,9 +294,13 @@ def _opaque(term: str) -> bool:
 def _credential_shaped(term: str) -> bool:
     if _KEY_PREFIX.search(term):
         return True
-    # Base64 key material holds "/" and "+", so a secret can pass for a path.
-    joined = term.replace("/", "").replace("+", "")
-    return _opaque(joined) or any(_opaque(segment) for segment in term.split("/"))
+    # A label or a host joined by ":" or "@" would hide the key beside it.
+    for part in _JOINS.split(term):
+        # Base64 key material holds "/" and "+", so a secret can pass for a path.
+        joined = part.replace("/", "").replace("+", "")
+        if _opaque(joined) or any(_opaque(segment) for segment in part.split("/")):
+            return True
+    return False
 
 
 def _admissible(term: str) -> bool:
