@@ -229,3 +229,27 @@ def test_an_underscore_in_the_text_is_no_mark_of_a_price() -> None:
     assert [(diff.missing, diff.reduced, diff.added) for diff in diffs] == [
         (missing, reduced, added) for _, _, missing, reduced, added in rows
     ]
+
+
+def test_a_spoken_sign_joins_its_amount_across_any_blank_or_hyphen() -> None:
+    blanks = ("\t", "\u00a0", "\u2009", "\u202f", " \u00a0")
+    kept = [
+        *[(f"it was minus{blank}one{blank}percent", "it was -1%") for blank in blanks],
+        *[(f"it was negative{blank}five dollars", "it was -$5") for blank in blanks],
+        ("negative\u2011one\u2011percent", "-1%"),
+        ("a negative\u2010five-dollar change", "a -$5 change"),
+        ("a minus-two\u2011percent change", "a -2% change"),
+        # After an amount or in a tolerance "minus" is still no sign.
+        *[(f"ten{blank}minus{blank}five dollars", "10 minus $5") for blank in blanks],
+        *[(f"5%{blank}minus{blank}3%", "5% minus 3%") for blank in blanks],
+        *[(f"plus{blank}or{blank}minus{blank}5%", "plus or minus 5%") for blank in blanks],
+        *[(f"plus{blank}minus{blank}five percent", "plus minus 5%") for blank in blanks],
+        ("the five-dollar\u00a0minus\u00a0three-dollar deal", "the $5 minus $3 deal"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in kept]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(kept)
+
+    signs = [f"minus{blank}one{blank}percent" for blank in blanks]
+    signs += ["negative\u2011one\u2011percent", "minus\u2010one percent"]
+    lost = [verify_numbers(f"it was {spoken}", "it was 1%") for spoken in signs]
+    assert [(diff.missing, diff.added) for diff in lost] == [(["-1%"], ["1%"])] * len(signs)

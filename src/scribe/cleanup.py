@@ -126,7 +126,12 @@ _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
 _NUMBER_WINDOW = 12
 _NON_SPACE = re.compile(r"\S+")
 _NOT_ALNUM = re.compile(r"[\W_]+")
-_BLANKS = re.compile(r"[ \t]+")
+# The blanks digitize reads a bare "hundred", or the unit after a "one", across
+# (spoken_numbers' _BLANK).
+_SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
+# A no-break space counts only before "or" and "minus", where `_SPOKEN_SIGN` looks
+# behind; elsewhere it can group digits ("1\u00a0100").
+_BLANKS = re.compile(rf"{_SCALE_GAP}(?=(?i:or|minus)\b)|[ \t]+")
 # A minus is a sign only where nothing but a space or "(" precedes it: between
 # two numbers ("5-10", "2026-09-09") it joins a range or a date.
 _SIGN = r"(?:(?<![^\s(])[-\N{MINUS SIGN}])"
@@ -161,11 +166,8 @@ _SPOKEN_SIGN = re.compile(
     rf"\b(?:(?<![\d%][ \t])(?<!\d{_ONE_WORD}[ \t])"
     r"(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
     r"|(?i:negative))"
-    rf"(?:[ \t]+|-)(?=(?:{_CURRENCY})?\d)"
+    rf"(?:{_SCALE_GAP}|[-\u2010\u2011])(?=(?:{_CURRENCY})?\d)"
 )
-# The blanks digitize reads a bare "hundred", or the unit after a "one", across
-# (spoken_numbers' _BLANK).
-_SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
 # rewrite compares equal and a changed value still differs. One unspaced hyphen
