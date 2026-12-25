@@ -146,6 +146,9 @@ _STUTTER_GAP = re.compile(r"[ \t,/-]*")
 # A false start folds only across blanks and commas: a hyphen or slash joins
 # the two ends of a range or fraction ("1-100", "1/100"), each its own value.
 _FALSE_START_GAP = re.compile(r"[ \t,]*")
+# What follows the count of trillions in a round amount. A long number that is
+# not round (an account number) is read digit by digit and has no such part.
+_AFTER_TRILLIONS = re.compile(r"(?<=\d)\d{9}000\Z")
 _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # A spoken "negative" always signs the number after it, also right after a number
 # ("five negative three" is 5 and -3). A spoken "minus" signs it too ("minus five"
@@ -749,12 +752,14 @@ def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
         )
         # A false start of the value said next ("86, 86,400") is a stutter of
         # its leading part: the longer value stands for both, but only when it
-        # adds two or more characters ("2, 25" is two values).
+        # adds two or more characters ("2, 25" is two values). A trillion is
+        # begun only by its count ("2, 2 trillion"): "$2B, $2T" is two amounts,
+        # though written out in zeros the second begins with the first.
         false_start = (
             false_starts
             and bool(tokens)
             and len(token) >= len(tokens[-1]) + 2
-            and token.startswith(tokens[-1])
+            and _AFTER_TRILLIONS.sub("", token).startswith(tokens[-1])
             and _FALSE_START_GAP.fullmatch(digits, previous_end, match.start()) is not None
         )
         if false_start:

@@ -52,7 +52,7 @@ def test_a_scale_word_with_a_letter_outside_ascii_is_left_as_written() -> None:
 
 
 def test_a_false_start_cleanup_changes_or_adds_is_reported() -> None:
-    # Written out, "$2T" and "$2B" both begin "$200T", so each reads as its false start.
+    # Written out, "$2T" and "$2B" both begin "$200T", but neither is its false start.
     two, billion, hundreds = "$2000000000000", "$2000000000", "$200000000000000"
     changed = NumberDiff(missing=[two], added=[billion], checked=2)
     rows = [
@@ -70,8 +70,7 @@ def test_a_false_start_cleanup_changes_or_adds_is_reported() -> None:
             NumberDiff(missing=[two, hundreds], added=[billion, "$200000000000"], checked=2),
         ),
         ("$200T", "$2B, $200T", NumberDiff(added=[billion], checked=1)),
-        # Cleanup may drop a false start, also beside one it changes.
-        ("$2T, $200T", "$200T", NumberDiff(checked=1)),
+        # Cleanup may drop a false start beside an amount it changes.
         (
             "86, 86,400 of $2T, $200T",
             "86,400 of $2B, $200T",
@@ -83,3 +82,38 @@ def test_a_false_start_cleanup_changes_or_adds_is_reported() -> None:
     assert [verify_numbers(before, after) for before, after, _ in rows] == [
         diff for _, _, diff in rows
     ]
+
+
+def test_a_changed_trillion_is_lost_beside_the_false_start_of_another_turn() -> None:
+    # The "$2B" the second turn drops is no stand-in for the one the first turn gains.
+    before = "GDP was $2T, $200T.\n\nSales were $2B, $200B."
+    after = "GDP was $2B and $200T.\n\nSales were $200B."
+
+    assert verify_numbers(before, after) == NumberDiff(missing=["$2000000000000"], checked=3)
+
+
+def test_an_amount_dropped_before_a_trillion_is_lost() -> None:
+    rows = [
+        ("two billion, two trillion", "two trillion", "2000000000"),
+        ("$20B, $2T", "$2T", "$20000000000"),
+        ("$200 million, $2 trillion", "$2 trillion", "$200000000"),
+        ("two thousand, two trillion", "two trillion", "2000"),
+        ("$2.5B, $2.5T", "$2.5T", "$2500000000"),
+        ("$2T, $200T", "$200T", "$2000000000000"),
+    ]
+    # Only a leading part of the count of trillions is a false start.
+    begun = [
+        ("two, two trillion", "2 trillion"),
+        ("eighty six, eighty six trillion", "86 trillion"),
+        ("two, two hundred trillion", "200 trillion"),
+        ("fifteen hundred, fifteen hundred trillion", "1500 trillion"),
+        # A long number that is no round amount is begun anywhere.
+        ("account 12345, 1234567890123", "account 1234567890123"),
+    ]
+
+    assert [verify_numbers(before, after) for before, after, _ in rows] == [
+        NumberDiff(missing=[lost], checked=2) for _, _, lost in rows
+    ]
+    assert [verify_numbers(before, after) for before, after in begun] == [
+        NumberDiff(checked=1)
+    ] * len(begun)
