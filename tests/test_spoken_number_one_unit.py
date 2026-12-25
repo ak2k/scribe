@@ -302,3 +302,17 @@ def test_a_dollar_amount_after_a_point_that_may_be_a_noun_reads_as_no_decimal() 
     assert [(diff.missing, diff.added) for diff in diffs] == [
         (missing, added) for _, _, missing, added in rows
     ]
+
+
+def test_a_dash_before_thousand_ends_the_decimal() -> None:
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        ("point five - thousand dollars later", "five thousand dollars later", [], []),
+        ("point five - thousand dollars later", "point, $5,000 later", [], []),
+        ("point five - thousand per cent more", "point, 5,000% more", [], []),
+        ("point five - thousand dollars later", "$500 later", ["$5000"], ["$500"]),
+        ("point five thousand dollars", "$500", [], []),
+    ]
+    diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (missing, added) for _, _, missing, added in rows
+    ]

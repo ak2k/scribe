@@ -353,7 +353,7 @@ def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] 
         return None
     if _at(words, end) not in _BARE_DECIMAL_UNITS:
         unit = end + 1 if _at(words, end) == "thousand" else end
-        if not _is_one_unit(text, words, unit):
+        if not (_is_one_unit(text, words, unit) and _is_dashless(text, words, end)):
             return None
         if _at(words, unit) != "per" and not _opens_decimal(text, words, index):
             return None
