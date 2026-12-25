@@ -489,3 +489,25 @@ def test_a_run_spelled_as_a_possessive_term_is_never_respelled_from_its_stem() -
     edged = ("AbCDEs", "@abCDE's", "AbCDE")
     for heard in ("@abCDE's", "(@abCDE's)"):
         assert snap([heard], edged) == ([heard], [])
+
+
+def test_the_possessive_of_a_run_spelled_as_a_term_is_left_alone() -> None:
+    terms = ("bash-rc", ".bashrc", "bashrc+", "foo bar", "bAr")
+    for mark in ("'", "\u2019"):
+        for stem in (".bashrc", "(.bashrc", "bashrc+", "foo bar"):
+            words = f"{stem}{mark}s,".split()
+            assert snap(words, terms) == (words, [])
+        # Without the term's own punctuation it is not that term's spelling.
+        assert snap([f"bashrc{mark}s"], terms)[0] == [f"bash-rc{mark}s"]
+
+
+@given(data=st.data())
+def test_no_term_sharing_its_letters_respells_the_possessive_of_a_term(data: st.DataObject) -> None:
+    term = data.draw(st.one_of(_identifiers().map("".join), _ordinary()))
+    key = _key(term)
+    before = data.draw(st.sampled_from(_SPEECH_LEAD))
+    mark = data.draw(st.sampled_from(["'", "\u2019"]))
+    after = data.draw(st.sampled_from(_SPEECH_TRAIL))
+    words = f"{before}{term}{mark}s{after}".split()
+
+    assert snap(words, (f"{key[:1]}-{key[1:]}", f"{key}-s", term)) == (words, [])

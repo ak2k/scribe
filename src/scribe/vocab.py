@@ -145,7 +145,18 @@ def snap(words: Sequence[str], terms: Sequence[str]) -> tuple[list[str], list[Ed
         if _target(term):
             targets.setdefault(_key(term), term)
     exact = frozenset(terms)
-    cores = frozenset(_edges(term)[1] for term in terms)
+    spellings: dict[str, list[tuple[str, str]]] = {}
+    for term in terms:
+        lead, core, trail = _edges(term)
+        spellings.setdefault(core, []).append((lead, trail))
+
+    def spelled_as_term(run: str) -> bool:
+        # A term's own edge punctuation is part of its spelling: "bashrc" is not ".bashrc".
+        lead, core, trail = _edges(run)
+        return any(
+            lead.endswith(term_lead) and trail.startswith(term_trail)
+            for term_lead, term_trail in spellings.get(core, ())
+        )
 
     def match(run: str) -> str | None:
         term = targets.get(_key(run))
@@ -167,12 +178,13 @@ def snap(words: Sequence[str], terms: Sequence[str]) -> tuple[list[str], list[Ed
         possessive = _POSSESSIVE.search(core)
         if possessive is None:
             return None
-        # A run spelled as a term stays, though `match` misses it when an earlier
-        # term with its letters lacks the apostrophe.
-        if core in cores:
+        stem = lead + core[: possessive.start()]
+        # A run or stem spelled as a term stays. `match` misses that when an earlier
+        # term owns the letters, or when the spelling has edge punctuation.
+        if core in spellings or spelled_as_term(stem):
             return run
-        stem = match(lead + core[: possessive.start()])
-        return None if stem is None else stem + possessive[0] + trail
+        snapped = match(stem)
+        return None if snapped is None else snapped + possessive[0] + trail
 
     return _rewrite(words, "snap", respell)
 
