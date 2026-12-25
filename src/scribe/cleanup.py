@@ -169,6 +169,13 @@ _AMOUNT = re.compile(
     rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion))\b)?"
     r"(?:[ \t]+(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)?"
 )
+# A written ".5%" is "0.5%". Only a decimal that `_AMOUNT` or a percent sign
+# gives a unit takes the zero: a bare ".45" (a caliber) stays as it is.
+_BARE_POINT = re.compile(
+    r"(?<![^\W_])(?<![.,])(?=\.\d+"
+    r"(?: ?%|[ \t]+(?i:percent|per cent)\b"
+    rf"|{_SCALE_GAP}(?i:million|billion)\b|(?:M|B|bn)(?![A-Za-z])))"
+)
 _MULTIPLIERS = {
     "hundred": 100,
     "k": 1_000,
@@ -715,7 +722,8 @@ def spoken_values(text: str) -> str:
     # One blank between words, so the sign rule's fixed-width look-behinds see
     # "plus  or minus" as the tolerance it is.
     spaced = _BLANKS.sub(" ", digitize(text))
-    return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, spaced))
+    zeroed = _BARE_POINT.sub("0", spaced)
+    return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
 
 
 def _numeric_tokens(text: str, *, false_starts: bool = True) -> list[str]:
