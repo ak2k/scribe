@@ -783,15 +783,27 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     spoken = Counter(_numeric_tokens(before))
     written = Counter(_numeric_tokens(after))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
-    # cleaned to "86, 86,400"), so a value is lost or new only when both sides
-    # read alike say so: every false start folded, and none folded.
+    # cleaned to "86, 86,400"), so a value is lost only when both sides read
+    # alike say so: every false start folded, and none folded. Cleanup drops
+    # false starts and writes none, so a value new with none folded is new.
     said = Counter(_numeric_tokens(before, false_starts=False))
     kept = Counter(_numeric_tokens(after, false_starts=False))
+    new = kept - said
+    # A false start is changed, not dropped, when cleanup writes another leading
+    # part of the same value ("$2T, $200T" to "$2B, $200T"): it counts as said.
+    begun = tuple(new)
+    changed = {
+        start: count
+        for start, count in ((said - spoken) & (said - kept)).items()
+        if any(value.startswith(start) and value.startswith(begun) for value in said)
+    }
+    # `&` lists the values in the order of `said`, that of first appearance.
+    spoken = said & (spoken + Counter(changed))
     lost = (spoken - written) & (said - kept)
     return NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],
-        added=list(((written - spoken) & (kept - said)).elements()),
+        added=list(new.elements()),
         checked=sum(spoken.values()),
     )
 

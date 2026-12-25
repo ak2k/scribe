@@ -49,3 +49,37 @@ def test_a_scale_word_with_a_letter_outside_ascii_is_left_as_written() -> None:
 
     assert [spoken_values(text) for text in texts] == texts
     assert [verify_numbers(text, text) for text in texts] == [NumberDiff(checked=1)] * len(texts)
+
+
+def test_a_false_start_cleanup_changes_or_adds_is_reported() -> None:
+    # Written out, "$2T" and "$2B" both begin "$200T", so each reads as its false start.
+    two, billion, hundreds = "$2000000000000", "$2000000000", "$200000000000000"
+    changed = NumberDiff(missing=[two], added=[billion], checked=2)
+    rows = [
+        ("$2T, $200T", "$2B, $200T", changed),
+        ("$2T, $200T", "$2B and $200T", changed),
+        ("$2T, $200T", "$2, $200T", NumberDiff(missing=[two], added=["$2"], checked=2)),
+        (
+            "two trillion, two hundred trillion",
+            "2 billion, 200 trillion",
+            NumberDiff(missing=[two[1:]], added=[billion[1:]], checked=2),
+        ),
+        (
+            "$2T, $200T",
+            "$2B, $200B",
+            NumberDiff(missing=[two, hundreds], added=[billion, "$200000000000"], checked=2),
+        ),
+        ("$200T", "$2B, $200T", NumberDiff(added=[billion], checked=1)),
+        # Cleanup may drop a false start, also beside one it changes.
+        ("$2T, $200T", "$200T", NumberDiff(checked=1)),
+        (
+            "86, 86,400 of $2T, $200T",
+            "86,400 of $2B, $200T",
+            NumberDiff(missing=[two], added=[billion], checked=3),
+        ),
+        ("86, 86,400", "86,401", NumberDiff(missing=["86400"], added=["86401"], checked=1)),
+    ]
+
+    assert [verify_numbers(before, after) for before, after, _ in rows] == [
+        diff for _, _, diff in rows
+    ]
