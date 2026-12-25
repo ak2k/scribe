@@ -565,20 +565,24 @@ def _match_prompts(
 def _blank_reply(texts: list[tuple[datetime, str]], found: _Transcript, reply: str) -> None:
     """Blank the tail's own copy of `reply`, which counts whole, so its terms count once.
 
-    The transcript is written in order, so a copy has every block of `reply`, or its last ones
-    where the tail starts inside it. Any other text that ends `reply` ("Done.") is an earlier
-    reply's and counts too.
+    The transcript is written in order, so a copy has every block of `reply`, or its first ones
+    while nothing follows them, or its last ones where the tail starts inside it. Any other text
+    that begins or ends `reply` ("Done.") is an earlier reply's and counts too.
     """
     said, held = reply.split(), list[str]()
     whole = "".join(said)
     blocks = [index for index in found.replies if texts[index][1].strip()]
+    newest = next((index for index in blocks if index >= (found.newest or 0)), None)
     for index in reversed(blocks):
         if any(index < asked < blocks[-1] for asked, _, _ in found.prompts):
             break
         held = [*texts[index][1].split(), *held]
-        cut = found.newest is None and index == blocks[0] and said[-len(held) :] == held
+        # In whole words, so that no term of the tail's text is lost to a longer one.
+        part = index == newest and (
+            said[: len(held)] == held or (found.newest is None and said[-len(held) :] == held)
+        )
         # Joined without white space, as what separates the blocks in `reply` is not documented.
-        if cut or "".join(held) == whole:
+        if part or "".join(held) == whole:
             for block in blocks[blocks.index(index) :]:
                 texts[block] = (texts[block][0], "")
             break

@@ -1989,6 +1989,38 @@ def test_an_earlier_reply_this_one_repeats_still_counts_toward_a_name(
     assert _stopped(tmp_path, records, reply) == [("Zorvath", 2)]
 
 
+@pytest.mark.parametrize("written", [0, 1, 2, 3])
+def test_a_reply_written_in_part_counts_once(tmp_path: Path, written: int) -> None:
+    blocks = ["I asked Zorvath.", "It works.", "Read `gear_map`."]
+    asked = _asked("who knows this?")
+
+    at_stop = _stopped(tmp_path, [asked, _replied(*blocks[:written])], "\n".join(blocks))
+    _event(tmp_path, "s1", "Stop", transcript=_transcript(tmp_path, [asked, _replied(*blocks)]))
+
+    assert at_stop == [("gear_map", 1)]
+    assert _terms(tmp_path / "terms" / "sessions" / "s1.json") == ["gear_map"]
+
+
+@pytest.mark.parametrize("later", [_NOTIFIED, _called("TaskList")], ids=["notified", "tool call"])
+def test_an_earlier_reply_that_begins_this_one_still_counts_toward_a_name(
+    tmp_path: Path, later: dict[str, object]
+) -> None:
+    records = [_asked("who knows this?"), _replied("Ask Zorvath."), later]
+
+    assert _stopped(tmp_path, records, "Ask Zorvath.\nIt works.") == [("Zorvath", 2)]
+
+
+@pytest.mark.parametrize("text", ["sprocket_map", "load_sprocket"], ids=["end", "start"])
+def test_a_text_that_matches_only_part_of_a_word_keeps_its_term(tmp_path: Path, text: str) -> None:
+    transcript = _transcript(tmp_path, [_replied(text)])
+    reply = "load_sprocket_map"
+
+    _event(tmp_path, "s1", "Stop", transcript=transcript, last_assistant_message=reply)
+
+    terms = _terms(tmp_path / "terms" / "sessions" / "s1.json")
+    assert sorted(terms) == sorted([text, reply])
+
+
 def test_a_stop_failure_hooks_message_is_not_read(tmp_path: Path) -> None:
     _event(
         tmp_path,
