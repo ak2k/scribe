@@ -108,6 +108,7 @@ class HookInput(BaseModel):
     cwd: str
     transcript_path: str | None = None
     prompt: str | None = None
+    last_assistant_message: str | None = None
 
 
 class TermCount(BaseModel):
@@ -189,6 +190,11 @@ class _Transcript:
     # Every operator prompt in the tail, oldest first: where it sits in `texts`, its record's
     # timestamp (taken as UTC when it names no zone) and its text.
     prompts: list[tuple[int, datetime | None, str]] = field(default_factory=list)
+    # Where in `texts` the assistant's own texts sit, oldest first, blank ones left out.
+    replies: list[int] = field(default_factory=list[int])
+    # Each user record of any origin and each tool call, oldest first: how many of `texts` came
+    # before it, and whether it is a tool call.
+    breaks: list[tuple[int, bool]] = field(default_factory=list[tuple[int, bool]])
     # Oldest first, as the transcript holds them.
     custom_titles: list[str] = field(default_factory=list[str])
     ai_titles: list[str] = field(default_factory=list[str])
@@ -424,7 +430,8 @@ def _strings(value: JsonValue) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _record_texts(record: _Record) -> list[str]:
+def _record_texts(record: _Record) -> list[tuple[bool, list[str]]]:
+    """The texts of each part of `record`, with whether the part is what the assistant said."""
     if record.type not in {"user", "assistant"} or record.is_meta:
         return []
     # The operator's prompts carry origin kind "human"; task notifications carry
@@ -433,14 +440,14 @@ def _record_texts(record: _Record) -> list[str]:
         return []
     content = _Message.model_validate(record.message).content
     if isinstance(content, str):
-        return [content] if record.type == "user" else []
-    texts: list[str] = []
+        return [(False, [content])] if record.type == "user" else []
+    parts: list[tuple[bool, list[str]]] = []
     for part in content or []:
         if part.type == "text" and part.text is not None:
-            texts.append(part.text)
-        elif part.type == "tool_use" and part.tool_input is not None:
-            texts.extend(_strings(part.tool_input))
-    return texts
+            parts.append((record.type == "assistant", [part.text]))
+        elif part.type == "tool_use":
+            parts.append((False, list(_strings(part.tool_input))))
+    return parts
 
 
 def _read_transcript(lines: list[str]) -> _Transcript:
@@ -448,7 +455,7 @@ def _read_transcript(lines: list[str]) -> _Transcript:
     for line in lines:
         try:
             record = _Record.model_validate_json(line)
-            texts = _record_texts(record)
+            parts = _record_texts(record)
         except ValidationError as exc:
             # The newest line may still be half written; that is not drift.
             if all(error["type"] != "json_invalid" for error in exc.errors()):
@@ -457,9 +464,17 @@ def _read_transcript(lines: list[str]) -> _Transcript:
         when = record.timestamp
         if when is not None and when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
-        found.texts.extend((when, text) for text in texts)
-        if record.type == "user" and texts:
-            found.prompts.append((len(found.texts) - 1, when, texts[-1]))
+        start = len(found.texts)
+        if record.type == "user":
+            found.breaks.append((start, False))
+        for is_reply, texts in parts:
+            if not is_reply:
+                found.breaks.append((len(found.texts), record.type == "assistant"))
+            elif texts[0].strip():
+                found.replies.append(len(found.texts))
+            found.texts.extend((when, text) for text in texts)
+        if record.type == "user" and len(found.texts) > start:
+            found.prompts.append((len(found.texts) - 1, when, found.texts[-1][1]))
         if record.type == "custom-title" and record.custom_title:
             found.custom_titles.append(record.custom_title)
         elif record.type == "ai-title" and record.ai_title:
@@ -549,6 +564,57 @@ def _match_prompts(
     return (prompts[own][0] if own is not None else None), held, copies, pending
 
 
+def _past(reply: str, blocks: list[str]) -> str | None:
+    """What follows `blocks` in `reply`; None unless `reply` begins with them."""
+    for block in blocks:
+        reply = reply.lstrip()
+        if not reply.startswith(block):
+            return None
+        reply = reply.removeprefix(block)
+    return reply
+
+
+def _unwritten(found: _Transcript, reply: str) -> str:
+    """The part of `reply` the tail does not hold, which counts beside the tail's own copy.
+
+    No user record or tool call splits a reply, and the transcript is written in order. So only
+    the assistant's newest unbroken texts can be a copy. They are every block of `reply`, or some
+    of them while nothing follows, or its last ones where the tail starts inside it. Any other
+    text that begins or ends `reply` ("Done.") is an earlier reply's.
+    """
+    if not found.replies:
+        return reply
+    newest = found.replies[-1]
+    start = max((at for at, _ in found.breaks if at <= newest), default=None)
+    called = next((is_call for at, is_call in found.breaks if at > newest), None)
+    if called:
+        # A turn's last reply comes after its tool calls.
+        return reply
+    is_last = called is None
+    blocks = [found.texts[at][1].strip() for at in found.replies if at >= (start or 0)]
+    # What separates two blocks in `reply` is not documented. Where nothing does, a block shows
+    # only by ending a sentence.
+    for index in range(len(blocks) if is_last else 0):
+        past = _past(reply, blocks[index:])
+        if past is not None and (not past or past[0].isspace() or _ENDS.search(blocks[-1])):
+            return past
+    rest = unwritten = reply
+    for index in reversed(range(len(blocks))):
+        rest = rest.rstrip()
+        if not rest.endswith(blocks[index]):
+            break
+        rest = rest.removesuffix(blocks[index])
+        if not rest:
+            return ""
+        gap = rest[len(rest.rstrip()) :]
+        is_cut = index == 0 and start is None and not found.prompts
+        # With its first blocks missing, a last block is told from an earlier text by its line.
+        is_line = "\n" in gap or (not gap and _ENDS.search(rest) is not None)
+        if (is_last and is_line) or (is_cut and (gap or is_line)):
+            unwritten = rest
+    return unwritten
+
+
 def _session_record(
     hook: HookInput, terms_dir: Path, now: datetime, previous: SessionRecord | None
 ) -> SessionRecord:
@@ -564,6 +630,10 @@ def _session_record(
     own, held, copies, pending = _match_prompts(found.prompts, previous, hook.prompt)
     if own is not None:
         texts[own] = (texts[own][0], "")
+    # Claude Code writes the transcript behind the conversation, so Stop hands over the
+    # reply itself. On StopFailure the field holds an API error.
+    if hook.hook_event_name == "Stop":
+        texts.append((now, _unwritten(found, (hook.last_assistant_message or "").strip())))
     texts.append((now, hook.prompt or ""))
     extracted = [extract_terms(text) for _, text in texts]
     named = [repo_name(Path(hook.cwd)), *([found.branch] if found.branch else [])]
