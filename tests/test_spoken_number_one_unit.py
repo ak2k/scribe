@@ -1,0 +1,53 @@
+"""A "one" before a percent or dollar word is an amount the number check counts."""
+
+from __future__ import annotations
+
+from scribe.cleanup import verify_numbers
+from scribe.spoken_numbers import digitize
+
+
+def test_a_one_before_percent_or_dollar_is_checked() -> None:
+    cleaned = [
+        ("up one percent", "up 1%"),
+        ("up one per cent", "up 1%"),
+        ("it costs one dollar", "it costs $1"),
+        ("one dollars more", "$1 more"),
+        ("one bucks more", "$1 more"),
+        # A hyphen stands for the blank before the unit, as cleanup writes a modifier.
+        ("a one percent raise", "a one-percent raise"),
+        ("a two dollar bill", "a two-dollar bill"),
+        ("a two dollar bill", "a two\u2010dollar bill"),
+        ("a two dollar bill", "a two\u2011dollar bill"),
+        ("a ten per cent cut", "a 10-per cent cut"),
+        ("up point five percent", "up .5-percent"),
+        # A hyphenated 100 after a quantifier heads a compound and takes no unit.
+        ("a few hundred-dollar bills", "a few 100-dollar bills"),
+        ("a hundred dollar bill", "a hundred-dollar bill"),
+        ("a few five dollar bills", "a few 5-dollar bills"),
+        ("a few one hundred dollar bills", "a few $100 bills"),
+        # A "one" before any other word is still not counted.
+        ("the one who left", "who left"),
+        ("one of them left", "they left"),
+        ("one per head", "per head"),
+        ("one. Percent is the unit", "Percent is the unit"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in cleaned]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(cleaned)
+
+    dropped = [
+        verify_numbers("a one percent raise", "a raise"),
+        verify_numbers("a few hundred-dollar bills", "a few bills"),
+        verify_numbers("Several hundred-dollar bills", "Several bills"),
+    ]
+    assert [diff.missing for diff in dropped] == [["1%"], ["100"], ["100"]]
+
+    # Only one hyphen with no blank beside it stands for the blanks before a unit.
+    apart = [verify_numbers("five percent", written) for written in ("5 - percent", "5--percent")]
+    assert [(diff.missing, diff.added) for diff in apart] == [(["5%"], ["5"])] * 2
+
+    documented = " ".join((digitize.__doc__ or "").split())
+    stated = (
+        'a lone "one" directly before "percent", "per cent", "dollar", "dollars" or '
+        '"bucks" is counted'
+    )
+    assert stated in documented
