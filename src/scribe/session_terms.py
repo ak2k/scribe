@@ -569,22 +569,20 @@ def _blank_reply(texts: list[tuple[datetime, str]], found: _Transcript, reply: s
     while nothing follows them, or its last ones where the tail starts inside it. Any other text
     that begins or ends `reply` ("Done.") is an earlier reply's and counts too.
     """
-    said, held = reply.split(), list[str]()
-    whole, terms = "".join(said), set(extract_terms(reply))
+    # Compared without white space, as what separates the blocks in `reply` is not documented.
+    whole, held, terms = "".join(reply.split()), "", set(extract_terms(reply))
     blocks = [index for index in found.replies if texts[index][1].strip()]
     newest = next((index for index in blocks if index >= (found.newest or 0)), None)
     for index in reversed(blocks):
         if any(index < asked < blocks[-1] for asked, _, _ in found.prompts):
             break
-        held = [*texts[index][1].split(), *held]
-        # In whole words, so that no term of the tail's text is lost to a longer one.
+        held = "".join(texts[index][1].split()) + held
         part = index == newest and (
-            said[: len(held)] == held or (found.newest is None and said[-len(held) :] == held)
+            whole.startswith(held) or (found.newest is None and whole.endswith(held))
         )
-        # Joined without white space, as what separates the blocks in `reply` is not documented.
-        if part or "".join(held) == whole:
+        if part or held == whole:
             for block in blocks[blocks.index(index) :]:
-                # Two blocks joined into one word in `reply` can hide a term there.
+                # `reply` can run a term into a longer word, as where two blocks meet.
                 if terms.issuperset(extract_terms(texts[block][1])):
                     texts[block] = (texts[block][0], "")
             break
