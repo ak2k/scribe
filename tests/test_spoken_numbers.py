@@ -437,6 +437,74 @@ def test_half_a_million_is_checked_as_half_of_it() -> None:
     assert sentence in doc
 
 
+def test_a_number_and_a_half_is_checked_with_its_half() -> None:
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        ("in two and a half years", "in two years", ["2.5"], ["2"]),
+        ("in two and a half years", "in 2.5 years", [], []),
+        ("in two and a half years", "in 2 and a half years", [], []),
+        ("Two And A Half years", "2.5 years", [], []),
+        ("a two-and-a-half-year plan", "a 2.5-year plan", [], []),
+        ("up two and a half percent", "up 2.5%", [], []),
+        ("two and a half million users", "2.5 million users", [], []),
+        ("two and a half billion dollars", "$2.5 billion", [], []),
+        ("twenty two and a half miles", "22.5 miles", [], []),
+        # "one and a half" counts, though a lone "one" does not.
+        ("one and a half hours", "1.5 hours", [], []),
+        ("one and a half hours", "one hour", ["1.5"], []),
+        ("one and a few more", "one and a few more", [], []),
+        # A scale number keeps its value.
+        ("a million and a half", "1 million and a half", [], []),
+    ]
+
+    diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
+
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (missing, added) for _, _, missing, added in rows
+    ]
+
+    # A time, a decimal, a number of 1,000 or more and digits right after a letter
+    # take no half, and "halfway" is not one.
+    for text in (
+        "at 10:30 and a half",
+        "2.5 and a half",
+        "1,000 and a half",
+        "2026 and a half",
+        "v2 and a half",
+        "2 and a halfway",
+    ):
+        assert digitize(text) == text
+
+    doc = " ".join((digitize.__doc__ or "").split())
+    sentence = (
+        'A number of one to three digits, spoken or written, directly before "and a half" '
+        'is that number and a half ("two and a half" becomes "2.5").'
+    )
+    assert sentence in doc
+
+
+def test_a_lone_one_before_and_is_not_counted_without_a_half() -> None:
+    # Only the before side holds "one", so counting it reports a missing 1.
+    rows = [
+        ("one and a few more", "a few more"),
+        ("one and done", "done"),
+    ]
+
+    diffs = [verify_numbers(before, after) for before, after in rows]
+
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], []) for _ in rows]
+
+
+def test_a_three_digit_number_and_a_half_is_checked_with_its_half() -> None:
+    rows = [
+        ("nine hundred and a half", "900.5"),
+        ("999 and a half", "999.5"),
+    ]
+
+    diffs = [verify_numbers(before, after) for before, after in rows]
+
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], []) for _ in rows]
+
+
 def test_a_decimal_spoken_without_its_zero_is_checked_as_a_decimal() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("up point five percent", "up 5%", ["0.5%"], ["5%"]),
