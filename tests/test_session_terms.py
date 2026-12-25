@@ -2026,6 +2026,19 @@ def test_a_text_that_matches_only_part_of_a_word_keeps_its_term(tmp_path: Path, 
     assert sorted(terms) == sorted([text, reply])
 
 
+def test_a_tool_call_without_a_string_does_not_date_the_text_after_it(tmp_path: Path) -> None:
+    records = [
+        _asked("use first_key, then first_key") | {"timestamp": "2026-10-05T11:00:00Z"},
+        _called("Wait", seconds=3) | {"timestamp": "2026-10-05T11:05:00Z"},
+        _replied("Read `gear_map`."),
+    ]
+
+    _event(tmp_path, "s1", "SessionStart", transcript=_transcript(tmp_path, records))
+
+    # Both terms have the prompt's time, so the one used more often leads.
+    assert _terms(tmp_path / "terms" / "sessions" / "s1.json") == ["first_key", "gear_map"]
+
+
 def test_a_stop_failure_hooks_message_is_not_read(tmp_path: Path) -> None:
     _event(
         tmp_path,

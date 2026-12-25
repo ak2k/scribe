@@ -430,8 +430,8 @@ def _strings(value: JsonValue) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _record_texts(record: _Record) -> list[tuple[str, bool]]:
-    """Each text of `record`, with whether the assistant said it, not a tool call."""
+def _record_texts(record: _Record) -> list[tuple[bool, list[str]]]:
+    """The texts of each part of `record`, with whether the part is what the assistant said."""
     if record.type not in {"user", "assistant"} or record.is_meta:
         return []
     # The operator's prompts carry origin kind "human"; task notifications carry
@@ -440,15 +440,14 @@ def _record_texts(record: _Record) -> list[tuple[str, bool]]:
         return []
     content = _Message.model_validate(record.message).content
     if isinstance(content, str):
-        return [(content, False)] if record.type == "user" else []
-    texts: list[tuple[str, bool]] = []
+        return [(False, [content])] if record.type == "user" else []
+    parts: list[tuple[bool, list[str]]] = []
     for part in content or []:
         if part.type == "text" and part.text is not None:
-            texts.append((part.text, record.type == "assistant"))
+            parts.append((record.type == "assistant", [part.text]))
         elif part.type == "tool_use":
-            # The blank text marks a call whose input holds no string.
-            texts.extend((text, False) for text in ("", *_strings(part.tool_input)))
-    return texts
+            parts.append((False, list(_strings(part.tool_input))))
+    return parts
 
 
 def _read_transcript(lines: list[str]) -> _Transcript:
@@ -456,7 +455,7 @@ def _read_transcript(lines: list[str]) -> _Transcript:
     for line in lines:
         try:
             record = _Record.model_validate_json(line)
-            texts = _record_texts(record)
+            parts = _record_texts(record)
         except ValidationError as exc:
             # The newest line may still be half written; that is not drift.
             if all(error["type"] != "json_invalid" for error in exc.errors()):
@@ -465,14 +464,15 @@ def _read_transcript(lines: list[str]) -> _Transcript:
         when = record.timestamp
         if when is not None and when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
-        for text, is_reply in texts:
+        start = len(found.texts)
+        for is_reply, texts in parts:
             if is_reply:
                 found.replies.append(len(found.texts))
-            found.texts.append((when, text))
-        if record.type == "user" or not all(is_reply for _, is_reply in texts):
+            found.texts.extend((when, text) for text in texts)
+        if record.type == "user" or not all(is_reply for is_reply, _ in parts):
             found.newest = len(found.texts)
-        if record.type == "user" and texts:
-            found.prompts.append((len(found.texts) - 1, when, texts[-1][0]))
+        if record.type == "user" and len(found.texts) > start:
+            found.prompts.append((len(found.texts) - 1, when, found.texts[-1][1]))
         if record.type == "custom-title" and record.custom_title:
             found.custom_titles.append(record.custom_title)
         elif record.type == "ai-title" and record.ai_title:
