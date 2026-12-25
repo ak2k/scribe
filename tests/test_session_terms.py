@@ -2098,7 +2098,17 @@ def test_an_earlier_reply_that_ends_inside_a_word_of_this_one_counts_too(
     assert dict(_stopped(tmp_path, records, reply)) == counted
 
 
-def test_a_reply_the_tail_starts_inside_counts_once_behind_a_notification(tmp_path: Path) -> None:
+def test_a_first_block_behind_another_text_counts_once(tmp_path: Path) -> None:
+    records = [_asked("go"), _replied("Let me look.", "I asked Zorvath.")]
+    reply = "I asked Zorvath.\nRead `gear_map`."
+
+    assert _stopped(tmp_path, records, reply) == [("gear_map", 1)]
+
+
+@pytest.mark.parametrize("separator", ["\n", " "], ids=["line break", "space"])
+def test_a_reply_the_tail_starts_inside_counts_once_behind_a_notification(
+    tmp_path: Path, separator: str
+) -> None:
     blocks = ["Checked.", "I asked Zorvath about gear_map."]
     kept = [_replied(blocks[1]), _NOTIFIED]
     room = TAIL_BYTES - sum(len(json.dumps(record)) + 1 for record in kept)
@@ -2106,7 +2116,7 @@ def test_a_reply_the_tail_starts_inside_counts_once_behind_a_notification(tmp_pa
     records = [_asked("go"), _replied(blocks[0]), kept[0], long]
     assert len(read_tail(_transcript(tmp_path, records))) == len(kept)
 
-    assert _stopped(tmp_path, records, "\n".join(blocks)) == [("gear_map", 1)]
+    assert _stopped(tmp_path, records, separator.join(blocks)) == [("gear_map", 1)]
 
 
 @pytest.mark.parametrize(
