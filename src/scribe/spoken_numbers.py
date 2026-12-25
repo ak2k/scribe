@@ -411,8 +411,15 @@ def _before_and_a_half(words: list[_Word], index: int) -> bool:
     return (_at(words, index), _at(words, index + 1), _at(words, index + 2)) == ("and", "a", "half")
 
 
-def _is_one_unit(words: list[_Word], index: int) -> bool:
-    """Whether a percent or dollar word at `index` makes a "one" before it an amount."""
+def _is_one_unit(text: str, words: list[_Word], index: int) -> bool:
+    """Whether a percent or dollar word at `index` makes a "one" before it an amount.
+
+    A hyphen with a blank beside it is a dash ("he is the one - dollars don't
+    scare him"), so the word after it is no unit of the "one".
+    """
+    one = index - 1
+    if _hyphen_after(text, words, one) and not _hyphen_after(text, words, one, unspaced=True):
+        return False
     per_cent = (_at(words, index), _at(words, index + 1)) == ("per", "cent")
     return per_cent or _at(words, index) in _ONE_UNITS
 
@@ -472,7 +479,7 @@ def _replacements(
         # still count. Before a percent or dollar word it is an amount.
         signed = index > 0 and words[index - 1].text in _SIGNS
         halved = _before_and_a_half(words, value_end)
-        counted = fraction or signed or halved or _is_one_unit(words, value_end)
+        counted = fraction or signed or halved or _is_one_unit(text, words, value_end)
         lone_one = value == 1 and value_end == index + 1 and not counted
         bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.

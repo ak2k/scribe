@@ -73,3 +73,17 @@ def test_a_scaled_100_after_a_quantifier_keeps_its_hyphenated_unit() -> None:
     ]
     diffs = [verify_numbers(before, after) for before, after in pairs]
     assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)
+
+
+def test_a_one_before_a_spaced_hyphen_and_a_unit_word_is_not_counted() -> None:
+    # A hyphen with a blank beside it is a dash, so the "one" is still a pronoun.
+    pairs = [
+        ("He is the one, dollars don't scare him", "He is the one - dollars don't scare him"),
+        ("He is the one - dollars don't scare him", "He is the one, dollars don't scare him"),
+        ("the one, percent wise", "the one \u2011 percent wise"),
+        ("the one, per cent wise", "the one - per cent wise"),
+        ("the one, bucks aside", "the one- bucks aside"),
+        ("the one, bucks aside", "the one -bucks aside"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in pairs]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)
