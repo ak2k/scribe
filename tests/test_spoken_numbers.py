@@ -437,6 +437,61 @@ def test_half_a_million_is_checked_as_half_of_it() -> None:
     assert sentence in doc
 
 
+def test_a_decimal_spoken_without_its_zero_is_checked_as_a_decimal() -> None:
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        ("up point five percent", "up 5%", ["0.5%"], ["5%"]),
+        ("up point two five percent", "up 0.25%", [], []),
+        ("up point oh five percent", "up 0.05%", [], []),
+        ("up point five percent", "up .5%", [], []),
+        ("up 0.5%", "up .5%", [], []),
+        ("down minus point five percent", "down -.5%", [], []),
+        ("point five million users", "500,000 users", [], []),
+        ("point five billion dollars", "$.5 billion", [], []),
+        # The written forms that take the zero.
+        ("up 0.5%", "up .5 %", [], []),
+        ("up 0.5%", "up .5 percent", [], []),
+        ("up 0.5%", "up .5 per cent", [], []),
+        ("500,000 users", ".5 million users", [], []),
+        ("$500,000,000", "$.5 billion", [], []),
+        ("$500,000", "$.5M", [], []),
+        ("$500,000,000", "$.5B", [], []),
+        ("$500,000,000", "$.5bn", [], []),
+        # After a determiner "point" is a noun, and the number is whole.
+        *[
+            (f"{word} point five percent left", f"{word} point, 5% left", [], [])
+            for word in [
+                *("a", "an", "the", "this", "that", "some"),
+                *("which", "what", "any", "each", "every", "no", "another"),
+            ]
+        ],
+        ("at any point five million left", "at any point, 5 million left", [], []),
+        ("three point five percent", "3.5%", [], []),
+        # "one point five" stays the number 1.5.
+        ("at one point five percent left", "at 1.5% left", [], []),
+        # Without one of the three words after it nothing changes.
+        ("point five on the list", "point 5 on the list", [], []),
+        ("a forty five caliber", "a .45 caliber", [], []),
+        # After a letter, a "." or a "," the "." is not the point of a decimal.
+        ("about five million", "approx.5 million", [], []),
+        ("up five percent", "up...5%", [], []),
+        ("up five percent", "up,.5%", [], []),
+    ]
+
+    diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
+
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (missing, added) for _, _, missing, added in rows
+    ]
+
+    doc = " ".join((digitize.__doc__ or "").split())
+    sentence = (
+        '"point" and its digit words right before "percent", "million" or "billion" are a '
+        'decimal below one ("point five percent" becomes "0.5 percent"), unless a determiner '
+        'such as "a", "the" or "this" comes right before "point".'
+    )
+    assert sentence in doc
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [
