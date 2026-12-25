@@ -117,3 +117,30 @@ def test_an_amount_dropped_before_a_trillion_is_lost() -> None:
     assert [verify_numbers(before, after) for before, after in begun] == [
         NumberDiff(checked=1)
     ] * len(begun)
+
+
+def test_a_dropped_false_start_is_not_lost_beside_a_changed_amount() -> None:
+    rows = [
+        (
+            "Revenue was $2M, $200M.\n\nCosts were $3K.",
+            "Revenue was $200M.\n\nCosts were $2K.",
+            NumberDiff(missing=["$3000"], added=["$2000"], checked=2),
+        ),
+        (
+            "$2M today. Earlier $2M, $200M.",
+            "$2K today. Earlier $2M, $200M.",
+            NumberDiff(missing=["$2000000"], added=["$2000"], checked=2),
+        ),
+    ]
+
+    assert [verify_numbers(before, after) for before, after, _ in rows] == [
+        diff for _, _, diff in rows
+    ]
+
+
+def test_a_dropped_false_start_is_not_lost_beside_a_later_number() -> None:
+    rows = [("$2M, $200M", "$200M and $2", "$2"), ("86, 86400", "86400 and 8", "8")]
+
+    assert [verify_numbers(before, after) for before, after, _ in rows] == [
+        NumberDiff(added=[new], checked=1) for _, _, new in rows
+    ]

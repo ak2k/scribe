@@ -793,22 +793,11 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     # false starts and writes none, so a value new with none folded is new.
     said = Counter(_numeric_tokens(before, false_starts=False))
     kept = Counter(_numeric_tokens(after, false_starts=False))
-    new = kept - said
-    # A false start is changed, not dropped, when cleanup writes another leading
-    # part of the same value ("$2T, $200T" to "$2B, $200T"): it counts as said.
-    begun = tuple(new)
-    changed = {
-        start: count
-        for start, count in ((said - spoken) & (said - kept)).items()
-        if any(value.startswith(start) and value.startswith(begun) for value in said)
-    }
-    # `&` lists the values in the order of `said`, that of first appearance.
-    spoken = said & (spoken + Counter(changed))
     lost = (spoken - written) & (said - kept)
     return NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],
-        added=list(new.elements()),
+        added=list((kept - said).elements()),
         checked=sum(spoken.values()),
     )
 
