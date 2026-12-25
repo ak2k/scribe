@@ -4,7 +4,7 @@ import os
 import string
 import unicodedata
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from hypothesis import assume, given
@@ -24,9 +24,6 @@ from scribe.vocab import (
     parse_terms,
     snap,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 TERMS = ["herdr", "kbx25", "VoiceInk", "MacWhisper", "modules/darwin/base.nix"]
 
@@ -436,3 +433,91 @@ def test_an_alias_matches_its_heard_words_in_any_case_and_runs_before_snapping(
     vocab = Vocab(terms=("zq-ui",), aliases=(Alias(heard=" ".join(heard), written="zq"),))
 
     assert deliver([*said, "ui"], vocab)[0] == ["zq-ui"]
+
+
+def test_snapping_respells_the_possessive_of_an_identifier() -> None:
+    vocab = Vocab(terms=("VoiceInk", "deploy-targets.nix"), aliases=())
+
+    for mark in ("'", "\u2019"):
+        heard = f"open voice ink{mark}s settings and deploy targets.nix{mark}s hosts"
+        expected = f"open VoiceInk{mark}s settings and deploy-targets.nix{mark}s hosts"
+        assert _deliver(heard, vocab) == expected
+    # A plain plural is another word, not the term.
+    assert _deliver("two voice inks", vocab) == "two voice inks"
+
+
+def test_a_possessive_snap_keeps_the_rest_as_heard() -> None:
+    vocab = Vocab(terms=("VoiceInk", "kube-ctl"), aliases=())
+    words = ["my", "kube", "ctl's,", "and", "voice", "ink", "'s"]
+
+    delivered, edits = deliver(words, vocab)
+
+    # The possessive is attached to its word; one heard apart stays apart.
+    assert " ".join(delivered) == "my kube-ctl's, and VoiceInk 's"
+    assert edits == [
+        Edit(rule="snap", before="kube ctl's,", after="kube-ctl's,"),
+        Edit(rule="snap", before="voice ink", after="VoiceInk"),
+    ]
+    # A term that itself ends in a possessive is matched whole first.
+    longer = Vocab(terms=("VoiceInk", "Voice-Ink's"), aliases=())
+    assert _deliver("voice ink's", longer) == "Voice-Ink's"
+    # A run already spelled as a term keeps its spelling.
+    assert deliver(["VoiceInk's"], vocab) == (["VoiceInk's"], [])
+
+
+def test_the_readme_says_a_possessive_is_kept() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        'A possessive "\'s" on the run is kept: "voice ink\'s" becomes "VoiceInk\'s", '
+        "with the apostrophe as it was heard."
+    ) in " ".join(readme.split())
+
+
+def test_a_run_spelled_as_a_possessive_term_is_never_respelled_from_its_stem() -> None:
+    # The plural comes first, so it is the target for the letters of all three.
+    terms = ("VoiceInks", "Voiceink's", "VoiceInk")
+    for heard in ("Voiceink's", "(Voiceink's),"):
+        assert snap([heard], terms) == ([heard], [])
+    assert snap(["voice", "ink's"], terms)[0] == ["VoiceInk's"]
+
+    # The run stays whole: its last word is not snapped on its own.
+    spaced = ("VoiceInks", "Voice Ink's", "iNk")
+    assert snap(["Voice", "Ink's"], spaced) == (["Voice", "Ink's"], [])
+
+    # A term's own edge punctuation does not hide its spelling.
+    edged = ("AbCDEs", "@abCDE's", "AbCDE")
+    for heard in ("@abCDE's", "(@abCDE's)"):
+        assert snap([heard], edged) == ([heard], [])
+
+
+def test_the_possessive_of_a_run_spelled_as_a_term_is_left_alone() -> None:
+    terms = ("bash-rc", ".bashrc", "bashrc+", "foo bar", "bAr")
+    for mark in ("'", "\u2019"):
+        for stem in (".bashrc", "(.bashrc", "bashrc+", "foo bar"):
+            words = f"{stem}{mark}s,".split()
+            assert snap(words, terms) == (words, [])
+        # Without the term's own punctuation it is not that term's spelling.
+        assert snap([f"bashrc{mark}s"], terms)[0] == [f"bash-rc{mark}s"]
+
+
+@given(data=st.data())
+def test_no_term_sharing_its_letters_respells_the_possessive_of_a_term(data: st.DataObject) -> None:
+    term = data.draw(st.one_of(_identifiers().map("".join), _ordinary()))
+    key = _key(term)
+    before = data.draw(st.sampled_from(_SPEECH_LEAD))
+    mark = data.draw(st.sampled_from(["'", "\u2019"]))
+    after = data.draw(st.sampled_from(_SPEECH_TRAIL))
+    words = f"{before}{term}{mark}s{after}".split()
+
+    assert snap(words, (f"{key[:1]}-{key[1:]}", f"{key}-s", term)) == (words, [])
+
+
+def test_a_possessive_term_heard_without_its_edge_punctuation_does_not_hold_the_run() -> None:
+    prefixed = ("VoiceInks", "@voiceink's", "VoiceInk")
+    suffixed = ("VoiceInks", "voiceink's+", "VoiceInk")
+    for terms in (prefixed, suffixed):
+        assert snap(["(voiceink's),"], terms)[0] == ["(VoiceInk's),"]
+    # With it, the run is spelled as the term.
+    assert snap(["(@voiceink's),"], prefixed) == (["(@voiceink's),"], [])
+    assert snap(["(voiceink's+),"], suffixed) == (["(voiceink's+),"], [])
