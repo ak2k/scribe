@@ -638,7 +638,9 @@ A run of up to 4 words whose letters and digits spell an identifier-shaped
 term comes back as the term ("voice ink" becomes "VoiceInk"). Identifier-shaped
 means a digit, a capital after a lowercase letter, or punctuation inside it, and
 at least 3 letters and digits; so `TODO`, `c++` and `.bashrc` are sent to xAI but
-never snapped to. Use an alias for those. The file is re-read when it changes.
+never snapped to. Use an alias for those. A possessive "'s" on the run is kept:
+"voice ink's" becomes "VoiceInk's", with the apostrophe as it was heard. The
+file is re-read when it changes.
 
 `--override-terms FILE` names a second file in the same format, yours to edit
 when `--terms` is generated elsewhere: append `heard => written` and the next

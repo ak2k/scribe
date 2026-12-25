@@ -26,6 +26,8 @@ MAX_RUN_WORDS = 4
 MIN_SNAP_KEY = 3
 # `#` after whitespace, not inside a term: "C#" is a term, "herdr # mine" a comment.
 _COMMENT = re.compile(r"(?:^|\s)#.*")
+# Attached to its word: an "'s" heard as a word of its own stays apart.
+_POSSESSIVE = re.compile(r"(?<=\S)['\u2019]s$")
 
 
 @dataclass(frozen=True)
@@ -131,7 +133,8 @@ def snap(words: Sequence[str], terms: Sequence[str]) -> tuple[list[str], list[Ed
     run is only ever replaced by a term with its exact letters and digits, and
     only when the term holds, in order, the punctuation inside the run. Of terms
     sharing letters and digits, the first is the target, and a run already
-    spelled exactly as any term is left as it is.
+    spelled exactly as any term is left as it is. A run no term matches whole is
+    tried again without its possessive "'s", which is then put back as heard.
 
     Returns:
         The snapped words and the edits made, in order.
@@ -142,8 +145,20 @@ def snap(words: Sequence[str], terms: Sequence[str]) -> tuple[list[str], list[Ed
         if _target(term):
             targets.setdefault(_key(term), term)
     exact = frozenset(terms)
+    spellings: dict[str, list[tuple[str, str]]] = {}
+    for term in terms:
+        lead, core, trail = _edges(term)
+        spellings.setdefault(core, []).append((lead, trail))
 
-    def respell(run: str) -> str | None:
+    def spelled_as_term(run: str) -> bool:
+        # A term's own edge punctuation is part of its spelling: "bashrc" is not ".bashrc".
+        lead, core, trail = _edges(run)
+        return any(
+            lead.endswith(term_lead) and trail.startswith(term_trail)
+            for term_lead, term_trail in spellings.get(core, ())
+        )
+
+    def match(run: str) -> str | None:
         term = targets.get(_key(run))
         # Punctuation the term lacks is a boundary the speaker made: "my voice. Ink".
         if term is None or not _in_order(_inner_punctuation(run), _inner_punctuation(term)):
@@ -152,6 +167,24 @@ def snap(words: Sequence[str], terms: Sequence[str]) -> tuple[list[str], list[Ed
         if _edges(run)[1] in exact:
             return run
         return _wrap(run, term, term)
+
+    def respell(run: str) -> str | None:
+        # Whole first: a term may itself end in a possessive.
+        whole = match(run)
+        # `_edges` reads the whole run, so only a run that may hold a possessive is split.
+        if whole is not None or ("'s" not in run and "\u2019s" not in run):
+            return whole
+        lead, core, trail = _edges(run)
+        possessive = _POSSESSIVE.search(core)
+        if possessive is None:
+            return None
+        stem = lead + core[: possessive.start()]
+        # A run or stem spelled as a term stays. `match` misses that when an earlier
+        # term owns the letters, or when the spelling has edge punctuation.
+        if spelled_as_term(run) or spelled_as_term(stem):
+            return run
+        snapped = match(stem)
+        return None if snapped is None else snapped + possessive[0] + trail
 
     return _rewrite(words, "snap", respell)
 
