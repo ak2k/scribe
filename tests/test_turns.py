@@ -9,7 +9,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from scribe.schema import Source, Track, Word
-from scribe.turns import build_turns, turns_from_speakers, word_speakers
+from scribe.turns import build_turns, ends_sentence, turns_from_speakers, word_speakers
 
 Spec = tuple[int | None, float, float]
 
@@ -204,6 +204,19 @@ def test_thresholds_are_tunable() -> None:
     # word keeps its own turn, and the two id-7 runs stay separate.
     kept = build_turns(_words(MICRO_BETWEEN_RUNS), min_turn_words=1)
     assert [t.speaker for t in kept] == ["Speaker 1", "Speaker 2", "Speaker 1"]
+
+
+def test_a_sentence_that_closes_with_a_quote_or_bracket_ends_before_a_backchannel() -> None:
+    # The mark that ends the sentence sits inside the closing quote or bracket.
+    for closed in ('"yes."', "\u201cyes.\u201d", "(yes.)", "'yes?'", "[yes!]", "\u2018yes.\u2019"):
+        words = _said((0, f"And he said {closed}"), (1, "Right."), (0, "Then we all left."))
+        assert _spoken(words) == [
+            ("Speaker 1", f"And he said {closed}"),
+            ("Speaker 2", "Right."),
+            ("Speaker 1", "Then we all left."),
+        ]
+    assert ends_sentence(Word(text='"yes." ', start=0.0, end=0.3))
+    assert not ends_sentence(Word(text='("yes")', start=0.0, end=0.3))
 
 
 def test_a_backchannel_between_two_different_speakers_stays_its_own_turn() -> None:

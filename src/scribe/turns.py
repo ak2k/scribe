@@ -48,11 +48,13 @@ def _is_micro(turn: _RawTurn, min_seconds: float, min_words: int) -> bool:
 
 
 _SENTENCE_ENDS = (".", "?", "!")
+# A closing quote or bracket can follow the mark that ends a sentence.
+_CLOSERS = "\"')]\u2019\u201d"
 
 
 def ends_sentence(word: Word) -> bool:
     """Whether a word closes a sentence, by its punctuation."""
-    return word.text.rstrip().endswith(_SENTENCE_ENDS)
+    return word.text.rstrip().rstrip(_CLOSERS).endswith(_SENTENCE_ENDS)
 
 
 def _merge_adjacent(turns: list[_RawTurn]) -> list[_RawTurn]:
