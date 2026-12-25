@@ -190,11 +190,11 @@ class _Transcript:
     # Every operator prompt in the tail, oldest first: where it sits in `texts`, its record's
     # timestamp (taken as UTC when it names no zone) and its text.
     prompts: list[tuple[int, datetime | None, str]] = field(default_factory=list)
-    # Where in `texts` the assistant's own texts sit, oldest first.
+    # Where in `texts` the assistant's own texts sit, oldest first, blank ones left out.
     replies: list[int] = field(default_factory=list[int])
-    # Where in `texts` the assistant's newest message starts, behind the last user record of any
-    # origin and the last tool call; None when the tail holds neither.
-    newest: int | None = None
+    # Each user record of any origin and each tool call, oldest first: how many of `texts` came
+    # before it, and whether it is a tool call.
+    breaks: list[tuple[int, bool]] = field(default_factory=list[tuple[int, bool]])
     # Oldest first, as the transcript holds them.
     custom_titles: list[str] = field(default_factory=list[str])
     ai_titles: list[str] = field(default_factory=list[str])
@@ -465,12 +465,14 @@ def _read_transcript(lines: list[str]) -> _Transcript:
         if when is not None and when.tzinfo is None:
             when = when.replace(tzinfo=UTC)
         start = len(found.texts)
+        if record.type == "user":
+            found.breaks.append((start, False))
         for is_reply, texts in parts:
-            if is_reply:
+            if not is_reply:
+                found.breaks.append((len(found.texts), record.type == "assistant"))
+            elif texts[0].strip():
                 found.replies.append(len(found.texts))
             found.texts.extend((when, text) for text in texts)
-        if record.type == "user" or not all(is_reply for is_reply, _ in parts):
-            found.newest = len(found.texts)
         if record.type == "user" and len(found.texts) > start:
             found.prompts.append((len(found.texts) - 1, when, found.texts[-1][1]))
         if record.type == "custom-title" and record.custom_title:
@@ -562,30 +564,53 @@ def _match_prompts(
     return (prompts[own][0] if own is not None else None), held, copies, pending
 
 
-def _blank_reply(texts: list[tuple[datetime, str]], found: _Transcript, reply: str) -> None:
-    """Blank the tail's own copy of `reply`, which counts whole, so its terms count once.
+def _past(reply: str, blocks: list[str]) -> str | None:
+    """What follows `blocks` in `reply`; None unless `reply` begins with them."""
+    for block in blocks:
+        reply = reply.lstrip()
+        if not reply.startswith(block):
+            return None
+        reply = reply.removeprefix(block)
+    return reply
 
-    The transcript is written in order, so a copy has every block of `reply`, or its first ones
-    while nothing follows them, or its last ones where the tail starts inside it. Any other text
-    that begins or ends `reply` ("Done.") is an earlier reply's and counts too.
+
+def _unwritten(found: _Transcript, reply: str) -> str:
+    """The part of `reply` the tail does not hold, which counts beside the tail's own copy.
+
+    No user record or tool call splits a reply, and the transcript is written in order. So only
+    the assistant's newest unbroken texts can be a copy. They are every block of `reply`, or its
+    first ones while nothing follows them, or its last ones where the tail starts inside it. Any
+    other text that begins or ends `reply` ("Done.") is an earlier reply's.
     """
-    # Compared without white space, as what separates the blocks in `reply` is not documented.
-    whole, held, terms = "".join(reply.split()), "", set(extract_terms(reply))
-    blocks = [index for index in found.replies if texts[index][1].strip()]
-    newest = next((index for index in blocks if index >= (found.newest or 0)), None)
-    for index in reversed(blocks):
-        if any(index < asked < blocks[-1] for asked, _, _ in found.prompts):
+    if not found.replies:
+        return reply
+    newest = found.replies[-1]
+    start = max((at for at, _ in found.breaks if at <= newest), default=None)
+    called = next((is_call for at, is_call in found.breaks if at > newest), None)
+    if called:
+        # A turn's last reply comes after its tool calls.
+        return reply
+    is_last = called is None
+    blocks = [found.texts[at][1].strip() for at in found.replies if at >= (start or 0)]
+    # What separates two blocks in `reply` is not documented. Where nothing does, a block shows
+    # only by ending a sentence.
+    for index in range(len(blocks) if is_last else 0):
+        past = _past(reply, blocks[index:])
+        if past is not None and (not past or past[0].isspace() or _ENDS.search(blocks[-1])):
+            return past
+    rest = unwritten = reply
+    for index in reversed(range(len(blocks))):
+        rest = rest.rstrip()
+        if not rest.endswith(blocks[index]):
             break
-        held = "".join(texts[index][1].split()) + held
-        part = index == newest and (
-            whole.startswith(held) or (found.newest is None and whole.endswith(held))
-        )
-        if part or held == whole:
-            for block in blocks[blocks.index(index) :]:
-                # `reply` can run a term into a longer word, as where two blocks meet.
-                if terms.issuperset(extract_terms(texts[block][1])):
-                    texts[block] = (texts[block][0], "")
-            break
+        rest = rest.removesuffix(blocks[index])
+        if not rest:
+            return ""
+        gap = rest[len(rest.rstrip()) :]
+        is_cut = index == 0 and start is None and is_last
+        if is_cut and (gap or _ENDS.search(rest)):
+            unwritten = rest
+    return unwritten
 
 
 def _session_record(
@@ -604,12 +629,9 @@ def _session_record(
     if own is not None:
         texts[own] = (texts[own][0], "")
     # Claude Code writes the transcript behind the conversation, so Stop hands over the
-    # reply itself, and it counts as the prompt does: the hook's copy, not the tail's. On
-    # StopFailure the field holds an API error.
+    # reply itself. On StopFailure the field holds an API error.
     if hook.hook_event_name == "Stop":
-        reply = (hook.last_assistant_message or "").strip()
-        _blank_reply(texts, found, reply)
-        texts.append((now, reply))
+        texts.append((now, _unwritten(found, (hook.last_assistant_message or "").strip())))
     texts.append((now, hook.prompt or ""))
     extracted = [extract_terms(text) for _, text in texts]
     named = [repo_name(Path(hook.cwd)), *([found.branch] if found.branch else [])]

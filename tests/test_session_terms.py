@@ -2039,6 +2039,78 @@ def test_a_tool_call_without_a_string_does_not_date_the_text_after_it(tmp_path: 
     assert _terms(tmp_path / "terms" / "sessions" / "s1.json") == ["first_key", "gear_map"]
 
 
+@pytest.mark.parametrize(
+    ("blocks", "counted"),
+    [
+        (["Checked.", "`sprocket_map` now calls gear_map."], {"sprocket_map": 1, "gear_map": 1}),
+        (["Ask Zorvath.", "Ask Zorvath."], {"Zorvath": 2}),
+    ],
+    ids=["identifiers", "name"],
+)
+@pytest.mark.parametrize("held", [slice(2), slice(1)], ids=["both", "first"])
+def test_blocks_joined_without_a_separator_count_as_the_transcript_holds_them(
+    tmp_path: Path, held: slice, blocks: list[str], counted: dict[str, int]
+) -> None:
+    records = [_asked("go"), _replied(*blocks[held])]
+
+    assert dict(_stopped(tmp_path, records, "".join(blocks))) == counted
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        ["Read `gear_map`", "It works.", "Read `gear_map`"],
+        ["Read `gear_map` and `gear_map`.", "It works.", "It works."],
+    ],
+    ids=["first and last", "last two"],
+)
+@pytest.mark.parametrize("written", [0, 1, 2, 3])
+def test_a_reply_that_repeats_a_block_counts_as_the_transcript_will_hold_it(
+    tmp_path: Path, written: int, blocks: list[str]
+) -> None:
+    records = [_asked("go"), _replied(*blocks[:written])]
+
+    assert _stopped(tmp_path, records, "\n".join(blocks)) == [("gear_map", 2)]
+
+
+@pytest.mark.parametrize("later", [[], [_asked("try again")]], ids=["nothing", "prompt"])
+def test_an_earlier_reply_spaced_otherwise_still_counts_toward_a_name(
+    tmp_path: Path, later: list[dict[str, object]]
+) -> None:
+    records = [_asked("go"), _replied("I cannot reach Zorvath."), *later]
+
+    assert _stopped(tmp_path, records, "I can not reach Zorvath.") == [("Zorvath", 2)]
+
+
+@pytest.mark.parametrize(
+    ("said", "reply", "counted"),
+    [
+        ("Tell Zorvath", "Tell Zorvathson about gear_map", {"Zorvath": 2, "gear_map": 1}),
+        ("Tell Zorvath", "Tell Zorvath's friend about gear_map", {"Zorvath": 3, "gear_map": 1}),
+    ],
+    ids=["another word", "possessive"],
+)
+def test_an_earlier_reply_that_ends_inside_a_word_of_this_one_counts_too(
+    tmp_path: Path, said: str, reply: str, counted: dict[str, int]
+) -> None:
+    records = [_asked("who?"), _replied("Ask Zorvath."), _asked("and now?"), _replied(said)]
+
+    assert dict(_stopped(tmp_path, records, reply)) == counted
+
+
+@pytest.mark.parametrize(
+    "call",
+    [_called("TaskList"), _called("Grep", pattern="helper")],
+    ids=["no input", "string input"],
+)
+def test_a_text_before_a_tool_call_is_not_the_last_reply(
+    tmp_path: Path, call: dict[str, object]
+) -> None:
+    records = [_asked("who knows this?"), _replied("Ask Zorvath."), call]
+
+    assert _stopped(tmp_path, records, "Ask Zorvath.") == [("Zorvath", 2)]
+
+
 def test_a_stop_failure_hooks_message_is_not_read(tmp_path: Path) -> None:
     _event(
         tmp_path,
