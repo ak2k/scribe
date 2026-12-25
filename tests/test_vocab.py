@@ -481,7 +481,7 @@ def test_a_run_spelled_as_a_possessive_term_is_never_respelled_from_its_stem() -
         assert snap([heard], terms) == ([heard], [])
     assert snap(["voice", "ink's"], terms)[0] == ["VoiceInk's"]
 
-    # The whole run stays, not only its longest part that matches no stem.
+    # The run stays whole: its last word is not snapped on its own.
     spaced = ("VoiceInks", "Voice Ink's", "iNk")
     assert snap(["Voice", "Ink's"], spaced) == (["Voice", "Ink's"], [])
 
