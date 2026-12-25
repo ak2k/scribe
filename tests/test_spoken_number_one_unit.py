@@ -181,3 +181,22 @@ def test_a_hyphenated_price_dropped_from_a_list_is_no_false_start() -> None:
     assert [(diff.missing, diff.reduced, diff.added) for diff in diffs] == [
         (missing, [], []) for _, _, missing in rows
     ]
+
+
+def test_a_price_dropped_from_before_a_longer_one_word_price_is_reported() -> None:
+    # The longer price is one word, so what comes before it is no start of it.
+    rows = [
+        ("It costs 5 dollars, 500-dollar fees apply", "It costs little, 500-dollar fees apply"),
+        ("$5, 500-dollar and 600-dollar fees", "500-dollar and 600-dollar fees"),
+        ("5\u00a0dollar, 500\u00a0dollar fees", "500\u00a0dollar fees"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in rows]
+    assert [(diff.missing, diff.added) for diff in diffs] == [(["$5"], [])] * len(rows)
+
+    # A price said with plain blanks can be a start of the longer one, and a range is no unit.
+    folded = [
+        ("ten dollars, ten thousand dollars a month", "$10,000 a month"),
+        ("$1, $100-$200 a month", "$100-$200 a month"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in folded]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(folded)
