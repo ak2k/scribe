@@ -353,16 +353,20 @@ def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
     return (day[0], day[1], *year)
 
 
-def _is_ordinal_after(words: list[_Word], index: int) -> bool:
-    """Whether an ordinal word after the number that ends before `index` is that number's tail.
+def _is_ordinal_after(words: list[_Word], index: int, value: int) -> bool:
+    """Whether an ordinal word after the number that ends before `index` is the tail of `value`.
 
     A scale ordinal takes any number ("two hundredth", "five thousandth"). Any
     other ordinal word follows only a tens word, "hundred" or a scale word
     ("twenty-first", "one hundred and first"); after a unit or teen word ("a
-    five second delay") it is a unit noun and the number is a count.
+    five second delay") it is a unit noun and the number is a count. So is a
+    number from a trillion up: no list is that long, and the ordinal word opens
+    the next phrase ("two trillion third-party requests").
     """
     if _at(words, index) in _SCALE_ORDINALS:
         return True
+    if value >= _SCALES["trillion"]:
+        return False
     last = words[index - 1].text
     if last not in _TENS and last != "hundred" and last not in _SCALES:
         return False
@@ -445,7 +449,7 @@ def _replacements(
         lone_one = value == 1 and value_end == index + 1 and not fraction and not signed
         bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
-        if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end):
+        if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end, value):
             found.append((words[index].start, words[end - 1].end, f"{value}{fraction}"))
         index = last_end = end
     return found
@@ -482,7 +486,7 @@ def digitize(text: str) -> str:
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first", "two hundredth"; a count ending on a
     unit or teen word before any other ordinal word, "a five second delay", is
-    counted), and a bare "hundred" right
+    counted, and so is one from a trillion up), and a bare "hundred" right
     after a quantifier or a number ("a couple hundred", "zero hundred",
     "1.5 hundred") that opens no longer number ("a few hundred thousand"),
     ends no range ("zero-hundred") and, unless hyphened to its quantifier

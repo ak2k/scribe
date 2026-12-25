@@ -144,3 +144,23 @@ def test_a_dropped_false_start_is_not_lost_beside_a_later_number() -> None:
     assert [verify_numbers(before, after) for before, after, _ in rows] == [
         NumberDiff(added=[new], checked=1) for _, _, new in rows
     ]
+
+
+def test_a_count_from_a_trillion_up_is_checked_before_an_ordinal_word() -> None:
+    same = [
+        ("two trillion third-party requests", "2 trillion third-party requests"),
+        ("two trillion third party requests", "two trillion third-party requests"),
+        ("a two trillion second delay", "a 2 trillion second delay"),
+        (
+            "two trillion three hundred billion third-party requests",
+            "2,300,000,000,000 third-party requests",
+        ),
+    ]
+    changed = verify_numbers(
+        "two trillion third-party requests", "two billion third-party requests"
+    )
+
+    assert [verify_numbers(before, after) for before, after in same] == [
+        NumberDiff(checked=1)
+    ] * len(same)
+    assert changed == NumberDiff(missing=["2000000000000"], checked=1)
