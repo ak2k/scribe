@@ -162,11 +162,12 @@ _SPOKEN_SIGN = re.compile(
 _SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
-# rewrite compares equal and a changed value still differs.
+# rewrite compares equal and a changed value still differs. A "T" is a trillion
+# only after a currency sign: "a 3T scanner" holds no amount.
 _AMOUNT = re.compile(
     rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?)"
-    r"(?:(?P<suffix>[kK]|M|B|bn)(?![A-Za-z])"
-    rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion))\b)?"
+    r"(?:(?P<suffix>[kK]|M|B|bn|(?(currency)T|(?!)))(?![A-Za-z])"
+    rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion|trillion))\b)?"
     r"(?:[ \t]+(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)?"
 )
 # A written ".5%" is "0.5%". Only a decimal that `_AMOUNT` or a percent sign
@@ -174,7 +175,7 @@ _AMOUNT = re.compile(
 _BARE_POINT = re.compile(
     r"(?<![^\W_])(?<![.,])(?=\.\d+"
     r"(?: ?%|[ \t]+(?i:percent|per cent)\b"
-    rf"|{_SCALE_GAP}(?i:million|billion)\b|(?:M|B|bn)(?![A-Za-z])))"
+    rf"|{_SCALE_GAP}(?i:million|billion|trillion)\b|(?:M|B|bn)(?![A-Za-z])))"
 )
 _MULTIPLIERS = {
     "hundred": 100,
@@ -185,6 +186,8 @@ _MULTIPLIERS = {
     "b": 1_000_000_000,
     "bn": 1_000_000_000,
     "billion": 1_000_000_000,
+    "t": 1_000_000_000_000,
+    "trillion": 1_000_000_000_000,
 }
 
 

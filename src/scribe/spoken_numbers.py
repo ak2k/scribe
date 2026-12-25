@@ -50,14 +50,14 @@ _TENS = {
     "ninety": 90,
 }
 _HUNDRED = 100
-_SCALES = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
+_SCALES = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000, "trillion": 10**12}
 # After one of these "point" is a noun ("at this point five percent left").
 _POINT_DETERMINERS = frozenset(
     {"a", "an", "the", "this", "that", "some", "which", "what"}
     | {"any", "each", "every", "no", "another"}
 )
 # The words that make a "point five" with no whole part an amount.
-_BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion"})
+_BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion", "trillion"})
 _ORDINALS = frozenset(
     {
         "first",
@@ -91,9 +91,10 @@ _ORDINALS = frozenset(
         "thousandth",
         "millionth",
         "billionth",
+        "trillionth",
     }
 )
-_SCALE_ORDINALS = frozenset({"hundredth", "thousandth", "millionth", "billionth"})
+_SCALE_ORDINALS = frozenset({"hundredth", "thousandth", "millionth", "billionth", "trillionth"})
 _ARTICLES = frozenset({"a", "an"})
 # A bare "hundred" after one of these is an approximate size ("a couple
 # hundred"), not a separate 100.
@@ -321,7 +322,7 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
 
 
 def _bare_decimal(words: list[_Word], index: int) -> tuple[str, int] | None:
-    """Read "point five" before "percent", "million" or "billion" at `index` as "0.5"."""
+    """Read "point five" before "percent" or a scale word from "million" up as "0.5"."""
     if index > 0 and words[index - 1].text in _POINT_DETERMINERS:
         return None
     fraction, end = _decimal(words, index)
@@ -458,9 +459,10 @@ def digitize(text: str) -> str:
     token), and a year spoken in halves ("twenty twenty-six" becomes "2026").
     "half a" or "half an" before a scale word is half of that scale ("half a
     million" becomes "500000").
-    "point" and its digit words right before "percent", "million" or "billion"
-    are a decimal below one ("point five percent" becomes "0.5 percent"), unless
-    a determiner such as "a", "the" or "this" comes right before "point".
+    "point" and its digit words right before "percent", "million", "billion" or
+    "trillion" are a decimal below one ("point five percent" becomes "0.5
+    percent"), unless a determiner such as "a", "the" or "this" comes right
+    before "point".
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,
