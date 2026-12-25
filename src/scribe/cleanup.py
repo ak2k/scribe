@@ -19,7 +19,7 @@ import stat
 import time
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Context, Decimal
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -146,6 +146,8 @@ _STUTTER_GAP = re.compile(r"[ \t,/-]*")
 # A false start folds only across blanks and commas: a hyphen or slash joins
 # the two ends of a range or fraction ("1-100", "1/100"), each its own value.
 _FALSE_START_GAP = re.compile(r"[ \t,]*")
+# What follows the count of trillions in an amount.
+_AFTER_TRILLIONS = re.compile(r"(?<=\d)\d{12}\Z")
 _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # A spoken "negative" always signs the number after it, also right after a number
 # ("five negative three" is 5 and -3). A spoken "minus" signs it too ("minus five"
@@ -162,11 +164,14 @@ _SPOKEN_SIGN = re.compile(
 _SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
-# rewrite compares equal and a changed value still differs.
+# rewrite compares equal and a changed value still differs. A "T" is a trillion
+# only after a currency sign: "a 3T scanner" holds no amount. A scale word is
+# ASCII, as `digitize` reads one: without the "a" flag, "i" also matches a
+# dotless or dotted I, and `_MULTIPLIERS` has no such key.
 _AMOUNT = re.compile(
     rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?)"
-    r"(?:(?P<suffix>[kK]|M|B|bn)(?![A-Za-z])"
-    rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion))\b)?"
+    r"(?:(?P<suffix>[kK]|M|B|bn|(?(currency)T|(?!)))(?![A-Za-z])"
+    rf"|{_SCALE_GAP}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b)?"
     r"(?:[ \t]+(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)?"
 )
 # A written ".5%" is "0.5%". Only a decimal that `_AMOUNT` or a percent sign
@@ -174,7 +179,7 @@ _AMOUNT = re.compile(
 _BARE_POINT = re.compile(
     r"(?<![^\W_])(?<![.,])(?=\.\d+"
     r"(?: ?%|[ \t]+(?i:percent|per cent)\b"
-    rf"|{_SCALE_GAP}(?i:million|billion)\b|(?:M|B|bn)(?![A-Za-z])))"
+    rf"|{_SCALE_GAP}(?ai:million|billion|trillion)\b|(?:M|B|bn)(?![A-Za-z])))"
 )
 _MULTIPLIERS = {
     "hundred": 100,
@@ -185,6 +190,8 @@ _MULTIPLIERS = {
     "b": 1_000_000_000,
     "bn": 1_000_000_000,
     "billion": 1_000_000_000,
+    "t": 1_000_000_000_000,
+    "trillion": 1_000_000_000_000,
 }
 
 
@@ -707,8 +714,12 @@ def _fold_amount(match: re.Match[str]) -> str:
         return match.group()
     multiplier = suffix or scale
     if multiplier is not None:
-        value = Decimal(number.replace(",", "")) * _MULTIPLIERS[multiplier.lower()]
-        number = f"{value.normalize():f}"
+        factor = _MULTIPLIERS[multiplier.lower()]
+        # Room for every digit of the product: the caller's precision would
+        # round "$2.001T" to the amount of "$2T".
+        exact = Context(prec=len(number) + len(str(factor)))
+        value = exact.multiply(Decimal(number.replace(",", "")), factor)
+        number = f"{exact.normalize(value):f}"
     unit = (unit or "").lower()
     if unit.startswith("per"):
         return f"{sign or ''}{currency or ''}{number}%"
@@ -730,6 +741,18 @@ def _numeric_tokens(text: str, *, false_starts: bool = True) -> list[str]:
     return _value_tokens(spoken_values(text), false_starts=false_starts)
 
 
+def _begins(start: str, value: str) -> bool:
+    """Whether `value` can be the number a speaker began as `start`.
+
+    A trillion is begun only by its count ("2, 2 trillion"): "$2B, $2T" is two
+    amounts, though written out in zeros the second begins with the first. When
+    neither is a round thousand they can be one account number, begun anywhere.
+    """
+    if start.endswith("000") or value.endswith("000"):
+        value = _AFTER_TRILLIONS.sub("", value)
+    return value.startswith(start)
+
+
 def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
     tokens: list[str] = []
     previous_end = 0
@@ -749,7 +772,7 @@ def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
             false_starts
             and bool(tokens)
             and len(token) >= len(tokens[-1]) + 2
-            and token.startswith(tokens[-1])
+            and _begins(tokens[-1], token)
             and _FALSE_START_GAP.fullmatch(digits, previous_end, match.start()) is not None
         )
         if false_start:
@@ -778,15 +801,16 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     spoken = Counter(_numeric_tokens(before))
     written = Counter(_numeric_tokens(after))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
-    # cleaned to "86, 86,400"), so a value is lost or new only when both sides
-    # read alike say so: every false start folded, and none folded.
+    # cleaned to "86, 86,400"), so a value is lost only when both sides read
+    # alike say so: every false start folded, and none folded. Cleanup drops
+    # false starts and writes none, so a value new with none folded is new.
     said = Counter(_numeric_tokens(before, false_starts=False))
     kept = Counter(_numeric_tokens(after, false_starts=False))
     lost = (spoken - written) & (said - kept)
     return NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],
-        added=list(((written - spoken) & (kept - said)).elements()),
+        added=list((kept - said).elements()),
         checked=sum(spoken.values()),
     )
 

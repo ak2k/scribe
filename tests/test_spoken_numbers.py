@@ -536,7 +536,7 @@ def test_a_decimal_spoken_without_its_zero_is_checked_as_a_decimal() -> None:
         ("three point five percent", "3.5%", [], []),
         # "one point five" stays the number 1.5.
         ("at one point five percent left", "at 1.5% left", [], []),
-        # Without one of the three words after it nothing changes.
+        # Without one of the four words after it nothing changes.
         ("point five on the list", "point 5 on the list", [], []),
         ("a forty five caliber", "a .45 caliber", [], []),
         # After a letter, a "." or a "," the "." is not the point of a decimal.
@@ -553,9 +553,9 @@ def test_a_decimal_spoken_without_its_zero_is_checked_as_a_decimal() -> None:
 
     doc = " ".join((digitize.__doc__ or "").split())
     sentence = (
-        '"point" and its digit words right before "percent", "million" or "billion" are a '
-        'decimal below one ("point five percent" becomes "0.5 percent"), unless a determiner '
-        'such as "a", "the" or "this" comes right before "point".'
+        '"point" and its digit words right before "percent", "million", "billion" or '
+        '"trillion" are a decimal below one ("point five percent" becomes "0.5 percent"), '
+        'unless a determiner such as "a", "the" or "this" comes right before "point".'
     )
     assert sentence in doc
 
