@@ -87,3 +87,14 @@ def test_a_one_before_a_spaced_hyphen_and_a_unit_word_is_not_counted() -> None:
     ]
     diffs = [verify_numbers(before, after) for before, after in pairs]
     assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)
+
+
+def test_a_hyphenated_100_parted_from_a_quantifier_by_a_dash_takes_its_unit() -> None:
+    # A hyphen with a blank beside it parts the two as a comma does.
+    pairs = [
+        ("We took a few, hundred-dollar bills mostly", "We took a few - 100-dollar bills mostly"),
+        ("We took a few - a hundred-dollar bill each", "We took a few, a hundred-dollar bill each"),
+        ("We took several, hundred-dollar bills", "We took several- 100-dollar bills"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in pairs]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)

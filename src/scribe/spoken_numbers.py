@@ -153,6 +153,9 @@ _WORD = re.compile(r"[A-Za-z]+")
 _BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 _HYPHEN = re.compile(r"[-\u2010\u2011]")
 _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
+# A hyphen with a blank beside it is a dash where a number meets its unit or its
+# quantifier ("he is the one - dollars don't scare him"), as in cleanup's amounts.
+_DASHLESS_JOIN = re.compile(rf"{_BLANK}+|{_HYPHEN.pattern}")
 # A written number leaves a bare "hundred" after it what its spoken form leaves
 # it, so "1.5 hundred" and "one point five hundred" compare equal; cleanup's
 # amount fold then reads "2 hundred" as 200, as "two hundred" digitizes.
@@ -412,13 +415,10 @@ def _before_and_a_half(words: list[_Word], index: int) -> bool:
 
 
 def _is_one_unit(text: str, words: list[_Word], index: int) -> bool:
-    """Whether a percent or dollar word at `index` makes a "one" before it an amount.
-
-    A hyphen with a blank beside it is a dash ("he is the one - dollars don't
-    scare him"), so the word after it is no unit of the "one".
-    """
-    one = index - 1
-    if _hyphen_after(text, words, one) and not _hyphen_after(text, words, one, unspaced=True):
+    """Whether a percent or dollar word at `index` makes a "one" before it an amount."""
+    if index == len(words):
+        return False
+    if not _DASHLESS_JOIN.fullmatch(text, words[index - 1].end, words[index].start):
         return False
     per_cent = (_at(words, index), _at(words, index + 1)) == ("per", "cent")
     return per_cent or _at(words, index) in _ONE_UNITS
@@ -430,7 +430,7 @@ def ends_in_quantifier(text: str) -> bool:
     if not chains:
         return False
     last = chains[-1][-1]
-    joined = last.end == len(text) or _JOIN.fullmatch(text, last.end) is not None
+    joined = last.end == len(text) or _DASHLESS_JOIN.fullmatch(text, last.end) is not None
     return joined and last.text in _QUANTIFIERS
 
 
