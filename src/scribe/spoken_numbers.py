@@ -335,14 +335,16 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
 
 def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] | None:
     """Read "point five" before a unit, "million" or "billion" at `index` as "0.5"."""
-    if index > 0 and words[index - 1].text in _POINT_DETERMINERS:
-        return None
+    preceding = words[index - 1].text if index > 0 else ""
     fraction, end = _decimal(words, index)
-    if not fraction:
+    if not fraction or preceding in _POINT_DETERMINERS:
         return None
-    unit = end + 1 if _at(words, end) == "thousand" else end
-    if _at(words, end) not in _BARE_DECIMAL_UNITS and not _is_one_unit(text, words, unit):
-        return None
+    if _at(words, end) not in _BARE_DECIMAL_UNITS:
+        unit = end + 1 if _at(words, end) == "thousand" else end
+        # A dollar amount after a "price point" is a whole price.
+        priced = preceding == "price" and _at(words, unit) in _ONE_UNITS
+        if priced or not _is_one_unit(text, words, unit):
+            return None
     return f"0{fraction}", end
 
 
@@ -509,7 +511,8 @@ def digitize(text: str) -> str:
     are a decimal below one ("point five percent" becomes "0.5 percent"), unless
     a determiner such as "a", "the" or "this" comes right before "point". They
     are one before "per cent", "dollar", "dollars" or "bucks" too, and before
-    "thousand" when a percent or dollar word comes after it.
+    "thousand" when a percent or dollar word comes after it; a dollar amount
+    after "price point" is whole.
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,

@@ -200,3 +200,16 @@ def test_a_price_dropped_from_before_a_longer_one_word_price_is_reported() -> No
     ]
     diffs = [verify_numbers(before, after) for before, after in folded]
     assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(folded)
+
+
+def test_a_dollar_amount_after_a_price_point_is_whole() -> None:
+    pairs = [
+        ("at that price point one dollar matters", "At that price point, $1 matters"),
+        ("at this price point five dollars is a lot", "At this price point, $5 is a lot"),
+        ("at a price point five thousand dollars lower", "at a price point $5,000 lower"),
+        # Before a percent word it is still the decimal.
+        ("they cut the price point one per cent", "they cut the price 0.1%"),
+        ("they cut the price point five percent", "they cut the price 0.5%"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in pairs]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)
