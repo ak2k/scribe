@@ -157,6 +157,12 @@ _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 _WRITTEN_BEFORE_HUNDRED = re.compile(
     rf"(?:(?<![\d.,])\d+|\d\.\d+){_BLANK}+(?=(?i:hundred)(?![A-Za-z]))"
 )
+# One to three digits, so a number under 1,000, then "and a half". Matched on the
+# rewritten text, so the spoken and the written number read the same.
+_AND_A_HALF = re.compile(
+    rf"(?<![^\W_])(?<![.,:])(\d{{1,3}})(?:{_JOIN.pattern})(?i:and)"
+    rf"(?:{_JOIN.pattern})(?i:a)(?:{_JOIN.pattern})(?i:half)(?![^\W\d_])"
+)
 
 
 @dataclass(frozen=True)
@@ -403,6 +409,10 @@ def _is_bare_hundred(text: str, words: list[_Word], index: int, end: int, last_e
     return last_end == index and not (tied or compound)
 
 
+def _before_and_a_half(words: list[_Word], index: int) -> bool:
+    return (_at(words, index), _at(words, index + 1), _at(words, index + 2)) == ("and", "a", "half")
+
+
 def _replacements(
     text: str, words: list[_Word], *, after_number: bool
 ) -> list[tuple[int, int, str]]:
@@ -444,9 +454,11 @@ def _replacements(
         fraction, end = _decimal(words, value_end)
         # A lone "one" is far more often a pronoun or "one of them" than a
         # count, and a count spelled that way is rarely what a number check is
-        # for; "one hundred", "one point five" or "minus one" still count.
+        # for; "one hundred", "one point five", "one and a half" or "minus one"
+        # still count.
         signed = index > 0 and words[index - 1].text in _SIGNS
-        lone_one = value == 1 and value_end == index + 1 and not fraction and not signed
+        halved = _before_and_a_half(words, value_end)
+        lone_one = value == 1 and value_end == index + 1 and not (fraction or signed or halved)
         bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
         if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end, value):
@@ -463,6 +475,8 @@ def digitize(text: str) -> str:
     token), and a year spoken in halves ("twenty twenty-six" becomes "2026").
     "half a" or "half an" before a scale word is half of that scale ("half a
     million" becomes "500000").
+    A number of one to three digits, spoken or written, directly before "and a
+    half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
     "trillion" are a decimal below one ("point five percent" becomes "0.5
     percent"), unless a determiner such as "a", "the" or "this" comes right
@@ -499,8 +513,9 @@ def digitize(text: str) -> str:
         text: Any text.
 
     Returns:
-        The text with each counted number's words replaced by its digit form,
-        everything else untouched.
+        The text with each counted number's words replaced by its digit form
+        and each such "and a half" folded into its number, everything else
+        untouched.
 
     """
     pieces: list[str] = []
@@ -512,4 +527,4 @@ def digitize(text: str) -> str:
             pieces.extend([text[cursor:start], digits])
             cursor = end
     pieces.append(text[cursor:])
-    return "".join(pieces)
+    return _AND_A_HALF.sub(r"\1.5", "".join(pieces))
