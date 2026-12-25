@@ -102,6 +102,7 @@ def test_an_amount_dropped_before_a_trillion_is_lost() -> None:
         ("two thousand, two trillion", "two trillion", "2000"),
         ("$2.5B, $2.5T", "$2.5T", "$2500000000"),
         ("$2T, $200T", "$200T", "$2000000000000"),
+        ("two billion, two trillion and five", "two trillion and five", "2000000000"),
     ]
     # Only a leading part of the count of trillions is a false start.
     begun = [
