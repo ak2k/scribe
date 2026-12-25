@@ -332,3 +332,23 @@ def test_a_thousand_percent_after_a_point_reads_alike_in_both_spellings() -> Non
     assert [(diff.missing, diff.added) for diff in diffs] == [
         (missing, added) for _, _, missing, added in rows
     ]
+
+
+def test_a_price_written_with_no_zero_after_its_sign_matches_either_way_it_was_said() -> None:
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        ("Pay a .50-dollar fee", "Pay a $.50 fee", [], []),
+        ("Pay a .50 dollar fee", "Pay a $ .50 fee", [], []),
+        ("it is point five dollars", "it is $.50", [], []),
+        ("a $.50 fee", "a $0.50 fee", [], []),
+        ("a \u20ac0.50 fee", "a \u20ac.50 fee", [], []),
+        # "fifty cents" is a 50 with no unit, and "$.50" is how it is written.
+        ("it is fifty cents", "it is $.50", [], []),
+        ("fifty cents for 7 of them", "$.50 for them", ["7"], []),
+        ("a .50-dollar fee", "a $.05 fee", ["$0.5"], ["$0.05"]),
+        ("a $.50 fee", "a $50 fee", ["$0.5"], ["$50"]),
+        ("a fifty dollar fee", "a $.50 fee", ["$50"], ["$0.5"]),
+    ]
+    diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (missing, added) for _, _, missing, added in rows
+    ]

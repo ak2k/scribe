@@ -190,6 +190,8 @@ _BARE_POINT = re.compile(
     rf"(?: ?%|{_SCALE}?{_UNIT}"
     rf"|{_SCALE_GAP}(?i:million|billion)\b|(?:M|B|bn)(?![A-Za-z])))"
 )
+# The blank, if any, between a currency symbol and the point of an amount with no zero.
+_NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
 _MULTIPLIERS = {
     "hundred": 100,
     "k": 1_000,
@@ -798,6 +800,16 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
         reduced; two in and none out reports two missing.
 
     """
+    # "$.50" stands for ".50 dollars", and also for "fifty cents", whose number is a
+    # 50 with no unit: of the two readings the one that differs less was meant.
+    zeroed = [_NO_ZERO.sub(r"\g<1>0", text) for text in (before, after)]
+    diffs = [_number_diff(*zeroed)]
+    if zeroed != [before, after]:
+        diffs.append(_number_diff(before, after))
+    return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
+
+
+def _number_diff(before: str, after: str) -> NumberDiff:
     spoken = Counter(_numeric_tokens(before))
     written = Counter(_numeric_tokens(after))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
