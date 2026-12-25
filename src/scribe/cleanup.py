@@ -164,17 +164,22 @@ _SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
 # rewrite compares equal and a changed value still differs. One unspaced hyphen
 # joins a unit as blanks do ("a two-dollar bill"); a spaced one is a dash.
-_AMOUNT = re.compile(
-    rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?)"
+_SCALE = (
     r"(?:(?P<suffix>[kK]|M|B|bn)(?![A-Za-z])"
-    rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion))\b)?"
-    r"(?:(?:[ \t]+|(?P<hyphen>[-\u2010\u2011]))(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)?"
+    rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion))\b)"
+)
+_UNIT = (
+    r"(?:(?:[ \t]+|(?P<hyphen>[-\u2010\u2011]))"
+    r"(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)"
+)
+_AMOUNT = re.compile(
+    rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?){_SCALE}?{_UNIT}?"
 )
 # A written ".5%" is "0.5%". Only a decimal that `_AMOUNT` or a percent sign
 # gives a unit takes the zero: a bare ".45" (a caliber) stays as it is.
 _BARE_POINT = re.compile(
     r"(?<![^\W_])(?<![.,])(?=\.\d+"
-    r"(?: ?%|(?:[ \t]+|[-\u2010\u2011])(?i:percent|per cent)\b"
+    rf"(?: ?%|{_SCALE}?{_UNIT}"
     rf"|{_SCALE_GAP}(?i:million|billion)\b|(?:M|B|bn)(?![A-Za-z])))"
 )
 _MULTIPLIERS = {

@@ -119,3 +119,25 @@ def test_a_spoken_decimal_below_one_keeps_its_point_before_every_counted_unit() 
     assert [(diff.missing, diff.added) for diff in diffs] == [
         (missing, added) for _, _, missing, added in rows
     ]
+
+
+def test_a_written_decimal_with_no_zero_keeps_its_point_before_every_unit() -> None:
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        ("a .50-dollar fee", "a $0.50 fee", [], []),
+        ("a .50 dollar fee", "a $0.50 fee", [], []),
+        ("point five bucks each", ".5 bucks each", [], []),
+        ("a .5K-dollar fee", "a $500 fee", [], []),
+        ("point five thousand dollars", ".5 thousand dollars", [], []),
+        ("a .50-dollar fee", "a $50 fee", ["$0.5"], ["$50"]),
+        ("a $50 fee", "a .50\u2011dollar fee", ["$50"], ["$0.5"]),
+        ("a .5K-dollar fee", "a $5K fee", ["$500"], ["$5000"]),
+        ("a .5 thousand-dollar fee", "a $5,000 fee", ["$500"], ["$5000"]),
+        ("point five thousand-dollar steps", "$5,000 steps", ["$500"], ["$5000"]),
+        # With no unit a decimal still reads as before.
+        ("a forty five caliber", "a .45-caliber", [], []),
+        ("point five thousand people", ".5 thousand people", [], []),
+    ]
+    diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (missing, added) for _, _, missing, added in rows
+    ]

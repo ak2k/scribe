@@ -340,7 +340,8 @@ def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] 
     fraction, end = _decimal(words, index)
     if not fraction:
         return None
-    if _at(words, end) not in _BARE_DECIMAL_UNITS and not _is_one_unit(text, words, end):
+    unit = end + 1 if _at(words, end) == "thousand" else end
+    if _at(words, end) not in _BARE_DECIMAL_UNITS and not _is_one_unit(text, words, unit):
         return None
     return f"0{fraction}", end
 
@@ -505,7 +506,8 @@ def digitize(text: str) -> str:
     "point" and its digit words right before "percent", "million" or "billion"
     are a decimal below one ("point five percent" becomes "0.5 percent"), unless
     a determiner such as "a", "the" or "this" comes right before "point". They
-    are one before "per cent", "dollar", "dollars" or "bucks" too.
+    are one before "per cent", "dollar", "dollars" or "bucks" too, and before
+    "thousand" when a percent or dollar word comes after it.
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,
