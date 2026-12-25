@@ -305,6 +305,14 @@ def _basis_points(words: list[_Word], index: int) -> tuple[str, int] | None:
     return str(hundreds * _HUNDRED + rest[0]), rest[1]
 
 
+def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
+    """Read "half a million" at `index` as one number, half of the scale."""
+    if _at(words, index) != "half" or _at(words, index + 1) not in _ARTICLES:
+        return None
+    scale = _SCALES.get(_at(words, index + 2))
+    return None if scale is None else (str(scale // 2), index + 3)
+
+
 def _is_range(words: list[_Word], index: int, end: int) -> bool:
     """Whether the pair read from `index` to `end` is a range before a unit; an "oh" keeps it."""
     before_unit = _at(words, end) in _UNIT_WORDS or _before_basis_points(words, end)
@@ -387,7 +395,7 @@ def _replacements(
             found.append((words[year_index].start, words[end - 1].end, year))
             index = last_end = end
             continue
-        amount = _basis_points(words, index)
+        amount = _basis_points(words, index) or _half_of_scale(words, index)
         if amount is not None:
             found.append((words[index].start, words[amount[1] - 1].end, amount[0]))
             index = last_end = amount[1]
@@ -427,6 +435,8 @@ def digitize(text: str) -> str:
     Counted: "zero", "two" through "nine" on their own ("six PM"), any larger
     cardinal or decimal, a clock time ("six thirty" becomes "6:30", one
     token), and a year spoken in halves ("twenty twenty-six" becomes "2026").
+    "half a" or "half an" before a scale word is half of that scale ("half a
+    million" becomes "500000").
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,
