@@ -56,6 +56,17 @@ _POINT_DETERMINERS = frozenset(
     {"a", "an", "the", "this", "that", "some", "which", "what"}
     | {"any", "each", "every", "no", "another"}
 )
+# These make a noun of it too, and the dollar amount after it a whole one.
+_POINT_NOUNS = frozenset({"price", "basis"})
+# After one of these "point" is no noun, so the dollar amount it opens is a decimal.
+# Any other word may make a noun of it ("breaking point", "charge point"), so a word
+# goes on this list only when no such noun starts with it.
+_DECIMAL_LEAD = re.compile(
+    r"(?i:(?:(?<=\bit['\u2019])|(?<=\bthat['\u2019])|(?<=\bthere['\u2019]))s"
+    r"|is|are|was|were|be|been|of|at|by|to|from|for|with|than|about|around|over|under"
+    r"|up|down|and|or|minus|negative|just|like|roughly|nearly|almost"
+    r"|costs|costing|pays|paid|charges|charged)"
+)
 # The words that make a "point five" with no whole part an amount, beside
 # those that make a lone "one" one.
 _BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion"})
@@ -335,17 +346,42 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
 
 def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] | None:
     """Read "point five" before a unit, "million" or "billion" at `index` as "0.5"."""
-    preceding = words[index - 1].text if index > 0 else ""
     fraction, end = _decimal(words, index)
-    if not fraction or preceding in _POINT_DETERMINERS:
+    if not fraction or _point_lead(text, words, index) in _POINT_DETERMINERS:
+        return None
+    if not all(_is_dashless(text, words, digit) for digit in range(index + 1, end)):
         return None
     if _at(words, end) not in _BARE_DECIMAL_UNITS:
         unit = end + 1 if _at(words, end) == "thousand" else end
-        # A dollar amount after a "price point" is a whole price.
-        priced = preceding == "price" and _at(words, unit) in _ONE_UNITS
-        if priced or not _is_one_unit(text, words, unit):
+        if not _is_one_unit(text, words, unit):
+            return None
+        if _at(words, unit) != "per" and not _opens_decimal(text, words, index):
             return None
     return f"0{fraction}", end
+
+
+def _point_lead(text: str, words: list[_Word], index: int) -> str:
+    """The word the "point" at `index` is joined to, empty after a dash or other break."""
+    return words[index - 1].text if index > 0 and _is_dashless(text, words, index) else ""
+
+
+def _opens_decimal(text: str, words: list[_Word], index: int) -> bool:
+    """Whether the "point" at `index` stands where it can be no noun."""
+    if not _point_lead(text, words, index):
+        return True
+    lead = words[index - 1]
+    return _DECIMAL_LEAD.fullmatch(text, lead.start, lead.end) is not None
+
+
+def _after_unclear_point(text: str, words: list[_Word], index: int) -> bool:
+    """Whether the digit word at `index` follows a "point" that may be a noun or a decimal's."""
+    while index > 0 and _is_dashless(text, words, index):
+        index -= 1
+        if words[index].text == "point":
+            return _point_lead(text, words, index) not in _POINT_DETERMINERS | _POINT_NOUNS
+        if words[index].text not in _DECIMAL_DIGITS:
+            break
+    return False
 
 
 def _is_range(words: list[_Word], index: int, end: int) -> bool:
@@ -484,10 +520,13 @@ def _replacements(
         # A lone "one" is far more often a pronoun or "one of them" than a
         # count, and a count spelled that way is rarely what a number check is
         # for; "one hundred", "one point five", "one and a half" or "minus one"
-        # still count. Before a percent or dollar word it is an amount.
+        # still count. Before a percent or dollar word it is an amount, unless it
+        # may be a tenth ("the breaking point one dollar").
         signed = index > 0 and words[index - 1].text in _SIGNS
         halved = _before_and_a_half(words, value_end)
-        counted = fraction or signed or halved or _is_one_unit(text, words, value_end)
+        unclear = _after_unclear_point(text, words, index)
+        amount = _is_one_unit(text, words, value_end) and not unclear
+        counted = fraction or signed or halved or amount
         lone_one = value == 1 and value_end == index + 1 and not counted
         bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
@@ -510,9 +549,12 @@ def digitize(text: str) -> str:
     "point" and its digit words right before "percent", "million" or "billion"
     are a decimal below one ("point five percent" becomes "0.5 percent"), unless
     a determiner such as "a", "the" or "this" comes right before "point". They
-    are one before "per cent", "dollar", "dollars" or "bucks" too, and before
-    "thousand" when a percent or dollar word comes after it; a dollar amount
-    after "price point" is whole.
+    are one before "per cent" too. Before "dollar", "dollars" or "bucks", and
+    before "thousand" with a percent or dollar word after it, they are one only
+    where "point" can be no noun: after a break, or a word such as "of", "is" or
+    "costs". After any other word ("price point", "breaking point") the amount is
+    whole, and a lone "one" counted only if that word is "price", "basis" or a
+    determiner.
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,

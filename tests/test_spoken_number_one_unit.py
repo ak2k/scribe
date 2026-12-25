@@ -272,3 +272,33 @@ def test_a_number_before_a_percentage_one_digit_longer_is_its_own_value() -> Non
     ]
     diffs = [verify_numbers(before, after) for before, after in folded]
     assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(folded)
+
+
+def test_a_dollar_amount_after_a_point_that_may_be_a_noun_reads_as_no_decimal() -> None:
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        ("For each basis point one dollar is due", "For each basis point, $1 is due", [], []),
+        ("each basis point five dollars more", "each basis point, $0.50 more", ["$5"], ["$0.5"]),
+        ("each basis point one dollar more", "each basis point, $0.10 more", ["$1"], ["$0.1"]),
+        # A dash parts the number from the noun before it, whatever the unit.
+        ("Last point - one dollar is enough", "Last point, $1 is enough", [], []),
+        ("Last point - one dollar is enough", "Last point, $0.10", ["$1"], ["$0.1"]),
+        ("Last point - five per cent is enough", "Last point, 5% is enough", [], []),
+        ("Last point - five percent is enough", "Last point, 5% is enough", [], []),
+        # Any other word may make a noun of it: the number is whole, and a "one" uncounted.
+        ("the breaking point five dollars", "the breaking point, $5", [], []),
+        ("the breaking point five dollars", "the breaking point, $0.50", ["$5"], ["$0.5"]),
+        ("the breaking point one dollar", "the breaking point, $0.10", [], ["$0.1"]),
+        ("tipping point oh one dollars", "tipping $1", [], ["$1"]),
+        # Where no noun can stand, or after a break, "point" opens a decimal.
+        ("The rate is point one dollars a mile", "The rate is $0.10 a mile", [], []),
+        ("it costs point oh five dollars", "it costs $0.05", [], []),
+        ("it's point five dollars a mile", "it's $0.50 a mile", [], []),
+        ("it\u2019s point five dollars a mile", "it\u2019s $5 a mile", ["$0.5"], ["$5"]),
+        ("the seller's point five dollars", "the seller's point, $5", [], []),
+        ("from point five to point six dollars", "from point 5 to $0.60", [], []),
+        ("the rate, point five dollars", "the rate - point five dollars", [], []),
+    ]
+    diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (missing, added) for _, _, missing, added in rows
+    ]
