@@ -418,14 +418,16 @@ def _before_and_a_half(words: list[_Word], index: int) -> bool:
     return (_at(words, index), _at(words, index + 1), _at(words, index + 2)) == ("and", "a", "half")
 
 
+def _is_dashless(text: str, words: list[_Word], index: int) -> bool:
+    """Whether blanks or one unspaced hyphen join the word at `index` to the one before it."""
+    return _DASHLESS_JOIN.fullmatch(text, words[index - 1].end, words[index].start) is not None
+
+
 def _is_one_unit(text: str, words: list[_Word], index: int) -> bool:
     """Whether a percent or dollar word at `index` makes a "one" or decimal before it an amount."""
-    if index == len(words):
-        return False
-    if not _DASHLESS_JOIN.fullmatch(text, words[index - 1].end, words[index].start):
-        return False
-    per_cent = (_at(words, index), _at(words, index + 1)) == ("per", "cent")
-    return per_cent or _at(words, index) in _ONE_UNITS
+    if (_at(words, index), _at(words, index + 1)) == ("per", "cent"):
+        return _is_dashless(text, words, index) and _is_dashless(text, words, index + 1)
+    return _at(words, index) in _ONE_UNITS and _is_dashless(text, words, index)
 
 
 def ends_in_quantifier(text: str) -> bool:

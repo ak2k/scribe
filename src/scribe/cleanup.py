@@ -158,7 +158,8 @@ _SPOKEN_SIGN = re.compile(
     r"|(?i:negative))"
     rf"(?:[ \t]+|-)(?=(?:{_CURRENCY})?\d)"
 )
-# The blanks digitize reads a bare "hundred" across (spoken_numbers' _BLANK).
+# The blanks digitize reads a bare "hundred", or the unit after a "one", across
+# (spoken_numbers' _BLANK).
 _SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
@@ -169,8 +170,8 @@ _SCALE = (
     rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion))\b)"
 )
 _UNIT = (
-    r"(?:(?:[ \t]+|(?P<hyphen>[-\u2010\u2011]))"
-    r"(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)"
+    rf"(?:(?:{_SCALE_GAP}|(?P<hyphen>[-\u2010\u2011]))"
+    rf"(?P<unit>(?i:dollars?|bucks|percent|per(?:{_SCALE_GAP}|[-\u2010\u2011])cent))\b)"
 )
 _AMOUNT = re.compile(
     rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?){_SCALE}?{_UNIT}?"

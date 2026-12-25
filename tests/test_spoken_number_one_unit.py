@@ -141,3 +141,25 @@ def test_a_written_decimal_with_no_zero_keeps_its_point_before_every_unit() -> N
     assert [(diff.missing, diff.added) for diff in diffs] == [
         (missing, added) for _, _, missing, added in rows
     ]
+
+
+def test_a_unit_after_any_blank_the_one_is_counted_across_is_checked() -> None:
+    # A no-break blank, or a hyphen in "per-cent", is no reason to lose the unit.
+    blanks = ("\t", "\u00a0", "\u2009", "\u202f")
+    kept = [
+        *[(f"up one{blank}percent", "up 1%") for blank in blanks],
+        *[(f"up one per{blank}cent", "up 1%") for blank in blanks],
+        *[(f"up point one{blank}per{blank}cent", "up 0.1%") for blank in blanks],
+        *[(f"it costs one{blank}dollar", "it costs $1") for blank in blanks],
+        *[(f"up .5{blank}percent", "up 0.5%") for blank in blanks],
+        ("up one per-cent", "up 1%"),
+        # A dash parts "per" from "cent", as it parts a number from its unit.
+        ("one per - cent", "per - cent"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in kept]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(kept)
+
+    units = [f"one{blank}percent" for blank in blanks]
+    units += [f"one per{blank}cent" for blank in (*blanks, "-", "\u2011")]
+    lost = [verify_numbers(f"up {spoken}", "up 1") for spoken in units]
+    assert [(diff.missing, diff.added) for diff in lost] == [(["1%"], ["1"])] * len(units)
