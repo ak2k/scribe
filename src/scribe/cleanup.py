@@ -130,8 +130,9 @@ _NOT_ALNUM = re.compile(r"[\W_]+")
 # (spoken_numbers' _BLANK).
 _SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
 # A no-break space counts only before "or" and "minus", where `_SPOKEN_SIGN` looks
-# behind; elsewhere it can group digits ("1\u00a0100").
-_BLANKS = re.compile(rf"{_SCALE_GAP}(?=(?i:or|minus)\b)|[ \t]+")
+# behind; elsewhere it can group digits ("1\u00a0100"). Tried once per run of blanks,
+# or a long run takes time in the square of its length.
+_BLANKS = re.compile(rf"(?<!\s){_SCALE_GAP}(?=(?i:or|minus)\b)|[ \t]+")
 # A minus is a sign only where nothing but a space or "(" precedes it: between
 # two numbers ("5-10", "2026-09-09") it joins a range or a date.
 _SIGN = r"(?:(?<![^\s(])[-\N{MINUS SIGN}])"
