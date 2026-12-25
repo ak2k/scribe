@@ -213,3 +213,19 @@ def test_a_dollar_amount_after_a_price_point_is_whole() -> None:
     ]
     diffs = [verify_numbers(before, after) for before, after in pairs]
     assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)
+
+
+def test_an_underscore_in_the_text_is_no_mark_of_a_price() -> None:
+    rows: list[tuple[str, str, list[str], list[str], list[str]]] = [
+        ("Set it to 1_000", "Set it to 1_000_000", [], [], ["000"]),
+        ("score 5_5 today", "score 5 today", [], ["5"], []),
+        ("5, 500_watt motors", "500_watt motors", [], [], []),
+        ("pin 10_ minus 5", "pin 10_ -5", [], [], []),
+        # Nor is the character that does mark one, should the text hold it.
+        ("1\ufdd0000", "1\ufdd0000\ufdd0000", [], [], ["000"]),
+        ("5, 500\ufdd0 watts", "500\ufdd0 watts", [], [], []),
+    ]
+    diffs = [verify_numbers(before, after) for before, after, *_ in rows]
+    assert [(diff.missing, diff.reduced, diff.added) for diff in diffs] == [
+        (missing, reduced, added) for _, _, missing, reduced, added in rows
+    ]

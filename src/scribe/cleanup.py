@@ -139,13 +139,16 @@ _CURRENCY = r"(?:(?<![A-Za-z])[A-Z]{1,2}(?=\$))?[$€£] ?"
 _NUMERIC_TOKEN = re.compile(
     rf"\d{{1,2}}:\d{{2}}|{_SIGN}?(?:{_CURRENCY})?\d[\d,]*(?:\.\d+)?(?: ?%)?"
 )
+# `_fold_amount` puts this after a price that is one word. A noncharacter, which is
+# no letter, digit or blank; `spoken_values` takes it out of the text it is given.
+_ONE_WORD = "\ufdd0"
 # Turns are joined with a blank line, so a newline in the gap is a turn boundary
 # and a repeat across it is two values, not a stutter. A hyphen or slash is
 # how cleanup writes a spoken "fifty fifty", which collapses the same way.
-_STUTTER_GAP = re.compile(r"[ \t,/_-]*")
+_STUTTER_GAP = re.compile(rf"[ \t,/{_ONE_WORD}-]*")
 # A false start folds only across blanks and commas: a hyphen or slash joins
 # the two ends of a range or fraction ("1-100", "1/100"), each its own value, and
-# the "_" of `_fold_amount` ends a price that is one word.
+# `_ONE_WORD` ends a price.
 _FALSE_START_GAP = re.compile(r"[ \t,]*")
 _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # A spoken "negative" always signs the number after it, also right after a number
@@ -153,9 +156,10 @@ _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # is "-5"), except as subtraction after an amount ("$10 minus $5", "5% minus 3%")
 # or in a tolerance ("plus or minus 5%"). Any other word before it ("zero or
 # negative five") leaves it a sign. It runs after amount folding, so "ten dollars"
-# already reads "$10" (and "ten-dollar" "$10_") and one rule covers both sides.
+# already reads "$10" and one rule covers both sides.
 _SPOKEN_SIGN = re.compile(
-    r"\b(?:(?<![\d%][ \t])(?<!\d_[ \t])(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
+    rf"\b(?:(?<![\d%][ \t])(?<!\d{_ONE_WORD}[ \t])"
+    r"(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
     r"|(?i:negative))"
     rf"(?:[ \t]+|-)(?=(?:{_CURRENCY})?\d)"
 )
@@ -725,9 +729,9 @@ def _fold_amount(match: re.Match[str]) -> str:
     unit = (unit or "").lower()
     if unit.startswith("per"):
         return f"{sign or ''}{currency or ''}{number}%"
-    # A hyphen or a no-break space makes one word of a price. The "_" marks it, so
+    # A hyphen or a no-break space makes one word of a price. It is marked, so
     # "1-dollar, 1.50-dollar" does not read as a false start and its longer value.
-    whole = "_" if unit and match.group("gap") != " " else ""
+    whole = _ONE_WORD if unit and match.group("gap") != " " else ""
     if unit:
         currency = currency or "$"
     return f"{sign or ''}{currency or ''}{number}{whole}"
@@ -737,7 +741,7 @@ def spoken_values(text: str) -> str:
     """Rewrite every value in `text` to the one form both sides are compared in."""
     # One blank between words, so the sign rule's fixed-width look-behinds see
     # "plus  or minus" as the tolerance it is.
-    spaced = _BLANKS.sub(" ", digitize(text))
+    spaced = _BLANKS.sub(" ", digitize(text.replace(_ONE_WORD, "\ufffd")))
     zeroed = _BARE_POINT.sub("0", spaced)
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
 
@@ -767,7 +771,7 @@ def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
             and len(token) >= len(tokens[-1]) + 2
             and token.startswith(tokens[-1])
             and _FALSE_START_GAP.fullmatch(digits, previous_end, match.start()) is not None
-            and not digits.startswith("_", match.end())
+            and not digits.startswith(_ONE_WORD, match.end())
         )
         if false_start:
             tokens[-1] = token
