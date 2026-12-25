@@ -316,3 +316,19 @@ def test_a_dash_before_thousand_ends_the_decimal() -> None:
     assert [(diff.missing, diff.added) for diff in diffs] == [
         (missing, added) for _, _, missing, added in rows
     ]
+
+
+def test_a_thousand_percent_after_a_point_reads_alike_in_both_spellings() -> None:
+    spoken = "the price point five thousand"
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        (f"{spoken} per cent fell", f"{spoken} percent fell", [], []),
+        (f"{spoken} percent fell", "the price point, 5,000%, fell", [], []),
+        (f"{spoken} per cent fell", "the price point, 5,000%, fell", [], []),
+        (f"{spoken} per cent fell", "the price 500% fell", ["5000%"], ["500%"]),
+        ("up point five thousand per cent", "up 500%", [], []),
+        ("up point five thousand percent", "up 500%", [], []),
+    ]
+    diffs = [verify_numbers(before, after) for before, after, _, _ in rows]
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (missing, added) for _, _, missing, added in rows
+    ]

@@ -355,7 +355,8 @@ def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] 
         unit = end + 1 if _at(words, end) == "thousand" else end
         if not (_is_one_unit(text, words, unit) and _is_dashless(text, words, end)):
             return None
-        if _at(words, unit) != "per" and not _opens_decimal(text, words, index):
+        # Right before "per cent" it reads as it does before "percent".
+        if _at(words, end) != "per" and not _opens_decimal(text, words, index):
             return None
     return f"0{fraction}", end
 
