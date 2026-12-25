@@ -570,7 +570,7 @@ def _blank_reply(texts: list[tuple[datetime, str]], found: _Transcript, reply: s
     that begins or ends `reply` ("Done.") is an earlier reply's and counts too.
     """
     said, held = reply.split(), list[str]()
-    whole = "".join(said)
+    whole, terms = "".join(said), set(extract_terms(reply))
     blocks = [index for index in found.replies if texts[index][1].strip()]
     newest = next((index for index in blocks if index >= (found.newest or 0)), None)
     for index in reversed(blocks):
@@ -584,7 +584,9 @@ def _blank_reply(texts: list[tuple[datetime, str]], found: _Transcript, reply: s
         # Joined without white space, as what separates the blocks in `reply` is not documented.
         if part or "".join(held) == whole:
             for block in blocks[blocks.index(index) :]:
-                texts[block] = (texts[block][0], "")
+                # Two blocks joined into one word in `reply` can hide a term there.
+                if terms.issuperset(extract_terms(texts[block][1])):
+                    texts[block] = (texts[block][0], "")
             break
 
 

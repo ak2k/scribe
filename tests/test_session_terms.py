@@ -1934,10 +1934,15 @@ def test_an_earlier_reply_that_ends_this_one_does_not_hide_it(
         [_asked("thanks")],
         [_replied("the open file", "thanks") | {"type": "user", "origin": _HUMAN}],
         [_asked("thanks"), _called("Grep", pattern="helper")],
+        [_asked("thanks"), _replied(" ")],
     ],
-    ids=["notification", "prompt", "prompt in two parts", "prompt and tool call"],
+    ids=["notification", "prompt", "prompt in two parts", "prompt and tool call", "blank text"],
 )
-@pytest.mark.parametrize("handed", ["Read `gear_map`.\n", ""], ids=["both blocks", "last block"])
+@pytest.mark.parametrize(
+    "handed",
+    ["Read `gear_map`.\n", "Read `gear_map`.", ""],
+    ids=["both blocks", "both without a separator", "last block"],
+)
 def test_a_reply_of_two_blocks_counts_once_behind_later_records(
     tmp_path: Path, later: list[dict[str, object]], handed: str
 ) -> None:
