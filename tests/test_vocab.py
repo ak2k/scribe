@@ -511,3 +511,13 @@ def test_no_term_sharing_its_letters_respells_the_possessive_of_a_term(data: st.
     words = f"{before}{term}{mark}s{after}".split()
 
     assert snap(words, (f"{key[:1]}-{key[1:]}", f"{key}-s", term)) == (words, [])
+
+
+def test_a_possessive_term_heard_without_its_edge_punctuation_does_not_hold_the_run() -> None:
+    prefixed = ("VoiceInks", "@voiceink's", "VoiceInk")
+    suffixed = ("VoiceInks", "voiceink's+", "VoiceInk")
+    for terms in (prefixed, suffixed):
+        assert snap(["(voiceink's),"], terms)[0] == ["(VoiceInk's),"]
+    # With it, the run is spelled as the term.
+    assert snap(["(@voiceink's),"], prefixed) == (["(@voiceink's),"], [])
+    assert snap(["(voiceink's+),"], suffixed) == (["(voiceink's+),"], [])

@@ -181,7 +181,7 @@ def snap(words: Sequence[str], terms: Sequence[str]) -> tuple[list[str], list[Ed
         stem = lead + core[: possessive.start()]
         # A run or stem spelled as a term stays. `match` misses that when an earlier
         # term owns the letters, or when the spelling has edge punctuation.
-        if core in spellings or spelled_as_term(stem):
+        if spelled_as_term(run) or spelled_as_term(stem):
             return run
         snapped = match(stem)
         return None if snapped is None else snapped + possessive[0] + trail
