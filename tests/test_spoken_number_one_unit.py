@@ -61,3 +61,15 @@ def test_a_hyphenated_100_apart_from_a_quantifier_takes_its_unit() -> None:
     ]
     diffs = [verify_numbers(before, after) for before, after in pairs]
     assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)
+
+
+def test_a_scaled_100_after_a_quantifier_keeps_its_hyphenated_unit() -> None:
+    # The scale word makes one larger number of the 100, so the unit is its own.
+    pairs = [
+        ("a few hundred million-dollar homes", "a few 100 million-dollar homes"),
+        ("several hundred thousand-dollar bonuses", "several 100 thousand-dollar bonuses"),
+        ("a few hundred thousand-dollar bonuses", "a few 100K-dollar bonuses"),
+        ("a couple hundred million-dollar homes", "a couple 100M-dollar homes"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in pairs]
+    assert [(diff.missing, diff.added) for diff in diffs] == [([], [])] * len(pairs)

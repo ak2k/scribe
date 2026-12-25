@@ -704,12 +704,14 @@ def _fold_amount(match: re.Match[str]) -> str:
     sign, currency, number, suffix, scale, hyphen, unit = match.group(
         "sign", "currency", "number", "suffix", "scale", "hyphen", "unit"
     )
-    # "a few hundred-dollar bills" counts bills of a 100, not a "$100".
-    if hyphen and number == "100" and ends_in_quantifier(match.string[: match.start()]):
-        unit = None
-    if suffix is None and scale is None and unit is None:
-        return match.group()
     multiplier = suffix or scale
+    # "a few hundred-dollar bills" counts bills of a 100, not a "$100"; "a few
+    # 100 million-dollar homes" holds one larger number, which keeps its unit.
+    bare_100 = number == "100" and multiplier is None
+    if hyphen and bare_100 and ends_in_quantifier(match.string[: match.start()]):
+        unit = None
+    if multiplier is None and unit is None:
+        return match.group()
     if multiplier is not None:
         value = Decimal(number.replace(",", "")) * _MULTIPLIERS[multiplier.lower()]
         number = f"{value.normalize():f}"
