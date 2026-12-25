@@ -34,3 +34,18 @@ def test_a_trillion_is_checked_as_a_scale() -> None:
         [NumberDiff(checked=0)] * 2,
         "a 3T scanner",
     )
+
+
+def test_a_scale_word_with_a_letter_outside_ascii_is_left_as_written() -> None:
+    # Unicode case folding matches a dotless or dotted I to "i" and a long s to "s".
+    texts = [
+        "2 tr\u0131ll\u0131on",
+        "$2 TR\u0130LL\u0130ON",
+        ".5 tr\u0131ll\u0131on",
+        "2 b\u0131ll\u0131on",
+        "2 M\u0130LL\u0130ON",
+        "2 thou\u017fand",
+    ]
+
+    assert [spoken_values(text) for text in texts] == texts
+    assert [verify_numbers(text, text) for text in texts] == [NumberDiff(checked=1)] * len(texts)
