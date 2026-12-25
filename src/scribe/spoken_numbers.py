@@ -95,6 +95,18 @@ _ORDINALS = frozenset(
     }
 )
 _SCALE_ORDINALS = frozenset({"hundredth", "thousandth", "millionth", "billionth", "trillionth"})
+# Two words that open a compound far more often than their ordinal ends a count
+# ("two billion third-party requests"). "first time" or "first year" is left out:
+# "the two hundred first time" is a position.
+_ORDINAL_COMPOUNDS = frozenset(
+    {
+        ("third", "party"),
+        ("third", "parties"),
+        ("first", "party"),
+        ("second", "hand"),
+        ("first", "class"),
+    }
+)
 _ARTICLES = frozenset({"a", "an"})
 # A bare "hundred" after one of these is an approximate size ("a couple
 # hundred"), not a separate 100.
@@ -367,7 +379,9 @@ def _is_ordinal_after(words: list[_Word], index: int, value: int) -> bool:
     ("twenty-first", "one hundred and first"); after a unit or teen word ("a
     five second delay") it is a unit noun and the number is a count. So is a
     number from a trillion up: no list is that long, and the ordinal word opens
-    the next phrase ("two trillion third-party requests").
+    the next phrase ("two trillion third-party requests"). After "hundred" or a
+    scale word, an ordinal word that opens one of `_ORDINAL_COMPOUNDS` does too
+    ("two billion third-party requests").
     """
     if _at(words, index) in _SCALE_ORDINALS:
         return True
@@ -375,6 +389,8 @@ def _is_ordinal_after(words: list[_Word], index: int, value: int) -> bool:
         return False
     last = words[index - 1].text
     if last not in _TENS and last != "hundred" and last not in _SCALES:
+        return False
+    if last not in _TENS and (_at(words, index), _at(words, index + 1)) in _ORDINAL_COMPOUNDS:
         return False
     if _at(words, index) == "and":
         index += 1
@@ -500,7 +516,9 @@ def digitize(text: str) -> str:
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first", "two hundredth"; a count ending on a
     unit or teen word before any other ordinal word, "a five second delay", is
-    counted, and so is one from a trillion up), and a bare "hundred" right
+    counted, so is one from a trillion up, and so is one ending on "hundred" or
+    a scale word directly before "third party", "third parties", "first party",
+    "second hand" or "first class"), and a bare "hundred" right
     after a quantifier or a number ("a couple hundred", "zero hundred",
     "1.5 hundred") that opens no longer number ("a few hundred thousand"),
     ends no range ("zero-hundred") and, unless hyphened to its quantifier
