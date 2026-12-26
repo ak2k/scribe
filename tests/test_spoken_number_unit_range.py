@@ -124,3 +124,24 @@ def test_a_time_a_year_or_one_price_before_a_noun_stays_one_number() -> None:
         ("twenty five-pound bills", "25-pound bills"),
     ]
     assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]
+
+
+def test_a_pair_a_hyphen_joins_before_a_measure_stays_one_number() -> None:
+    changed = [
+        ("a one-fifty-dollar fee", "a $50 fee"),
+        ("a one-twenty-day trial", "a 20-day trial"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in changed]
+    assert [diff.missing for diff in diffs] == [["1"], ["1:20"]]
+
+    rows = [
+        ("the nineteen-eighty-dollar fee", "the 1980-dollar fee"),
+        ("May six twenty-twenty-year notes", "May 6 2020-year notes"),
+    ]
+    assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]
+
+    documented = " ".join((digitize.__doc__ or "").split())
+    assert (
+        "A hyphen between the two numbers of that pair keeps it one "
+        '("one-fifty-dollar fee" becomes "1:50-dollar fee").'
+    ) in documented
