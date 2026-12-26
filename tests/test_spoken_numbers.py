@@ -825,3 +825,16 @@ def test_a_dash_leaves_the_scale_word_after_it_apart(dash: str) -> None:
     for scale, added in (("million", []), ("hundred", ["100"])):
         diff = verify_numbers("it costs five dollars", f"it costs $5{dash}{scale}")
         assert (scale, diff.missing, diff.added) == (scale, [], added)
+
+
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"], ids=["ascii", "hyphen", "no_break"])
+def test_a_zero_hundred_after_a_point_that_is_no_decimal_stays_a_range(hyphen: str) -> None:
+    for lead in ("at this point", "the breaking point", "at six thirty point", "2 point"):
+        spoken = f"{lead} zero{hyphen}hundred dollars"
+        lost = verify_numbers(spoken, f"{lead} $0")
+        assert (lead, lost.missing, lost.added) == (lead, ["0", "$100"], ["$0"])
+        kept = verify_numbers(spoken, f"{lead} 0-100 dollars")
+        assert (lead, kept.missing, kept.added) == (lead, [], [])
+
+    decimal = verify_numbers(f"two point zero{hyphen}hundred dollars", "$200")
+    assert (decimal.missing, decimal.added) == ([], [])

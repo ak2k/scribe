@@ -189,8 +189,9 @@ _SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|tr
 _HUNDRED_HYPHEN = re.compile(
     rf"(\d|\b(?ai:point)(?:{_SCALE_JOIN}"
     r"(?ai:zero|oh|one|two|three|four|five|six|seven|eight|nine))+)"
-    r"[-\u2010\u2011](?=(?ai:hundred)\b)"
+    r"([-\u2010\u2011])(?=(?ai:hundred)\b)"
 )
+_DECIMAL_END = re.compile(r"\d\.\d+\Z")
 _UNIT = (
     rf"(?:(?P<gap>{_SCALE_GAP}|(?P<hyphen>[-\u2010\u2011]))"
     rf"(?P<unit>(?i:dollars?|bucks|percent|per(?:{_SCALE_GAP}|[-\u2010\u2011])cent))\b)"
@@ -764,11 +765,23 @@ def _fold_amount(match: re.Match[str]) -> str:
     return f"{sign or ''}{currency or ''}{number}{whole}"
 
 
+def _join_hundreds(text: str) -> str:
+    """Put a blank for each hyphen that joins "hundred" to the number it sizes."""
+    pieces = _HUNDRED_HYPHEN.split(text)
+    for index in range(2, len(pieces), 3):
+        before, number = pieces[index - 2 : index]
+        # Only `digitize` tells a decimal's "point" from a noun, after which
+        # "zero-hundred" is a range ("at this point zero-hundred dollars").
+        if number.isdecimal() or _DECIMAL_END.search(digitize(before + number)):
+            pieces[index] = " "
+    return "".join(pieces)
+
+
 def spoken_values(text: str) -> str:
     """Rewrite every value in `text` to the one form both sides are compared in."""
     # One blank between words, so the sign rule's fixed-width look-behinds see
     # "plus  or minus" as the tolerance it is.
-    joined = _HUNDRED_HYPHEN.sub(r"\1 ", text.replace(_ONE_WORD, "\ufffd"))
+    joined = _join_hundreds(text.replace(_ONE_WORD, "\ufffd"))
     spaced = _BLANKS.sub(" ", digitize(joined))
     zeroed = _BARE_POINT.sub("0", spaced)
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
