@@ -158,6 +158,8 @@ _STUTTER_GAP = re.compile(rf"[ \t,/{_ONE_WORD}-]*")
 _FALSE_START_GAP = re.compile(r"[ \t,]*")
 # What follows the count of trillions in an amount.
 _AFTER_TRILLIONS = re.compile(r"(?<=\d)\d{12}\Z")
+# The scale of an amount of a trillion, as `_scale` counts.
+_TRILLION_SCALE = 4
 _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # A spoken "negative" always signs the number after it, also right after a number
 # ("five negative three" is 5 and -3). A spoken "minus" signs it too ("minus five"
@@ -766,14 +768,25 @@ def _numeric_tokens(text: str, *, false_starts: bool = True) -> list[str]:
     return _value_tokens(spoken_values(text), false_starts=false_starts)
 
 
+def _scale(token: str) -> int:
+    """The scale of a number's whole part: 0 below a thousand, 1 thousand, 2 million."""
+    return (len(re.sub(r"\D", "", token.partition(".")[0])) - 1) // 3
+
+
 def _begins(start: str, value: str) -> bool:
     """Whether `value` can be the number a speaker began as `start`.
 
     A trillion is begun only by its count ("2, 2 trillion"): "$2B, $2T" is two
-    amounts, though written out in zeros the second begins with the first. When
-    neither is a round thousand they can be one account number, begun anywhere.
+    amounts, though written out in zeros the second begins with the first. Below
+    a trillion an amount of a thousand or more is likewise no start of one at
+    another scale ("$20M, $2B"), while the same scale ("$2M, $200M") or a count
+    below a thousand ("86, 86 million") can be. When neither is a round thousand
+    they can be one account number, begun anywhere.
     """
     if start.endswith("000") or value.endswith("000"):
+        scale = _scale(value)
+        if scale < _TRILLION_SCALE and _scale(start) not in (0, scale):
+            return False
         value = _AFTER_TRILLIONS.sub("", value)
     return value.startswith(start)
 
