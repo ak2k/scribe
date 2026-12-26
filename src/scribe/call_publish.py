@@ -244,6 +244,17 @@ def _stem_staging(final: Path, home: Path | None) -> Path:
     return _staging(final)
 
 
+@contextlib.contextmanager
+def _staged_stem(final: Path, home: Path | None) -> Generator[Path]:
+    """Yield a new .part file for a stem; at the end remove it unless it was installed."""
+    part = _stem_staging(final, home)
+    try:
+        yield part
+    finally:
+        with contextlib.suppress(OSError):
+            part.unlink(missing_ok=True)
+
+
 def _needs_staging_beside(exc: OSError, home: Path | None) -> bool:
     # Two mounts of one filesystem share a st_dev, and no rename or link crosses them.
     return exc.errno == errno.EXDEV and home is not None
@@ -911,13 +922,12 @@ def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
 
 
 def _install_again(held: Path, final: Path, md5: str, home: Path | None) -> bool:
-    part: Path | None = None
     try:
-        part = _stem_staging(final, home)
-        copy_stem(held, part)
-        if _digest(part)[1] != md5:
-            raise PublishError(f"the copy of {held} for {final} does not match its receipt")
-        install_final(part, final)
+        with _staged_stem(final, home) as part:
+            copy_stem(held, part)
+            if _digest(part)[1] != md5:
+                raise PublishError(f"the copy of {held} for {final} does not match its receipt")
+            install_final(part, final)
     except FileExistsError:
         # Something other than a publish put a file at the name after the check; it stays.
         return False
@@ -928,9 +938,6 @@ def _install_again(held: Path, final: Path, md5: str, home: Path | None) -> bool
     except ValueError as exc:
         # A receipt path holding a NUL byte, which the message leaves out.
         raise PublishError(f"a path in the receipt names no file: {exc}") from exc
-    finally:
-        if part is not None:
-            part.unlink(missing_ok=True)
     return True
 
 
@@ -1047,29 +1054,26 @@ def _move(
     parts: dict[Side, Path] = {}
     installed: dict[Side, int] = {}
     try:
-        for side in copying:
-            parts[side] = _stem_staging(finals[side], home)
-            copy_stem(sources[side], parts[side])
-            if _digest(parts[side]) != (measured[side].record.size, measured[side].record.md5):
-                raise PublishError(f"the copy of {sources[side]} does not match it")
-        for side in copying:
-            _stamp_times(parts[side], measured[side])
-        for side in copying:
-            if finals[side].exists():
-                raise InputValidationError(f"{finals[side]} appeared while publishing")
-            # Both ways of installing keep the staged file's inode.
-            inode = parts[side].stat().st_ino
-            try:
-                install_final(parts[side], finals[side])
-            except FileExistsError as exc:
-                raise InputValidationError(f"{finals[side]} appeared while publishing") from exc
-            installed[side] = inode
+        with contextlib.ExitStack() as staged:
+            for side in copying:
+                parts[side] = staged.enter_context(_staged_stem(finals[side], home))
+                copy_stem(sources[side], parts[side])
+                if _digest(parts[side]) != (measured[side].record.size, measured[side].record.md5):
+                    raise PublishError(f"the copy of {sources[side]} does not match it")
+            for side in copying:
+                _stamp_times(parts[side], measured[side])
+            for side in copying:
+                if finals[side].exists():
+                    raise InputValidationError(f"{finals[side]} appeared while publishing")
+                # Both ways of installing keep the staged file's inode.
+                inode = parts[side].stat().st_ino
+                try:
+                    install_final(parts[side], finals[side])
+                except FileExistsError as exc:
+                    raise InputValidationError(f"{finals[side]} appeared while publishing") from exc
+                installed[side] = inode
     except (OSError, AppError) as exc:
         _uninstall(installed, finals)
-        # Only this run's own staged files; another run's are not ours to remove.
-        for part in parts.values():
-            with contextlib.suppress(OSError):
-                part.unlink(missing_ok=True)
         if isinstance(exc, AppError):
             raise
         if _needs_staging_beside(exc, home):

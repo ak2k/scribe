@@ -8016,3 +8016,37 @@ def test_a_state_folder_inside_the_synced_one_frees_no_held_original(
 
     assert [f"the state folder {home} is inside {out}" in line for line in refused] == [True]
     assert not list(out.rglob(f"{APP}*"))
+
+
+def test_a_stem_installed_again_beside_its_name_needs_room_for_one_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe(), state=home)
+    (out / APP).unlink()
+    real_copy, real_install = call_publish.copy_stem, call_publish.install_final
+
+    def copy(source: Path, part: Path) -> None:
+        # The disk has room for one copy of the stem.
+        if any(path != part for folder in (out, home) for path in folder.glob("*.part")):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_copy(source, part)
+
+    def install(part: Path, final: Path) -> None:
+        if part.parent != final.parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_install(part, final)
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr("scribe.call_publish.install_final", install)
+    refused: list[AppError] = []
+
+    try:
+        call_publish.reinstall_held(rec / RECEIPT, state=home)
+    except AppError as exc:
+        refused.append(exc)
+
+    assert not refused
+    assert md5(out / APP) == md5(rec / "published" / APP)
+    assert listing(home) == ["call-publish.lock"]
