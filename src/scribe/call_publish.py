@@ -395,7 +395,14 @@ def install_final(part: Path, final: Path, platform: str = sys.platform) -> None
         part.unlink()
 
 
-def _install(part: Path, final: Path) -> None:
+def _check_folder(final: Path, folder: os.stat_result) -> None:
+    # A stem staged elsewhere would also enter a folder put in the place of its own.
+    if not os.path.samestat(final.parent.stat(), folder):
+        raise PublishError(f"{final.parent} was replaced while {final.name} was published")
+
+
+def _install(part: Path, final: Path, folder: os.stat_result) -> None:
+    _check_folder(final, folder)
     try:
         install_final(part, final)
     except OSError as exc:
@@ -505,7 +512,8 @@ def _publish_into(
     home: Path,
     held: dict[Side, tuple[int, int]] | None = None,
 ) -> tuple[Path, Path]:
-    if not target.is_dir():
+    folder = _lstat(target)
+    if folder is None or not stat.S_ISDIR(folder.st_mode):
         raise NotFoundError(f"no folder {target} to publish into")
     measured: dict[Side, _Measured] = {
         side: _measure(sources[side], probe) for side in SIDES if sources[side].exists()
@@ -528,7 +536,7 @@ def _publish_into(
         measured[side] = replace(measured[side], record=named)
 
     copying: list[Side] = [side for side in SIDES if slot.steps[side] == "copy"]
-    _move(copying, sources, finals, measured, home)
+    _move(copying, sources, finals, measured, home, folder)
     _write_sidecar(slot.sidecar, measured, machine)
     _sync_folder(target)
     leaving: list[Side] = [side for side in SIDES if slot.steps[side] != "done"]
@@ -622,8 +630,7 @@ def reinstall_held(
             held = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
             if held is None:
                 continue
-            _own_slot(receipt, ticket, side)
-            if not _install_again(held, final, stems[side].md5, home):
+            if not _install_again(held, side, receipt, ticket, home):
                 continue
             _tell(_logger().info, "call stem installed again", side=side, path=str(final))
             installed.append(side)
@@ -952,13 +959,17 @@ def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
         raise PublishError(f"{sidecar} names another recording than {receipt}")
 
 
-def _install_again(held: Path, final: Path, md5: str, home: Path) -> bool:
+def _install_again(held: Path, side: Side, receipt: Path, ticket: Receipt, home: Path) -> bool:
+    stem = ticket.mic if side == "mic" else ticket.app
+    final = Path(stem.path)
     try:
+        folder = final.parent.stat()
+        _own_slot(receipt, ticket, side)
         with _staged_stem(final, home) as part:
             copy_stem(held, part)
-            if _digest(part)[1] != md5:
+            if _digest(part)[1] != stem.md5:
                 raise PublishError(f"the copy of {held} for {final} does not match its receipt")
-            _install(part, final)
+            _install(part, final, folder)
     except FileExistsError:
         # Something other than a publish put a file at the name after the check; it stays.
         return False
@@ -1084,6 +1095,7 @@ def _move(
     finals: Mapping[Side, Path],
     measured: Mapping[Side, _Measured],
     home: Path,
+    folder: os.stat_result,
 ) -> None:
     parts: dict[Side, Path] = {}
     installed: dict[Side, int] = {}
@@ -1102,13 +1114,16 @@ def _move(
                 # Both ways of installing keep the staged file's inode.
                 inode = parts[side].stat().st_ino
                 try:
-                    _install(parts[side], finals[side])
+                    _install(parts[side], finals[side], folder)
                 except FileExistsError as exc:
                     raise InputValidationError(f"{finals[side]} appeared while publishing") from exc
                 installed[side] = inode
+            # The sidecar goes only beside the stems.
+            for side in SIDES:
+                _check_folder(finals[side], folder)
     except (OSError, AppError) as exc:
         _uninstall(installed, finals)
         if isinstance(exc, AppError):
             raise
-        folder = next(iter(finals.values())).parent
-        raise PublishError(f"cannot publish into {folder}: {exc.strerror or exc}") from exc
+        target = finals["mic"].parent
+        raise PublishError(f"cannot publish into {target}: {exc.strerror or exc}") from exc

@@ -8142,3 +8142,73 @@ def test_a_stem_no_rename_brings_out_of_the_state_folder_frees_no_held_original(
     assert all(text in refused[0] for text in (str(home), str(out), "XDG_STATE_HOME"))
     assert listing(out) == sorted([MIC, "Call 20261118 0958.json"])
     assert listing(home) == ["call-publish.lock"]
+
+
+@pytest.mark.parametrize("moment", ["app copied", "app installed"])
+def test_a_folder_put_in_place_of_the_one_published_into_gets_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    # A run that stopped after its first install left the mic stem.
+    (out / MIC).write_bytes(mic.read_bytes())
+    real_copy, real_install = call_publish.copy_stem, call_publish.install_final
+
+    def reached(now: str) -> None:
+        if now == moment:
+            out.rename(tmp_path / "moved")
+            out.mkdir()
+
+    def copy(source: Path, part: Path) -> None:
+        real_copy(source, part)
+        reached("app copied")
+
+    def install(part: Path, final: Path) -> None:
+        real_install(part, final)
+        reached("app installed")
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr("scribe.call_publish.install_final", install)
+    refused: list[str] = []
+
+    try:
+        publish(mic, far, out, run=ffprobe(), state=home)
+    except AppError as exc:
+        refused.append(str(exc))
+
+    assert listing(out) == []
+    assert [f"{out} was replaced" in line for line in refused] == [True]
+    assert sorted(path.name for path in rec.rglob("*.mp4")) == sorted([MIC, APP])
+    assert listing(home) == ["call-publish.lock"]
+
+
+def test_a_stem_is_not_installed_again_into_a_folder_put_in_place_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, home = tmp_path / "Calls", tmp_path / "state"
+    calls = {"one": b"mic side ", "two": b"mic wide "}
+    for name, body in calls.items():
+        out.mkdir()
+        publish(*recorded(tmp_path / name, call=body), out, run=ffprobe(), state=home)
+        (out / APP).unlink()
+        out.rename(tmp_path / f"Calls of {name}")
+    (tmp_path / "Calls of one").rename(out)
+    real = call_publish.copy_stem
+
+    def copy(source: Path, part: Path) -> None:
+        real(source, part)
+        out.rename(tmp_path / "Calls of one")
+        (tmp_path / "Calls of two").rename(out)
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    refused: list[str] = []
+
+    try:
+        call_publish.reinstall_held(tmp_path / "one" / RECEIPT, state=home)
+    except AppError as exc:
+        refused.append(str(exc))
+
+    assert listing(out) == sorted([MIC, "Call 20261118 0958.json"])
+    assert [f"{out} was replaced" in line for line in refused] == [True]
+    assert listing(home) == ["call-publish.lock"]
