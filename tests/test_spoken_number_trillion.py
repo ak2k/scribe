@@ -123,6 +123,36 @@ def test_an_amount_dropped_before_a_trillion_is_lost() -> None:
     ] * len(begun)
 
 
+def test_an_amount_dropped_before_one_at_a_larger_scale_is_lost() -> None:
+    rows = [
+        ("$20M, $2B", "$2B", "$20000000"),
+        ("two million, two billion", "two billion", "2000000"),
+        ("$200 thousand, $2 million", "$2 million", "$200000"),
+        ("$1.5K, $1.5M", "$1.5M", "$1500"),
+    ]
+    begun = [
+        # A count below a thousand says no scale of its own.
+        ("eighty six, eighty six million", "86 million"),
+        ("five hundred, five hundred thousand", "500 thousand"),
+        ("86, 86,400", "86,400"),
+        # The same scale: thousands, millions or billions on both sides.
+        ("$2M, $200M", "$200M"),
+        ("two billion, two hundred billion", "200 billion"),
+        # Digits after a decimal point do not raise the scale.
+        ("2000, 2000.000", "2000.000"),
+        # A long number that is no round amount is begun anywhere.
+        ("account 12345, 1234567891", "account 1234567891"),
+    ]
+
+    assert (
+        [verify_numbers(before, after) for before, after, _ in rows],
+        [verify_numbers(before, after) for before, after in begun],
+    ) == (
+        [NumberDiff(missing=[lost], checked=2) for _, _, lost in rows],
+        [NumberDiff(checked=1)] * len(begun),
+    )
+
+
 def test_a_dropped_false_start_is_not_lost_beside_a_changed_amount() -> None:
     rows = [
         (
