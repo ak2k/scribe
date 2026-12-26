@@ -7697,3 +7697,94 @@ def test_call_sweep_names_one_error_line_for_a_receipt_it_cannot_read(
     lines = result.stderr.splitlines()
     assert len([line for line in lines if f": {rec / RECEIPT}: " in line]) == 1
     assert [line for line in lines if ": held " in line] == []
+
+
+def test_call_finish_leaves_a_caption_moved_away_while_turns_runs_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    srt, vtt = mic.with_suffix(".merged.srt"), mic.with_suffix(".merged.vtt")
+    srt.write_text("ORIGINAL")
+    vtt.write_text("ORIGINAL")
+    kept = tmp_path / "kept.srt"
+    _transcribes(monkeypatch, {mic.name: "CORRECTED", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    def moved_away(built: Transcript) -> str:
+        srt.rename(kept)
+        return to_srt(built)
+
+    monkeypatch.setattr(scribe_cli, "to_srt", moved_away)
+
+    result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert kept.read_text() == "ORIGINAL"
+    assert "CORRECTED" in vtt.read_text()
+    assert "CORRECTED" in mic.with_suffix(".merged.md").read_text()
+    assert not srt.exists()
+
+
+def test_call_finish_keeps_a_moved_link_target_absent_and_a_later_turns_creates_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    vtt = mic.with_suffix(".merged.vtt")
+    target, kept = tmp_path / "linked.vtt", tmp_path / "kept.vtt"
+    target.write_text("WEBVTT\n\nORIGINAL")
+    vtt.symlink_to(target)
+    _transcribes(monkeypatch, {mic.name: "CORRECTED", far.name: "good morning"})
+    _real_turns(monkeypatch)
+
+    def moved_away(built: Transcript) -> str:
+        target.rename(kept)
+        return to_vtt(built)
+
+    with monkeypatch.context() as during:
+        during.setattr(scribe_cli, "to_vtt", moved_away)
+        result = cli.invoke(app, ["call-finish", str(mic), str(far)])
+
+    assert result.exit_code == 0, result.output
+    assert not target.exists()
+    assert kept.read_text() == "WEBVTT\n\nORIGINAL"
+
+    # A turns the user runs afterwards still creates the file it is asked for.
+    asked = ["turns", str(mic.with_suffix(".merged.json")), "--format", "vtt"]
+    again = cli.invoke(app, [*asked, "--no-llm-speakers", "--no-audio-speakers"])
+
+    assert again.exit_code == 0, again.output
+    assert "CORRECTED" in target.read_text()
+
+
+def test_call_sweep_leaves_a_caption_moved_away_while_turns_runs_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said: dict[str, str] = {}
+    rec, out, mic, _ = _merged_then_replaced(tmp_path, monkeypatch, said)
+    said[MIC] = "CORRECTED"
+    srt, kept = mic.with_suffix(".merged.srt"), tmp_path / "kept.srt"
+    srt.write_text("ORIGINAL")
+
+    def fails(input_path: Path, formats: Sequence[str] = ("json", "md")) -> None:
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(scribe_cli, "turns", fails)
+    cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+    assert srt.read_text() == "ORIGINAL"
+
+    _real_turns(monkeypatch)
+
+    def moved_away(built: Transcript) -> str:
+        srt.rename(kept)
+        return to_srt(built)
+
+    monkeypatch.setattr(scribe_cli, "to_srt", moved_away)
+
+    swept = cli.invoke(app, ["call-sweep", str(rec), "--to", str(out)])
+
+    assert swept.exit_code == 0, swept.output
+    assert kept.read_text() == "ORIGINAL"
+    assert "CORRECTED" in mic.with_suffix(".merged.md").read_text()
+    assert not srt.exists()
