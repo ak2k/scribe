@@ -52,7 +52,7 @@ def test_a_dollar_amount_after_is_up_or_went_down_point_is_a_decimal() -> None:
 
 
 def test_a_dollar_amount_after_i_am_up_or_down_point_is_a_decimal() -> None:
-    for lead in ("I am", "I'm", "i\u2019m", "AM"):
+    for lead in ("I am", "I'm", "i\u2019m", "I AM"):
         for way in ("up", "Down"):
             spoken = f"{lead} {way} point five dollars"
             assert digitize(spoken) == f"{lead} {way} 0.5 dollars"
@@ -63,3 +63,19 @@ def test_a_dollar_amount_after_i_am_up_or_down_point_is_a_decimal() -> None:
     # "ma'am" and "ma'm" end in the same letters and are no form of "be".
     for lead in ("ma'am", "ma\u2019am", "ma'm", "ma\u2019m", "the m"):
         assert digitize(f"{lead} up point five dollars") == f"{lead} up point 5 dollars"
+
+
+def test_a_time_of_day_or_the_tail_of_a_word_before_up_or_down_point_is_no_verb() -> None:
+    times = ("at 9am", "at 11:30AM", "at 9 am", "in the am", "AM")
+    tails = ("ma\u2018am", "the 4go", "Jos\u00e9is", "the Shi'is", "the Shi\u2019is")
+    for lead in (*times, *tails):
+        for way in ("up", "Down"):
+            spoken = f"{lead} {way} point five dollars"
+            assert digitize(spoken) == f"{lead} {way} point 5 dollars"
+            for cleaned, missing, added in (("$5", [], []), ("$0.50", ["$5"], ["$0.5"])):
+                diff = verify_numbers(spoken, f"{lead} {way} {cleaned}")
+                assert (diff.missing, diff.added) == (missing, added)
+
+    # A quotation mark before a verb leaves it a whole word, and any blanks may follow "I".
+    for lead in ("'is", "\u2018went", "at 9 I am", "I  am", "I\u00a0am"):
+        assert digitize(f"{lead} up point five dollars") == f"{lead} up 0.5 dollars"

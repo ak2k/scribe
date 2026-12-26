@@ -67,12 +67,12 @@ _DECIMAL_LEAD = re.compile(
     r"|just|like|maybe|roughly|nearly|almost|costs|pays|paid|charges|charged|spent|says)"
 )
 # "up" and "down" make a noun of "point" too ("pick up point"), except right after one
-# of these, a form of "be" or "go" ("is up point five dollars"). An "am" after an
-# apostrophe is the end of "ma'am".
+# of these, a form of "be" or "go" ("is up point five dollars"), or after "I am". The
+# end of a longer word ("Shi'is") is no such form.
 _UP_DOWN_VERB = re.compile(
     r"(?i:(?:(?<=\bit['\u2019])|(?<=\bthat['\u2019])|(?<=\bthere['\u2019]))s"
-    r"|(?<=\bi['\u2019])m|(?<!['\u2019])am|(?<=['\u2019])re"
-    r"|is|are|was|were|be|been|being|go|goes|going|gone|went)"
+    r"|(?<=\bi['\u2019])m|(?<=['\u2019])re|(?<!\w)(?<!\w['\u2018\u2019])"
+    r"(?:is|are|was|were|be|been|being|go|goes|going|gone|went))"
 )
 # The words that make a "point five" with no whole part an amount, beside
 # those that make a lone "one" one.
@@ -382,7 +382,7 @@ def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] 
 
 
 def _point_lead(text: str, words: list[_Word], index: int) -> str:
-    """The word the "point" at `index` is joined to, empty after a dash or other break."""
+    """The word before the "point" or "am" at `index`, empty after a dash or other break."""
     return words[index - 1].text if index > 0 and _is_dashless(text, words, index) else ""
 
 
@@ -395,6 +395,9 @@ def _opens_decimal(text: str, words: list[_Word], index: int) -> bool:
         if index == 1 or not _is_dashless(text, words, index - 1):
             return False
         verb = words[index - 2]
+        if verb.text == "am":
+            # Elsewhere it may be a time of day ("at 9 am up point five dollars").
+            return _point_lead(text, words, index - 2) == "i"
         return _UP_DOWN_VERB.fullmatch(text, verb.start, verb.end) is not None
     return _DECIMAL_LEAD.fullmatch(text, lead.start, lead.end) is not None
 
@@ -587,9 +590,9 @@ def digitize(text: str) -> str:
     "dollars" or "bucks", and before "thousand" with a percent or dollar word
     after it, they are one only where "point" can be no noun: after a break, or a
     word such as "of", "is" or "costs", or "up" or "down" right after a form of
-    "be" or "go" ("is up point five dollars"). After any other word ("price
-    point", "breaking point") the amount is whole, and a lone "one" counted only
-    if that word is "price", "basis" or a determiner.
+    "be" or "go" ("is up point five dollars"; "am" only after "I"). After any
+    other word ("price point", "breaking point") the amount is whole, and a lone
+    "one" counted only if that word is "price", "basis" or a determiner.
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,
