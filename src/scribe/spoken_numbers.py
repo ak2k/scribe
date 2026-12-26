@@ -67,10 +67,10 @@ _DECIMAL_LEAD = re.compile(
     r"|just|like|maybe|roughly|nearly|almost|costs|pays|paid|charges|charged|spent|says)"
 )
 # The start of a word that is no tail of a longer one. A letter, digit or accent before
-# it joins the two, and so does one mark between them ("Shi'is", "main.go"), unless the
-# mark is a dash, an ellipsis, a slash or a sentence mark.
+# it joins the two, and so does one apostrophe or period between them ("Shi'is",
+# "main.go"); a prime or a backtick may stand for the apostrophe.
 _LETTER = r"[^\s!-/:-@\[-^`{-~\u2010-\u2027\u2030-\u205e]"
-_WORD_START = rf"(?<!{_LETTER})(?<!{_LETTER}[^\s\u2010-\u2015\u2026/,;:!?-])"
+_WORD_START = rf"(?<!{_LETTER})(?<!{_LETTER}['`.\u2018\u2019\u2032])"
 # "up" and "down" make a noun of "point" too ("pick up point"), except right after one
 # of these, a form of "be" or "go" ("is up point five dollars"), or after "I am".
 _UP_DOWN_VERB = re.compile(

@@ -92,7 +92,7 @@ def test_the_tail_of_an_accented_or_marked_word_before_up_or_down_point_is_no_ve
 
 
 def test_an_am_after_the_tail_of_a_word_that_ends_in_i_is_no_verb() -> None:
-    leads = ("4i AM", "Hawai'i AM", "Hawai\u2019i am", "Hawai`i am", "Loi\u0308i am", "A.I am")
+    leads = ("4i AM", "Loi\u0308i am", *(f"Hawai{mark}i AM" for mark in "'`.\u2018\u2019\u2032"))
     for lead in leads:
         spoken = f"{lead} down point five dollars"
         assert digitize(spoken) == f"{lead} down point 5 dollars"
@@ -124,3 +124,8 @@ def test_a_hyphen_before_thousand_after_is_up_point_keeps_the_scale_and_the_doll
         ):
             diff = verify_numbers(f"it is up point {spoken}", f"it is up {cleaned}")
             assert (diff.missing, diff.added) == (missing, added)
+
+
+def test_a_closing_bracket_or_quotation_mark_before_a_verb_leaves_it_a_whole_word() -> None:
+    for lead in ("[00:01]it's", "[00:01]is", "(Ana)I'm", "[00:01]I am", "\u201cAna\u201dis"):
+        assert digitize(f"{lead} up point five dollars") == f"{lead} up 0.5 dollars"
