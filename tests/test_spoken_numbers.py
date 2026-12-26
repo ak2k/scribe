@@ -818,3 +818,10 @@ def test_a_hundred_after_a_hyphen_sizes_a_decimal_in_words(hyphen: str) -> None:
 
     changed = verify_numbers(f"two point five{hyphen}hundred dollars", "$2.5")
     assert (changed.missing, changed.added) == (["$250"], ["$2.5"])
+
+
+@pytest.mark.parametrize("dash", [" - ", "- ", "\u2013", "\u2014"])
+def test_a_dash_leaves_the_scale_word_after_it_apart(dash: str) -> None:
+    for scale, added in (("million", []), ("hundred", ["100"])):
+        diff = verify_numbers("it costs five dollars", f"it costs $5{dash}{scale}")
+        assert (scale, diff.missing, diff.added) == (scale, [], added)
