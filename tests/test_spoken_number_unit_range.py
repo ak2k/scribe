@@ -240,3 +240,20 @@ def test_a_count_of_hundreds_before_hundred_dollar_bills_is_one_number() -> None
     ]
     # With no bill or coin after it, the tail still opens the next number.
     assert digitize("one hundred five hundred-dollar fees") == "100 500-dollar fees"
+
+
+def test_a_year_that_repeats_its_half_or_holds_a_hyphen_is_no_day_and_count() -> None:
+    # Read as "20 20", the second would pass for a stutter, and its loss with it.
+    changed = verify_numbers("May twenty twenty ten-year loans", "May 20, 10-year loans")
+    assert (changed.missing, changed.added) == (["2020"], ["20"])
+
+    rows = [
+        ("May twenty twenty ten-year loans", "May 2020 10-year loans"),
+        ("May twenty-nineteen ten-year loans", "May 2019 10-year loans"),
+        ("May twenty one twenty ten-year loans", "May 21 20 10-year loans"),
+    ]
+    assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]
+    assert (
+        "A number that a hyphen joins to that pair, or that the pair repeats, is no day "
+        '("May twenty twenty ten-year loans" becomes "May 2020 10-year loans").'
+    ) in " ".join((digitize.__doc__ or "").split())

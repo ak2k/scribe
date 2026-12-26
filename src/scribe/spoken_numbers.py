@@ -497,8 +497,14 @@ def _date(text: str, words: list[_Word], index: int) -> tuple[int, int, str, int
     if year is None:
         return None
     if _is_range(text, words, day[1], year[1]):
-        measured = _is_measured(text, words, day[1], year[1])
-        return (*day, "", day[1]) if measured else None
+        last, count = words[day[1] - 1], words[day[1]]
+        alone = (
+            _is_measured(text, words, day[1], year[1])
+            and _BLANKS_ONLY.fullmatch(text, last.end, count.start) is not None
+            # The check would take the count in "20 20" for a stutter; "2020" keeps it.
+            and last.text != count.text
+        )
+        return (*day, "", day[1]) if alone else None
     return (day[0], day[1], *year)
 
 
@@ -723,6 +729,8 @@ def digitize(text: str) -> str:
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     It is also the day before a pair of nineteen or twenty and a hyphenated
     measure ("May six twenty ten-year loans" becomes "May 6 20 10-year loans").
+    A number that a hyphen joins to that pair, or that the pair repeats, is no
+    day ("May twenty twenty ten-year loans" becomes "May 2020 10-year loans").
     Only a number below 100 right before a year spoken in halves is read so,
     with no punctuation from the month to the year: "May one two thousand six"
     becomes "May one 2006".
