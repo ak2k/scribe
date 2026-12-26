@@ -100,3 +100,15 @@ def test_an_am_after_the_tail_of_a_word_that_ends_in_i_is_no_verb() -> None:
         assert (diff.missing, diff.added) == (["$5"], ["$0.5"])
     for lead in ("I-I am", "well\u2026I am", "'I am"):
         assert digitize(f"{lead} down point five dollars") == f"{lead} down 0.5 dollars"
+
+
+def test_a_thousand_percent_after_is_up_point_keeps_the_whole_reading() -> None:
+    for joined in ("thousand percent", "thousand per cent", "-thousand percent"):
+        spoken = f"it is up point five {joined}".replace(" -", "-")
+        assert digitize(spoken) == f"it is up point 5000 {joined.split('thousand ')[1]}"
+        for cleaned, missing, added in (("5,000%", [], []), ("500%", ["5000%"], ["500%"])):
+            diff = verify_numbers(spoken, f"it is up {cleaned}")
+            assert (diff.missing, diff.added) == (missing, added)
+    # Any other lead, and a percent word right after the decimal, still open one.
+    assert digitize("it is point five thousand percent") == "it is 0.5 thousand percent"
+    assert digitize("it is up point five percent") == "it is up 0.5 percent"

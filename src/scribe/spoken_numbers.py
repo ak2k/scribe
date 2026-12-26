@@ -383,6 +383,10 @@ def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] 
         # Right before "per cent" it reads as it does before "percent".
         if _at(words, end) != "per" and not _opens_decimal(text, words, index):
             return None
+        # After "up" or "down" only a dollar word makes the thousands a decimal.
+        scaled_percent = unit > end and _at(words, unit) in ("percent", "per")
+        if scaled_percent and _point_lead(text, words, index) in ("up", "down"):
+            return None
     return f"0{fraction}", end
 
 
@@ -597,9 +601,10 @@ def digitize(text: str) -> str:
     "dollars" or "bucks", and before "thousand" with a percent or dollar word
     after it, they are one only where "point" can be no noun: after a break, or a
     word such as "of", "is" or "costs", or "up" or "down" right after a form of
-    "be" or "go" ("is up point five dollars"; "am" only after "I"). After any
-    other word ("price point", "breaking point") the amount is whole, and a lone
-    "one" counted only if that word is "price", "basis" or a determiner.
+    "be" or "go" ("is up point five dollars"; "am" only after "I"; not before
+    "thousand" with a percent word). After any other word ("price point",
+    "breaking point") the amount is whole, and a lone "one" counted only if that
+    word is "price", "basis" or a determiner.
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,
