@@ -89,3 +89,14 @@ def test_the_tail_of_an_accented_or_marked_word_before_up_or_down_point_is_no_ve
             assert digitize(f"{lead} up point five dollars") == f"{lead} up {amount} dollars"
     diff = verify_numbers("Jose\u0301is up point five dollars", "Jose\u0301is up $0.50")
     assert (diff.missing, diff.added) == (["$5"], ["$0.5"])
+
+
+def test_an_am_after_the_tail_of_a_word_that_ends_in_i_is_no_verb() -> None:
+    leads = ("4i AM", "Hawai'i AM", "Hawai\u2019i am", "Hawai`i am", "Loi\u0308i am", "A.I am")
+    for lead in leads:
+        spoken = f"{lead} down point five dollars"
+        assert digitize(spoken) == f"{lead} down point 5 dollars"
+        diff = verify_numbers(spoken, f"{lead} down $0.50")
+        assert (diff.missing, diff.added) == (["$5"], ["$0.5"])
+    for lead in ("I-I am", "well\u2026I am", "'I am"):
+        assert digitize(f"{lead} down point five dollars") == f"{lead} down 0.5 dollars"

@@ -78,6 +78,7 @@ _UP_DOWN_VERB = re.compile(
     rf"|(?<={_WORD_START}there['\u2019]))s|(?<={_WORD_START}i['\u2019])m|(?<=['\u2019])re"
     rf"|{_WORD_START}(?:is|are|was|were|be|been|being|go|goes|going|gone|went))"
 )
+_WHOLE_I = re.compile(rf"{_WORD_START}[iI]")
 # The words that make a "point five" with no whole part an amount, beside
 # those that make a lone "one" one.
 _BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion", "trillion"})
@@ -401,7 +402,9 @@ def _opens_decimal(text: str, words: list[_Word], index: int) -> bool:
         verb = words[index - 2]
         if verb.text == "am":
             # Elsewhere it may be a time of day ("at 9 am up point five dollars").
-            return _point_lead(text, words, index - 2) == "i"
+            if _point_lead(text, words, index - 2) != "i":
+                return False
+            return _WHOLE_I.match(text, words[index - 3].start) is not None
         return _UP_DOWN_VERB.fullmatch(text, verb.start, verb.end) is not None
     return _DECIMAL_LEAD.fullmatch(text, lead.start, lead.end) is not None
 
