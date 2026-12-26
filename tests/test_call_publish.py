@@ -7947,3 +7947,24 @@ def test_a_stem_no_rename_brings_out_of_the_state_folder_is_staged_beside_its_na
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
     assert md5(out / APP) == md5(rec / "published" / APP)
     assert listing(home) == ["call-publish.lock"]
+
+
+@pytest.mark.parametrize("broken", ["gone", "a file"])
+def test_a_stem_that_cannot_be_staged_names_the_state_folder(tmp_path: Path, broken: str) -> None:
+    mic, far = recorded(tmp_path / "rec")
+    out, home = tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+
+    def run(argv: list[str], **settings: object) -> subprocess.CompletedProcess[str]:
+        # The stems are measured after the lock is taken and before the first is staged.
+        if home.is_dir():
+            home.rename(tmp_path / "moved")
+            if broken == "a file":
+                home.touch()
+        return ffprobe()(argv, **settings)
+
+    with pytest.raises(AppError) as refused:
+        publish(mic, far, out, run=run, state=home)
+
+    assert f"cannot stage {MIC} in {home}: " in str(refused.value)
+    _refused_whole(tmp_path, (mic, far), out)

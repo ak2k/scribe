@@ -219,12 +219,18 @@ def _stem_staging(final: Path, home: Path) -> Path:
     # A sync client can give a file its item id as soon as it sees it, an empty one
     # too, so a stem enters the folder only complete, by the rename that names it.
     # That rename needs one volume.
-    if home == final.parent or home.stat().st_dev != final.parent.stat().st_dev:
-        # A log nobody reads any more (a closed stream or pipe) must not stop the publish.
-        with contextlib.suppress(OSError, ValueError):
-            _logger().warning("staging a stem beside its name", folder=str(final.parent))
-        return _staging(final)
-    return _staging(home / final.name)
+    if home != final.parent:
+        volume = final.parent.stat().st_dev
+        try:
+            if home.stat().st_dev == volume:
+                return _staging(home / final.name)
+        except OSError as exc:
+            reason = exc.strerror or exc
+            raise PublishError(f"cannot stage {final.name} in {home}: {reason}") from exc
+    # A log nobody reads any more (a closed stream or pipe) must not stop the publish.
+    with contextlib.suppress(OSError, ValueError):
+        _logger().warning("staging a stem beside its name", folder=str(final.parent))
+    return _staging(final)
 
 
 def _needs_staging_beside(exc: OSError, final: Path, home: Path) -> bool:
