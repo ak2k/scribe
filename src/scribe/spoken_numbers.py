@@ -66,13 +66,17 @@ _DECIMAL_LEAD = re.compile(
     r"|is|are|was|were|be|been|of|at|by|to|from|for|with|than|about|under|and|or"
     r"|just|like|maybe|roughly|nearly|almost|costs|pays|paid|charges|charged|spent|says)"
 )
+# The start of a word that is no tail of a longer one. A letter, digit or accent before
+# it joins the two, and so does one mark between them ("Shi'is", "main.go"), unless the
+# mark is a dash, an ellipsis, a slash or a sentence mark.
+_LETTER = r"[^\s!-/:-@\[-^`{-~\u2010-\u2027\u2030-\u205e]"
+_WORD_START = rf"(?<!{_LETTER})(?<!{_LETTER}[^\s\u2010-\u2015\u2026/,;:!?-])"
 # "up" and "down" make a noun of "point" too ("pick up point"), except right after one
-# of these, a form of "be" or "go" ("is up point five dollars"), or after "I am". The
-# end of a longer word ("Shi'is") is no such form.
+# of these, a form of "be" or "go" ("is up point five dollars"), or after "I am".
 _UP_DOWN_VERB = re.compile(
-    r"(?i:(?:(?<=\bit['\u2019])|(?<=\bthat['\u2019])|(?<=\bthere['\u2019]))s"
-    r"|(?<=\bi['\u2019])m|(?<=['\u2019])re|(?<!\w)(?<!\w['\u2018\u2019])"
-    r"(?:is|are|was|were|be|been|being|go|goes|going|gone|went))"
+    rf"(?i:(?:(?<={_WORD_START}it['\u2019])|(?<={_WORD_START}that['\u2019])"
+    rf"|(?<={_WORD_START}there['\u2019]))s|(?<={_WORD_START}i['\u2019])m|(?<=['\u2019])re"
+    rf"|{_WORD_START}(?:is|are|was|were|be|been|being|go|goes|going|gone|went))"
 )
 # The words that make a "point five" with no whole part an amount, beside
 # those that make a lone "one" one.

@@ -79,3 +79,13 @@ def test_a_time_of_day_or_the_tail_of_a_word_before_up_or_down_point_is_no_verb(
     # A quotation mark before a verb leaves it a whole word, and any blanks may follow "I".
     for lead in ("'is", "\u2018went", "at 9 I am", "I  am", "I\u00a0am"):
         assert digitize(f"{lead} up point five dollars") == f"{lead} up 0.5 dollars"
+
+
+def test_the_tail_of_an_accented_or_marked_word_before_up_or_down_point_is_no_verb() -> None:
+    joined = ("Jose\u0301is", "Shi\u0301'is", "x`is", "a__is", "main.go", "kit's", "Jose\u0301it's")
+    apart = ("it\u2026is", "it...is", "so,is", "it\u2014is", "(is", "*is")
+    for leads, amount in ((joined, "point 5"), (apart, "0.5")):
+        for lead in leads:
+            assert digitize(f"{lead} up point five dollars") == f"{lead} up {amount} dollars"
+    diff = verify_numbers("Jose\u0301is up point five dollars", "Jose\u0301is up $0.50")
+    assert (diff.missing, diff.added) == (["$5"], ["$0.5"])
