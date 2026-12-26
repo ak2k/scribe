@@ -185,8 +185,12 @@ _SUFFIXES = r"[kK]|M|B|bn"
 _SCALE_JOIN = rf"(?:{_SCALE_GAP}|[-\u2010\u2011])"
 _SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
 # `digitize` reads a bare "hundred" after a number across blanks only, so it gets a
-# blank for that hyphen.
-_HUNDRED_HYPHEN = re.compile(r"(?<=\d)[-\u2010\u2011](?=(?ai:hundred)\b)")
+# blank for that hyphen, also after a decimal in words ("two point five-hundred").
+_HUNDRED_HYPHEN = re.compile(
+    rf"(\d|\b(?ai:point)(?:{_SCALE_JOIN}"
+    r"(?ai:zero|oh|one|two|three|four|five|six|seven|eight|nine))+)"
+    r"[-\u2010\u2011](?=(?ai:hundred)\b)"
+)
 _UNIT = (
     rf"(?:(?P<gap>{_SCALE_GAP}|(?P<hyphen>[-\u2010\u2011]))"
     rf"(?P<unit>(?i:dollars?|bucks|percent|per(?:{_SCALE_GAP}|[-\u2010\u2011])cent))\b)"
@@ -764,7 +768,7 @@ def spoken_values(text: str) -> str:
     """Rewrite every value in `text` to the one form both sides are compared in."""
     # One blank between words, so the sign rule's fixed-width look-behinds see
     # "plus  or minus" as the tolerance it is.
-    joined = _HUNDRED_HYPHEN.sub(" ", text.replace(_ONE_WORD, "\ufffd"))
+    joined = _HUNDRED_HYPHEN.sub(r"\1 ", text.replace(_ONE_WORD, "\ufffd"))
     spaced = _BLANKS.sub(" ", digitize(joined))
     zeroed = _BARE_POINT.sub("0", spaced)
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))

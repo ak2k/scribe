@@ -804,3 +804,17 @@ def test_a_scale_word_after_a_hyphen_keeps_its_scale(hyphen: str) -> None:
     ):
         same = verify_numbers(spoken, cleaned)
         assert (cleaned, same.missing, same.added) == (cleaned, [], [])
+
+
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"], ids=["ascii", "hyphen", "no_break"])
+def test_a_hundred_after_a_hyphen_sizes_a_decimal_in_words(hyphen: str) -> None:
+    for spoken, cleaned in (
+        (f"two point five{hyphen}hundred users", f"2.5{hyphen}hundred users"),
+        (f"Two Point Five{hyphen}Hundred dollars", "$250"),
+        (f"two{hyphen}point{hyphen}oh  five{hyphen}hundred users", "205 users"),
+    ):
+        same = verify_numbers(spoken, cleaned)
+        assert (cleaned, same.missing, same.added) == (cleaned, [], [])
+
+    changed = verify_numbers(f"two point five{hyphen}hundred dollars", "$2.5")
+    assert (changed.missing, changed.added) == (["$250"], ["$2.5"])
