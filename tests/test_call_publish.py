@@ -7968,3 +7968,51 @@ def test_a_stem_that_cannot_be_staged_names_the_state_folder(tmp_path: Path, bro
 
     assert f"cannot stage {MIC} in {home}: " in str(refused.value)
     _refused_whole(tmp_path, (mic, far), out)
+
+
+@pytest.mark.parametrize("place", ["Calls", "Calls/state/scribe", "link/state"])
+def test_a_state_folder_inside_the_synced_one_frees_no_held_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / place
+    out.mkdir()
+    (tmp_path / "link").symlink_to(out)
+    known: set[int] = set()
+    real = call_publish.copy_stem
+
+    def copy(source: Path, part: Path) -> None:
+        # Drive syncs every folder under its own, and gives an empty file its id at once.
+        files = [path.stat() for path in out.rglob("*") if path.is_file()]
+        known.update(info.st_ino for info in files if info.st_size == 0)
+        real(source, part)
+
+    def item_id(path: Path) -> str | None:
+        return "drive-item" if path.stat().st_ino in known else None
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr("scribe.call_publish.drive_item_id", item_id)
+    refused: list[str] = []
+
+    def attempt(step: Callable[[], object]) -> None:
+        try:
+            step()
+        except AppError as exc:
+            refused.append(str(exc))
+
+    attempt(lambda: publish(*recorded(rec), out, run=ffprobe(), state=home))
+    attempt(lambda: call_publish.release_held(rec / RECEIPT, state=home))
+
+    assert sorted(path.name for path in rec.rglob("*.mp4")) == sorted([MIC, APP]), (
+        "a held original was deleted while Drive had only an empty stem"
+    )
+    assert f"the state folder {home} is inside {out}" in refused[0]
+    assert not list(out.rglob("*.mp4*"))
+
+    # A pair published with its state folder elsewhere, whose app stem Drive then deleted.
+    publish(rec / MIC, rec / APP, out, run=ffprobe())
+    (out / APP).unlink()
+    refused.clear()
+    attempt(lambda: call_publish.reinstall_held(rec / RECEIPT, state=home))
+
+    assert [f"the state folder {home} is inside {out}" in line for line in refused] == [True]
+    assert not list(out.rglob(f"{APP}*"))

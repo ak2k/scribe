@@ -215,14 +215,25 @@ def _staging(final: Path) -> Path:
     return part
 
 
-def _stem_staging(final: Path, home: Path) -> Path:
+def _is_inside(path: Path, folder: os.stat_result) -> bool:
+    # By file, not by name: a volume can take one name in two cases.
+    real = path.resolve()
+    return any(os.path.samestat(each.stat(), folder) for each in (real, *real.parents))
+
+
+def _stem_staging(final: Path, home: Path | None) -> Path:
     # A sync client can give a file its item id as soon as it sees it, an empty one
     # too, so a stem enters the folder only complete, by the rename that names it.
-    # That rename needs one volume.
-    if home != final.parent:
-        volume = final.parent.stat().st_dev
+    # That rename needs one volume. No `home` stages beside the name.
+    if home is not None:
+        folder = final.parent.stat()
         try:
-            if home.stat().st_dev == volume:
+            if home.stat().st_dev == folder.st_dev:
+                if _is_inside(home, folder):
+                    raise PublishError(
+                        f"cannot stage {final.name}: the state folder {home} is inside"
+                        f" {final.parent}; set XDG_STATE_HOME to a folder outside it"
+                    )
                 return _staging(home / final.name)
         except OSError as exc:
             reason = exc.strerror or exc
@@ -233,9 +244,9 @@ def _stem_staging(final: Path, home: Path) -> Path:
     return _staging(final)
 
 
-def _needs_staging_beside(exc: OSError, final: Path, home: Path) -> bool:
+def _needs_staging_beside(exc: OSError, home: Path | None) -> bool:
     # Two mounts of one filesystem share a st_dev, and no rename or link crosses them.
-    return exc.errno == errno.EXDEV and home != final.parent
+    return exc.errno == errno.EXDEV and home is not None
 
 
 def _write_json(path: Path, text: str) -> None:
@@ -420,7 +431,8 @@ def publish(
     and a source is held in `published/` beside it, never deleted, once both
     copies and the sidecar are in place. A run after one that stopped partway
     finishes its work. Runs wait on one lock in `state` (scribe's state
-    directory) and give up after `lock_timeout`. A given `held` dict receives,
+    directory) and give up after `lock_timeout`. No stem is copied while `state`
+    is inside `to`, unless on another volume. A given `held` dict receives,
     for each side whose source was held, that file's device and inode.
     """
     base, number = _split(mic, far)
@@ -898,7 +910,7 @@ def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
         raise PublishError(f"{sidecar} names another recording than {receipt}")
 
 
-def _install_again(held: Path, final: Path, md5: str, home: Path) -> bool:
+def _install_again(held: Path, final: Path, md5: str, home: Path | None) -> bool:
     part: Path | None = None
     try:
         part = _stem_staging(final, home)
@@ -910,8 +922,8 @@ def _install_again(held: Path, final: Path, md5: str, home: Path) -> bool:
         # Something other than a publish put a file at the name after the check; it stays.
         return False
     except OSError as exc:
-        if _needs_staging_beside(exc, final, home):
-            return _install_again(held, final, md5, final.parent)
+        if _needs_staging_beside(exc, home):
+            return _install_again(held, final, md5, None)
         raise PublishError(f"cannot install {final} again: {exc.strerror or exc}") from exc
     except ValueError as exc:
         # A receipt path holding a NUL byte, which the message leaves out.
@@ -1030,7 +1042,7 @@ def _move(
     sources: Mapping[Side, Path],
     finals: Mapping[Side, Path],
     measured: Mapping[Side, _Measured],
-    home: Path,
+    home: Path | None,
 ) -> None:
     parts: dict[Side, Path] = {}
     installed: dict[Side, int] = {}
@@ -1060,8 +1072,8 @@ def _move(
                 part.unlink(missing_ok=True)
         if isinstance(exc, AppError):
             raise
-        final = next(iter(finals.values()))
-        if _needs_staging_beside(exc, final, home):
-            _move(copying, sources, finals, measured, final.parent)
+        if _needs_staging_beside(exc, home):
+            _move(copying, sources, finals, measured, None)
             return
-        raise PublishError(f"cannot publish into {final.parent}: {exc.strerror or exc}") from exc
+        folder = next(iter(finals.values())).parent
+        raise PublishError(f"cannot publish into {folder}: {exc.strerror or exc}") from exc
