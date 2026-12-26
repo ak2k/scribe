@@ -383,10 +383,12 @@ def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] 
         # Right before "per cent" it reads as it does before "percent".
         if _at(words, end) != "per" and not _opens_decimal(text, words, index):
             return None
-        # After "up" or "down" only a dollar word makes the thousands a decimal.
-        scaled_percent = unit > end and _at(words, unit) in ("percent", "per")
-        if scaled_percent and _point_lead(text, words, index) in ("up", "down"):
-            return None
+        if unit > end and _point_lead(text, words, index) in ("up", "down"):
+            # After "up" or "down" only a dollar word makes the thousands a decimal.
+            if _at(words, unit) in ("percent", "per"):
+                return None
+            # Cleanup folds a scale word after a blank only, so a hyphen before it goes.
+            fraction, end = f"{fraction} thousand", unit
     return f"0{fraction}", end
 
 

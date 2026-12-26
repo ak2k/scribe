@@ -112,3 +112,15 @@ def test_a_thousand_percent_after_is_up_point_keeps_the_whole_reading() -> None:
     # Any other lead, and a percent word right after the decimal, still open one.
     assert digitize("it is point five thousand percent") == "it is 0.5 thousand percent"
     assert digitize("it is up point five percent") == "it is up 0.5 percent"
+
+
+def test_a_hyphen_before_thousand_after_is_up_point_keeps_the_scale_and_the_dollars() -> None:
+    for spoken in ("five-thousand dollars", "five\u2011thousand-dollar", "five thousand dollars"):
+        for cleaned, missing, added in (
+            ("$500", [], []),
+            ("0.5", ["$500"], ["0.5"]),
+            ("500%", ["$500"], ["500%"]),
+            ("$5,000", ["$500"], ["$5000"]),
+        ):
+            diff = verify_numbers(f"it is up point {spoken}", f"it is up {cleaned}")
+            assert (diff.missing, diff.added) == (missing, added)
