@@ -361,6 +361,20 @@ def _sync_folder(folder: Path) -> None:
             os.close(descriptor)
 
 
+@contextlib.contextmanager
+def _opened_folder(folder: Path) -> Generator[int | None]:
+    # None where no folder is opened, or where this one cannot be.
+    descriptor: int | None = None
+    if _SYNCS_FOLDERS:
+        with contextlib.suppress(OSError):
+            descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        yield descriptor
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
 def _same_folder(first: Path, second: Path) -> bool:
     if first.exists() and second.exists():
         return first.samefile(second)
@@ -562,7 +576,8 @@ def _publish_into(
         measured[side] = replace(measured[side], record=named)
 
     copying: list[Side] = [side for side in SIDES if slot.steps[side] == "copy"]
-    _move(copying, sources, finals, measured, home, folder)
+    with _opened_folder(target) as opened:
+        _move(copying, sources, finals, measured, home, folder, opened)
     _write_sidecar(slot.sidecar, measured, machine)
     _sync_folder(target)
     leaving: list[Side] = [side for side in SIDES if slot.steps[side] != "done"]
@@ -1099,21 +1114,29 @@ def _same_content(final: Path, source: StemRecord) -> bool:
         raise PublishError(f"cannot read {final}: {exc.strerror or exc}") from exc
 
 
-def _uninstall(installed: Mapping[Side, int], finals: Mapping[Side, Path]) -> None:
+def _followed(final: Path, inode: int, opened: int | None) -> Path:
+    # A folder moved after an install took that stem along.
+    if opened is not None:
+        with contextlib.suppress(OSError):
+            path = _path_of(opened) / final.name
+            if path.stat().st_ino == inode:
+                return path
+    return final
+
+
+def _uninstall(
+    installed: Mapping[Side, int], finals: Mapping[Side, Path], opened: int | None
+) -> None:
     # A final name is never left for one side only. Only a final this run
     # installed goes, and only while it is still that file; its source is
     # still in place.
     for side, inode in installed.items():
+        final = _followed(finals[side], inode, opened)
         try:
-            if finals[side].stat().st_ino == inode:
-                finals[side].unlink()
+            if final.stat().st_ino == inode:
+                final.unlink()
         except OSError as undo:
-            _tell(
-                _logger().error,
-                "cannot take a stem back",
-                path=str(finals[side]),
-                error=str(undo),
-            )
+            _tell(_logger().error, "cannot take a stem back", path=str(final), error=str(undo))
 
 
 def _move(
@@ -1123,6 +1146,7 @@ def _move(
     measured: Mapping[Side, _Measured],
     home: Path,
     folder: os.stat_result,
+    opened: int | None,
 ) -> None:
     parts: dict[Side, Path] = {}
     installed: dict[Side, int] = {}
@@ -1149,7 +1173,7 @@ def _move(
             for side in SIDES:
                 _check_folder(finals[side], folder)
     except (OSError, AppError) as exc:
-        _uninstall(installed, finals)
+        _uninstall(installed, finals, opened)
         if isinstance(exc, AppError):
             raise
         target = finals["mic"].parent

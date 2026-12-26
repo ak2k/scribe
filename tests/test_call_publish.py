@@ -8298,3 +8298,39 @@ def test_a_staged_copy_that_cannot_be_removed_fails_the_run_and_is_named(
 
     assert named == [str(path) for path in home.glob("*.part")]
     assert len(named) == len(refused) == 1
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS opens no folder to follow it")
+@pytest.mark.parametrize("moment", ["mic installed", "app checked"])
+def test_a_folder_moved_between_two_installs_keeps_no_lone_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    real = call_publish.install_final
+
+    def reached(now: str) -> None:
+        if now == moment:
+            out.rename(tmp_path / "moved")
+            out.mkdir()
+
+    def install(part: Path, final: Path) -> None:
+        if final.name == APP:
+            reached("app checked")
+        real(part, final)
+        if final.name == MIC:
+            reached("mic installed")
+
+    monkeypatch.setattr("scribe.call_publish.install_final", install)
+    refused: list[str] = []
+
+    try:
+        publish(mic, far, out, run=ffprobe(), state=home)
+    except AppError as exc:
+        refused.append(str(exc))
+
+    assert listing(tmp_path / "moved") == []
+    assert [f"{out} was replaced" in line for line in refused] == [True]
+    _refused_whole(tmp_path, (mic, far), out)
+    assert listing(home) == ["call-publish.lock"]
