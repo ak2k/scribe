@@ -213,12 +213,26 @@ def _measure(path: Path, run: Runner) -> _Measured:
     )
 
 
-def _staging(final: Path) -> Path:
+def _open_staging(final: Path) -> tuple[Path, int]:
     # Per run and created exclusively, so no other run's staged bytes can be
-    # verified, overwritten or installed as this run's.
+    # verified, overwritten or installed as this run's. Read-only, since a sync
+    # client can wait for a file somebody holds open to write.
     part = final.with_name(f"{final.name}.{os.getpid()}-{secrets.token_hex(4)}{PART}")
-    os.close(os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    return part, os.open(part, os.O_CREAT | os.O_EXCL | os.O_RDONLY, 0o644)
+
+
+def _staging(final: Path) -> Path:
+    part, descriptor = _open_staging(final)
+    os.close(descriptor)
     return part
+
+
+def _path_of(descriptor: int) -> Path:
+    # Where an open file is now, also after a folder above it was moved.
+    if sys.platform == "darwin":
+        name = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+        return Path(os.fsdecode(name.split(b"\0", 1)[0]))
+    return Path(f"/proc/self/fd/{descriptor}").readlink()
 
 
 def _is_inside(path: Path, folder: os.stat_result) -> bool:
@@ -227,7 +241,7 @@ def _is_inside(path: Path, folder: os.stat_result) -> bool:
     return any(os.path.samestat(each.stat(), folder) for each in (real, *real.parents))
 
 
-def _stem_staging(final: Path, home: Path) -> Path:
+def _stem_staging(final: Path, home: Path) -> tuple[Path, int]:
     # A sync client can give a file its item id as soon as it sees it, an empty one
     # too, so a stem enters the folder only complete, by the rename that names it.
     # That rename needs one volume.
@@ -239,32 +253,29 @@ def _stem_staging(final: Path, home: Path) -> Path:
                     f"cannot stage {final.name}: the state folder {home} is inside"
                     f" {final.parent}; set XDG_STATE_HOME to a folder outside it"
                 )
-            return _staging(home / final.name)
+            return _open_staging(home / final.name)
     except OSError as exc:
         reason = exc.strerror or exc
         raise PublishError(f"cannot stage {final.name} in {home}: {reason}") from exc
     _tell(_logger().warning, "staging a stem beside its name", folder=str(final.parent))
-    return _staging(final)
+    return _open_staging(final)
 
 
 @contextlib.contextmanager
 def _staged_stem(final: Path, home: Path) -> Generator[Path]:
     """Yield a new .part file for a stem; at the end remove it unless it was installed."""
-    part = _stem_staging(final, home)
-    folder: int | None = None
+    part, descriptor = _stem_staging(final, home)
     try:
-        # A folder moved before the end takes the file along, out of reach of its path.
-        if _SYNCS_FOLDERS:
-            with contextlib.suppress(OSError):
-                folder = os.open(part.parent, os.O_RDONLY | os.O_DIRECTORY)
         yield part
     finally:
+        # The open file gives its path, since a moved folder takes the file along.
         with contextlib.suppress(OSError):
-            part.unlink(missing_ok=True)
-        if folder is not None:
+            part = _path_of(descriptor)
+        os.close(descriptor)
+        # An installed file has its final name here, or " (deleted)" after its staging name.
+        if part.suffix == PART:
             with contextlib.suppress(OSError):
-                os.unlink(part.name, dir_fd=folder)
-            os.close(folder)
+                part.unlink(missing_ok=True)
 
 
 def _write_json(path: Path, text: str) -> None:

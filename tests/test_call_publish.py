@@ -8212,3 +8212,45 @@ def test_a_stem_is_not_installed_again_into_a_folder_put_in_place_of_its_own(
     assert listing(out) == sorted([MIC, "Call 20261118 0958.json"])
     assert [f"{out} was replaced" in line for line in refused] == [True]
     assert listing(home) == ["call-publish.lock"]
+
+
+# False is macOS, where a publish opens no folder.
+@pytest.mark.parametrize(
+    ("moment", "opens_folders"), [("made", True), ("made", False), ("copied", False)]
+)
+def test_a_staged_copy_moved_with_the_state_folder_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str, opens_folders: bool
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    monkeypatch.setattr("scribe.call_publish._SYNCS_FOLDERS", opens_folders)
+    real_open, real_copy = os.open, call_publish.copy_stem
+
+    def reached(now: str) -> None:
+        if now == moment:
+            home.rename(tmp_path / "moved")
+
+    def opened(path: str | os.PathLike[str], flags: int, *rest: int) -> int:
+        descriptor = real_open(path, flags, *rest)
+        if Path(path).suffix == ".part":
+            reached("made")
+        return descriptor
+
+    def copy(source: Path, part: Path) -> None:
+        real_copy(source, part)
+        reached("copied")
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    refused: list[AppError] = []
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", opened)
+        try:
+            publish(mic, far, out, run=ffprobe(), state=home)
+        except AppError as exc:
+            refused.append(exc)
+
+    assert listing(tmp_path / "moved") == ["call-publish.lock"]
+    assert len(refused) == 1
+    _refused_whole(tmp_path, (mic, far), out)
