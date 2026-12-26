@@ -166,6 +166,11 @@ _UNIT_WORDS = frozenset(
         "percent",
     }
 )
+# A hyphen to one of these ties a number to its measure. A year can come before the
+# bare word ("the twenty twenty year end"), so only the hyphen ends a pair there.
+_MEASURES = frozenset({"day", "week", "month", "year", "page", "mile", "foot", "dollar"})
+# The worths a bill or a coin has; "twenty one-dollar bills" is no $21 bill.
+_WORTHS = frozenset({"one", "two", "five", "ten", "twenty", "fifty", "hundred"})
 _LAST_HOUR = 12
 _FIRST_MINUTE = 10
 _LAST_MINUTE = 59
@@ -200,6 +205,7 @@ _WORD = re.compile(r"[A-Za-z]+")
 # is a hyphen; a dash is punctuation.
 _BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 _HYPHEN = re.compile(r"[-\u2010\u2011]")
+_BLANKS_ONLY = re.compile(rf"{_BLANK}+")
 _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 # A hyphen with a blank beside it is a dash where a number meets its unit or its
 # quantifier ("he is the one - dollars don't scare him"), as in cleanup's amounts.
@@ -441,13 +447,17 @@ def _after_unclear_point(text: str, words: list[_Word], index: int) -> bool:
     return False
 
 
-def _is_range(words: list[_Word], index: int, end: int) -> bool:
-    """Whether the pair read from `index` to `end` is a range before a unit; an "oh" keeps it."""
-    before_unit = _at(words, end) in _UNIT_WORDS or _before_basis_points(words, end)
+def _is_range(text: str, words: list[_Word], index: int, end: int) -> bool:
+    """Whether the pair read from `index` to `end` is two numbers; an "oh" keeps it one.
+
+    It is before a unit, or where an unspaced hyphen joins its last word to a measure.
+    """
+    measured = _at(words, end) in _MEASURES and _hyphen_after(text, words, end - 1, unspaced=True)
+    before_unit = measured or _at(words, end) in _UNIT_WORDS or _before_basis_points(words, end)
     return before_unit and all(word.text != "oh" for word in words[index:end])
 
 
-def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
+def _date(text: str, words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
     """Read the day and spoken year after a month name, as "six twenty twenty six".
 
     Returns the day, the index where the year starts, the year and the index after it.
@@ -458,7 +468,7 @@ def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
     if day is None or _at(words, day[1]) not in _DATE_CENTURIES:
         return None
     year = _year(words, day[1])
-    if year is None or _is_range(words, day[1], year[1]):
+    if year is None or _is_range(text, words, day[1], year[1]):
         return None
     return (day[0], day[1], *year)
 
@@ -567,6 +577,27 @@ def _is_one_unit(text: str, words: list[_Word], index: int) -> bool:
     return _at(words, index) in _ONE_UNITS and _is_dashless(text, words, index)
 
 
+def _count_before_worth(
+    text: str, words: list[_Word], index: int, end: int
+) -> tuple[int, int] | None:
+    """Read the count alone when the number from `index` to `end` ran into a bill's worth.
+
+    As the "twenty" of "twenty one-dollar bills"; None leaves the number whole.
+    """
+    worth = end - 1
+    if (
+        worth <= index
+        or words[worth].text not in _WORTHS
+        or words[worth - 1].text in _ARTICLES
+        or _BLANKS_ONLY.fullmatch(text, words[worth - 1].end, words[worth].start) is None
+        or _at(words, end) != "dollar"
+        or not _hyphen_after(text, words, worth, unspaced=True)
+        or _at(words, end + 1) not in ("bills", "coins")
+    ):
+        return None
+    return _cardinal(words[:worth], index)
+
+
 def ends_in_quantifier(text: str) -> bool:
     """Whether a word joined to the end of `text` would come right after a quantifier."""
     chains = _chains(text)
@@ -584,7 +615,7 @@ def _replacements(
     index = 0
     last_end = 0 if after_number else -1
     while index < len(words):
-        dated = _date(words, index)
+        dated = _date(text, words, index)
         if dated is not None:
             day, year_index, year, end = dated
             found.append((words[index].start, words[year_index - 1].end, str(day)))
@@ -602,7 +633,7 @@ def _replacements(
             continue
         paired = _clock(words, index) or _year(words, index)
         # A range ("ten fifteen minutes") is left to the cardinal path.
-        if paired is not None and not _is_range(words, index, paired[1]):
+        if paired is not None and not _is_range(text, words, index, paired[1]):
             found.append((words[index].start, words[paired[1] - 1].end, paired[0]))
             index = last_end = paired[1]
             continue
@@ -610,7 +641,7 @@ def _replacements(
         if parsed is None:
             index += 1
             continue
-        value, value_end = parsed
+        value, value_end = _count_before_worth(text, words, index, parsed[1]) or parsed
         if words[index].text in _ARTICLES and value_end == index + 1:
             # A lone article ("a point one") is prose, not a 1 for a decimal.
             index += 1
@@ -666,6 +697,13 @@ def digitize(text: str) -> str:
     ("ten fifteen minutes" becomes "10 15 minutes"), not a clock time or a
     year, unless the pair holds an "oh" ("six oh five minutes" stays "6:05
     minutes").
+    So is a pair that an unspaced hyphen joins to "day", "week", "month",
+    "year", "page", "mile", "foot" or "dollar" ("two ten-year loans" becomes
+    "2 10-year loans").
+    Before "bills" or "coins", a worth of one, two, five, ten, twenty, fifty or
+    hundred that a blank parts from the number before it and an unspaced hyphen
+    joins to "dollar" is a number of its own ("twenty one-dollar bills" becomes
+    "20 1-dollar bills").
     Directly before "basis point" or "basis points" a pair is never a clock
     time or a year: after a first word of one to nine it is one number of
     hundreds ("one fifty basis points" becomes "150 basis points"), and after
