@@ -838,3 +838,20 @@ def test_a_zero_hundred_after_a_point_that_is_no_decimal_stays_a_range(hyphen: s
 
     decimal = verify_numbers(f"two point zero{hyphen}hundred dollars", "$200")
     assert (decimal.missing, decimal.added) == ([], [])
+
+
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"], ids=["ascii", "hyphen", "no_break"])
+def test_a_pause_inside_a_decimal_leaves_the_hundred_after_it_sized(hyphen: str) -> None:
+    for pause in (f" {hyphen} ", f"{hyphen} ", f" {hyphen}"):
+        for spoken, cleaned in (
+            (f"two point{pause}five-hundred dollars", "two point five-hundred dollars"),
+            (f"two point oh{pause}five-hundred dollars", "2.05-hundred dollars"),
+        ):
+            same = verify_numbers(spoken, cleaned)
+            assert (spoken, same.missing, same.added) == (spoken, [], [])
+
+        split = verify_numbers(f"two point oh{pause}five-hundred dollars", "2.05 and $1-hundred")
+        assert (split.missing, split.added) == (["$205"], ["2.05", "$100"])
+
+        apart = verify_numbers(f"two point five{pause}hundred dollars", "$250")
+        assert (pause, apart.added) == (pause, ["$250"])

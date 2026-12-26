@@ -186,8 +186,11 @@ _SCALE_JOIN = rf"(?:{_SCALE_GAP}|[-\u2010\u2011])"
 _SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
 # `digitize` reads a bare "hundred" after a number across blanks only, so it gets a
 # blank for that hyphen, also after a decimal in words ("two point five-hundred").
+# Inside the decimal a spaced hyphen is a pause ("two point - five-hundred"), as
+# `digitize` reads it. Without the possessive "++", a run of blanks takes time
+# exponential in its length.
 _HUNDRED_HYPHEN = re.compile(
-    rf"(\d|\b(?ai:point)(?:{_SCALE_JOIN}"
+    rf"(\d|\b(?ai:point)(?:{_SCALE_JOIN}++"
     r"(?ai:zero|oh|one|two|three|four|five|six|seven|eight|nine))+)"
     r"([-\u2010\u2011])(?=(?ai:hundred)\b)"
 )
