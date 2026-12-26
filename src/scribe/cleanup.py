@@ -176,12 +176,17 @@ _SPOKEN_SIGN = re.compile(
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
 # rewrite compares equal and a changed value still differs. One unspaced hyphen
-# joins a unit as blanks do ("a two-dollar bill"); a spaced one is a dash. A "T"
-# is a trillion only after a currency sign: "a 3T scanner" holds no amount. A
-# scale word is ASCII, as `digitize` reads one: without the "a" flag, "i" also
-# matches a dotless or dotted I, and `_MULTIPLIERS` has no such key.
+# joins a unit or a scale word as blanks do ("a two-dollar bill", "$5-million"); a
+# spaced one is a dash. A "T" is a trillion only after a currency sign: "a 3T
+# scanner" holds no amount. A scale word is ASCII, as `digitize` reads one:
+# without the "a" flag, "i" also matches a dotless or dotted I, and `_MULTIPLIERS`
+# has no such key.
 _SUFFIXES = r"[kK]|M|B|bn"
-_SCALE_WORD = rf"{_SCALE_GAP}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
+_SCALE_JOIN = rf"(?:{_SCALE_GAP}|[-\u2010\u2011])"
+_SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
+# `digitize` reads a bare "hundred" after a number across blanks only, so it gets a
+# blank for that hyphen.
+_HUNDRED_HYPHEN = re.compile(r"(?<=\d)[-\u2010\u2011](?=(?ai:hundred)\b)")
 _UNIT = (
     rf"(?:(?P<gap>{_SCALE_GAP}|(?P<hyphen>[-\u2010\u2011]))"
     rf"(?P<unit>(?i:dollars?|bucks|percent|per(?:{_SCALE_GAP}|[-\u2010\u2011])cent))\b)"
@@ -196,7 +201,7 @@ _AMOUNT = re.compile(
 _BARE_POINT = re.compile(
     r"(?<![^\W_])(?<![.,])(?=\.\d+"
     rf"(?: ?%|(?:(?:{_SUFFIXES})(?![A-Za-z])|{_SCALE_WORD})?{_UNIT}"
-    rf"|{_SCALE_GAP}(?ai:million|billion|trillion)\b|(?:M|B|bn)(?![A-Za-z])))"
+    rf"|{_SCALE_JOIN}(?ai:million|billion|trillion)\b|(?:M|B|bn)(?![A-Za-z])))"
 )
 # The blank, if any, between a currency symbol and the point of an amount with no zero.
 _NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
@@ -759,7 +764,8 @@ def spoken_values(text: str) -> str:
     """Rewrite every value in `text` to the one form both sides are compared in."""
     # One blank between words, so the sign rule's fixed-width look-behinds see
     # "plus  or minus" as the tolerance it is.
-    spaced = _BLANKS.sub(" ", digitize(text.replace(_ONE_WORD, "\ufffd")))
+    joined = _HUNDRED_HYPHEN.sub(" ", text.replace(_ONE_WORD, "\ufffd"))
+    spaced = _BLANKS.sub(" ", digitize(joined))
     zeroed = _BARE_POINT.sub("0", spaced)
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
 
