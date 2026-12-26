@@ -58,11 +58,23 @@ _POINT_DETERMINERS = frozenset(
 )
 # These make a noun of it too, and the dollar amount after it a whole one.
 _POINT_NOUNS = frozenset({"price", "basis"})
+# The words whose "'s" is a form of "be". The "'s" of any other word may be a
+# possessive.
+_BE_CONTRACTED = ("it", "that", "there", "he", "she", "who", "what", "here", "where")
+
+
+def _contracted_s(start: str) -> str:
+    """A pattern for the "s" of a `_BE_CONTRACTED` word that `start` opens."""
+    # One lookbehind a word: Python needs each to have a fixed width.
+    behind = "|".join(rf"(?<={start}{word}['\u2019])" for word in _BE_CONTRACTED)
+    return rf"(?:{behind})s"
+
+
 # After one of these "point" is no noun, so the dollar amount it opens is a decimal.
 # Any other word may make a noun of it ("charge point", "pick-up point"), so a word
 # goes on this list only when it comes before "point" in no such noun.
 _DECIMAL_LEAD = re.compile(
-    r"(?i:(?:(?<=\bit['\u2019])|(?<=\bthat['\u2019])|(?<=\bthere['\u2019]))s"
+    rf"(?i:{_contracted_s(r'\b')}"
     r"|is|are|was|were|be|been|of|at|by|to|from|for|with|than|about|under|and|or"
     r"|just|like|maybe|roughly|nearly|almost|costs|pays|paid|charges|charged|spent|says)"
 )
@@ -74,8 +86,7 @@ _WORD_START = rf"(?<!{_LETTER})(?<!{_LETTER}['`.\u2018\u2019\u2032])"
 # "up" and "down" make a noun of "point" too ("pick up point"), except right after one
 # of these, a form of "be" or "go" ("is up point five dollars"), or after "I am".
 _UP_DOWN_VERB = re.compile(
-    rf"(?i:(?:(?<={_WORD_START}it['\u2019])|(?<={_WORD_START}that['\u2019])"
-    rf"|(?<={_WORD_START}there['\u2019]))s|(?<={_WORD_START}i['\u2019])m|(?<=['\u2019])re"
+    rf"(?i:{_contracted_s(_WORD_START)}|(?<={_WORD_START}i['\u2019])m|(?<=['\u2019])re"
     rf"|{_WORD_START}(?:is|are|was|were|be|been|being|go|goes|going|gone|went))"
 )
 _WHOLE_I = re.compile(rf"{_WORD_START}[iI]")
