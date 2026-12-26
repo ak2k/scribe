@@ -153,3 +153,31 @@ def test_ten_twenty_and_fifty_dollar_bills_after_a_hundred_keep_their_count() ->
     assert [digitize(f"one hundred {worth}-dollar bills") for worth in worths] == [
         f"100 {value}-dollar bills" for value in worths.values()
     ]
+
+
+def test_a_hundred_after_a_quantifier_before_a_bills_worth_is_counted() -> None:
+    dropped = [
+        ("several hundred ten-dollar bills", "several ten-dollar bills"),
+        ("a couple hundred one-dollar bills", "a couple $1 bills"),
+        ("a few hundred and five-dollar coins", "a few 5-dollar coins"),
+        ("a few hundred $20 bills", "a few $20 bills"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in dropped]
+    assert [(diff.missing, diff.added) for diff in diffs] == [(["100"], [])] * len(dropped)
+
+    faithful = [
+        ("several hundred ten-dollar bills", "several hundred $10 bills"),
+        ("a couple hundred one-dollar bills", "a couple hundred 1-dollar bills"),
+        ("a few hundred fifty-dollar bills", "a few hundred 50 dollar bills"),
+        ("a few hundred hundred-dollar bills", "a few hundred $100 bills"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in faithful]
+    assert [diff.missing + diff.reduced + diff.added for diff in diffs] == [[]] * len(faithful)
+
+    # Any other "hundred" after a quantifier still only sizes it.
+    kept = ["a few hundred bills", "a few hundred $25 bills", "a few hundred and 20 bills"]
+    assert [digitize(text) for text in kept] == kept
+    assert (
+        'A "hundred" between a quantifier and such a worth is counted ("several hundred '
+        'ten-dollar bills" becomes "several 100 10-dollar bills").'
+    ) in " ".join((digitize.__doc__ or "").split())

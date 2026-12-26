@@ -210,6 +210,16 @@ _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 # A hyphen with a blank beside it is a dash where a number meets its unit or its
 # quantifier ("he is the one - dollars don't scare him"), as in cleanup's amounts.
 _DASHLESS_JOIN = re.compile(rf"{_BLANK}+|{_HYPHEN.pattern}")
+# A bill or a coin after its count, its worth in words or in digits, so "several
+# hundred ten-dollar bills" and "several hundred $10 bills" compare equal.
+_WORTH_DIGITS = r"(?:[125]0?|100)"
+_BILL = re.compile(
+    rf"{_BLANK}+(?:and{_BLANK}+)?"
+    rf"(?:(?:{'|'.join(sorted(_WORTHS))}){_HYPHEN.pattern}dollar"
+    rf"|\${_WORTH_DIGITS}|{_WORTH_DIGITS}(?:{_DASHLESS_JOIN.pattern})dollar)"
+    rf"(?:{_JOIN.pattern})(?:bills|coins)(?![A-Za-z])",
+    re.ASCII | re.IGNORECASE,
+)
 # A written number leaves a bare "hundred" after it what its spoken form leaves
 # it, so "1.5 hundred" and "one point five hundred" compare equal; cleanup's
 # amount fold then reads "2 hundred" as 200, as "two hundred" digitizes. "and a half"
@@ -524,7 +534,9 @@ def _is_bare_hundred(
     few hundred thousand") is read whole. A hyphen from a number makes it a
     range end ("zero-hundred") and an unspaced hyphen to the next word a
     compound ("a few hundred-dollar bills"), both a 100, unless a hyphen
-    ties it to its quantifier ("a several-hundred-page report").
+    ties it to its quantifier ("a several-hundred-page report"). After a
+    quantifier it is a 100 before a bill's worth too: uncounted, "several hundred
+    ten-dollar bills" cut to "several ten-dollar bills" would pass.
 
     `halved` says the "and a half" before it folds into a number. That "hundred"
     follows the quantifier's rule, with "half" in the quantifier's place, but no
@@ -535,7 +547,7 @@ def _is_bare_hundred(
     tied = _hyphen_after(text, words, index - 1)
     compound = _hyphen_after(text, words, index, unspaced=True)
     if index > 0 and words[index - 1].text in _QUANTIFIERS:
-        return tied or not compound
+        return (tied or not compound) and _BILL.match(text, words[index].end) is None
     if halved:
         tied = _hyphen_after(text, words, index - 1, unspaced=True)
         return _is_dashless(text, words, index) and (tied or not compound)
@@ -710,7 +722,9 @@ def digitize(text: str) -> str:
     Before "bills" or "coins", a worth of one, two, five, ten, twenty, fifty or
     hundred that a blank parts from the number before it and an unspaced hyphen
     joins to "dollar" is a number of its own ("twenty one-dollar bills" becomes
-    "20 1-dollar bills").
+    "20 1-dollar bills"). A "hundred" between a quantifier and such a worth is
+    counted ("several hundred ten-dollar bills" becomes "several 100 10-dollar
+    bills").
     Directly before "basis point" or "basis points" a pair is never a clock
     time or a year: after a first word of one to nine it is one number of
     hundreds ("one fifty basis points" becomes "150 basis points"), and after
