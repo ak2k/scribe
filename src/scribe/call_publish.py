@@ -1011,7 +1011,14 @@ def _install_again(held: Path, side: Side, receipt: Path, ticket: Receipt, home:
             copy_stem(held, part)
             if _digest(part)[1] != stem.md5:
                 raise PublishError(f"the copy of {held} for {final} does not match its receipt")
+            # Both ways of installing keep the staged file's inode.
+            inode = part.stat().st_ino
             _install(part, final, folder)
+            try:
+                _check_folder(final, folder)
+            except PublishError:
+                _uninstall({side: inode}, {side: final}, None)
+                raise
     except FileExistsError:
         # Something other than a publish put a file at the name after the check; it stays.
         return False

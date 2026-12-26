@@ -8334,3 +8334,32 @@ def test_a_folder_moved_between_two_installs_keeps_no_lone_stem(
     assert [f"{out} was replaced" in line for line in refused] == [True]
     _refused_whole(tmp_path, (mic, far), out)
     assert listing(home) == ["call-publish.lock"]
+
+
+def test_a_stem_installed_again_as_its_folder_is_replaced_is_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe(), state=home)
+    (out / APP).unlink()
+    real = call_publish.install_final
+
+    def install(part: Path, final: Path) -> None:
+        # After the last look at the folder, before the link or rename.
+        out.rename(tmp_path / "moved")
+        out.mkdir()
+        real(part, final)
+
+    monkeypatch.setattr("scribe.call_publish.install_final", install)
+    refused: list[str] = []
+
+    try:
+        call_publish.reinstall_held(rec / RECEIPT, state=home)
+    except AppError as exc:
+        refused.append(str(exc))
+
+    assert listing(out) == []
+    assert [f"{out} was replaced" in line for line in refused] == [True]
+    assert listing(rec / "published") == sorted([MIC, APP])
+    assert listing(home) == ["call-publish.lock"]
