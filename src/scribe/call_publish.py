@@ -248,11 +248,20 @@ def _stem_staging(final: Path, home: Path | None) -> Path:
 def _staged_stem(final: Path, home: Path | None) -> Generator[Path]:
     """Yield a new .part file for a stem; at the end remove it unless it was installed."""
     part = _stem_staging(final, home)
+    folder: int | None = None
     try:
+        # A folder moved before the end takes the file along, out of reach of its path.
+        if _SYNCS_FOLDERS:
+            with contextlib.suppress(OSError):
+                folder = os.open(part.parent, os.O_RDONLY | os.O_DIRECTORY)
         yield part
     finally:
         with contextlib.suppress(OSError):
             part.unlink(missing_ok=True)
+        if folder is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(part.name, dir_fd=folder)
+            os.close(folder)
 
 
 def _needs_staging_beside(exc: OSError, home: Path | None) -> bool:
@@ -382,7 +391,10 @@ def install_final(part: Path, final: Path, platform: str = sys.platform) -> None
             raise OSError(code, os.strerror(code), str(final))
         return
     os.link(part, final)
-    part.unlink()
+    # The link is the install. A staging name that cannot be removed fails nothing here, and
+    # _staged_stem tries it again.
+    with contextlib.suppress(OSError):
+        part.unlink()
 
 
 @cache

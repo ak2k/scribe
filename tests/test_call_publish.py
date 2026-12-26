@@ -8050,3 +8050,66 @@ def test_a_stem_installed_again_beside_its_name_needs_room_for_one_copy(
     assert not refused
     assert md5(out / APP) == md5(rec / "published" / APP)
     assert listing(home) == ["call-publish.lock"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="macOS installs with one rename, and no folder is opened there"
+)
+@pytest.mark.parametrize(
+    ("moment", "stems"),
+    [("mic copied", []), ("mic linked", []), ("app linked", [APP, MIC])],
+)
+def test_a_state_folder_moved_during_a_publish_leaves_no_lone_stem_and_no_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str, stems: list[str]
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    real_copy, real_link = call_publish.copy_stem, os.link
+
+    def reached(now: str) -> None:
+        if now == moment:
+            home.rename(tmp_path / "moved")
+
+    def copy(source: Path, part: Path) -> None:
+        real_copy(source, part)
+        reached("mic copied" if source == mic else "app copied")
+
+    def link(source: Path, final: Path) -> None:
+        real_link(source, final)
+        if final.parent == out:
+            reached("mic linked" if final.name == MIC else "app linked")
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr(os, "link", link)
+
+    with contextlib.suppress(AppError):
+        publish(mic, far, out, run=ffprobe(), state=home)
+
+    assert sorted(path.name for path in out.glob("*.mp4*")) == stems
+    assert listing(tmp_path / "moved") == ["call-publish.lock"]
+    assert sorted(path.name for path in rec.rglob("*.mp4")) == [APP, MIC]
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS installs with one rename")
+def test_a_state_folder_moved_during_a_reinstall_reports_the_stem_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe(), state=home)
+    (out / APP).unlink()
+    real = os.link
+
+    def link(source: Path, final: Path) -> None:
+        real(source, final)
+        home.rename(tmp_path / "moved")
+
+    monkeypatch.setattr(os, "link", link)
+    installed: list[str] = []
+
+    with contextlib.suppress(AppError):
+        installed.extend(call_publish.reinstall_held(rec / RECEIPT, state=home))
+
+    assert installed == ["app"]
+    assert listing(tmp_path / "moved") == ["call-publish.lock"]
