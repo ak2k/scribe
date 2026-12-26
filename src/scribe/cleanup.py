@@ -19,7 +19,7 @@ import stat
 import time
 from collections import Counter
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Context, Decimal
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -156,6 +156,8 @@ _STUTTER_GAP = re.compile(rf"[ \t,/{_ONE_WORD}-]*")
 # the two ends of a range or fraction ("1-100", "1/100"), each its own value, and
 # `_ONE_WORD` ends a price.
 _FALSE_START_GAP = re.compile(r"[ \t,]*")
+# What follows the count of trillions in an amount.
+_AFTER_TRILLIONS = re.compile(r"(?<=\d)\d{12}\Z")
 _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # A spoken "negative" always signs the number after it, also right after a number
 # ("five negative three" is 5 and -3). A spoken "minus" signs it too ("minus five"
@@ -172,24 +174,27 @@ _SPOKEN_SIGN = re.compile(
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
 # rewrite compares equal and a changed value still differs. One unspaced hyphen
-# joins a unit as blanks do ("a two-dollar bill"); a spaced one is a dash.
-_SCALE = (
-    r"(?:(?P<suffix>[kK]|M|B|bn)(?![A-Za-z])"
-    rf"|{_SCALE_GAP}(?P<scale>(?i:hundred|thousand|million|billion))\b)"
-)
+# joins a unit as blanks do ("a two-dollar bill"); a spaced one is a dash. A "T"
+# is a trillion only after a currency sign: "a 3T scanner" holds no amount. A
+# scale word is ASCII, as `digitize` reads one: without the "a" flag, "i" also
+# matches a dotless or dotted I, and `_MULTIPLIERS` has no such key.
+_SUFFIXES = r"[kK]|M|B|bn"
+_SCALE_WORD = rf"{_SCALE_GAP}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
 _UNIT = (
     rf"(?:(?P<gap>{_SCALE_GAP}|(?P<hyphen>[-\u2010\u2011]))"
     rf"(?P<unit>(?i:dollars?|bucks|percent|per(?:{_SCALE_GAP}|[-\u2010\u2011])cent))\b)"
 )
 _AMOUNT = re.compile(
-    rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?){_SCALE}?{_UNIT}?"
+    rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?)"
+    rf"(?:(?P<suffix>{_SUFFIXES}|(?(currency)T|(?!)))(?![A-Za-z])|{_SCALE_WORD})?"
+    rf"{_UNIT}?"
 )
 # A written ".5%" is "0.5%". Only a decimal that `_AMOUNT` or a percent sign
 # gives a unit takes the zero: a bare ".45" (a caliber) stays as it is.
 _BARE_POINT = re.compile(
     r"(?<![^\W_])(?<![.,])(?=\.\d+"
-    rf"(?: ?%|{_SCALE}?{_UNIT}"
-    rf"|{_SCALE_GAP}(?i:million|billion)\b|(?:M|B|bn)(?![A-Za-z])))"
+    rf"(?: ?%|(?:(?:{_SUFFIXES})(?![A-Za-z])|{_SCALE_WORD})?{_UNIT}"
+    rf"|{_SCALE_GAP}(?ai:million|billion|trillion)\b|(?:M|B|bn)(?![A-Za-z])))"
 )
 # The blank, if any, between a currency symbol and the point of an amount with no zero.
 _NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
@@ -202,6 +207,8 @@ _MULTIPLIERS = {
     "b": 1_000_000_000,
     "bn": 1_000_000_000,
     "billion": 1_000_000_000,
+    "t": 1_000_000_000_000,
+    "trillion": 1_000_000_000_000,
 }
 
 
@@ -729,8 +736,12 @@ def _fold_amount(match: re.Match[str]) -> str:
     if multiplier is None and unit is None:
         return match.group()
     if multiplier is not None:
-        value = Decimal(number.replace(",", "")) * _MULTIPLIERS[multiplier.lower()]
-        number = f"{value.normalize():f}"
+        factor = _MULTIPLIERS[multiplier.lower()]
+        # Room for every digit of the product: the caller's precision would
+        # round "$2.001T" to the amount of "$2T".
+        exact = Context(prec=len(number) + len(str(factor)))
+        value = exact.multiply(Decimal(number.replace(",", "")), factor)
+        number = f"{exact.normalize(value):f}"
     unit = (unit or "").lower()
     if unit.startswith("per"):
         return f"{sign or ''}{currency or ''}{number}%"
@@ -755,6 +766,18 @@ def _numeric_tokens(text: str, *, false_starts: bool = True) -> list[str]:
     return _value_tokens(spoken_values(text), false_starts=false_starts)
 
 
+def _begins(start: str, value: str) -> bool:
+    """Whether `value` can be the number a speaker began as `start`.
+
+    A trillion is begun only by its count ("2, 2 trillion"): "$2B, $2T" is two
+    amounts, though written out in zeros the second begins with the first. When
+    neither is a round thousand they can be one account number, begun anywhere.
+    """
+    if start.endswith("000") or value.endswith("000"):
+        value = _AFTER_TRILLIONS.sub("", value)
+    return value.startswith(start)
+
+
 def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
     tokens: list[str] = []
     previous_end = 0
@@ -774,7 +797,7 @@ def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
             false_starts
             and bool(tokens)
             and len(token.removesuffix("%")) >= len(tokens[-1]) + 2
-            and token.startswith(tokens[-1])
+            and _begins(tokens[-1], token)
             and _FALSE_START_GAP.fullmatch(digits, previous_end, match.start()) is not None
             and not digits.startswith(_ONE_WORD, match.end())
         )
@@ -814,15 +837,16 @@ def _number_diff(before: str, after: str) -> NumberDiff:
     spoken = Counter(_numeric_tokens(before))
     written = Counter(_numeric_tokens(after))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
-    # cleaned to "86, 86,400"), so a value is lost or new only when both sides
-    # read alike say so: every false start folded, and none folded.
+    # cleaned to "86, 86,400"), so a value is lost only when both sides read
+    # alike say so: every false start folded, and none folded. Cleanup drops
+    # false starts and writes none, so a value new with none folded is new.
     said = Counter(_numeric_tokens(before, false_starts=False))
     kept = Counter(_numeric_tokens(after, false_starts=False))
     lost = (spoken - written) & (said - kept)
     return NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],
-        added=list(((written - spoken) & (kept - said)).elements()),
+        added=list((kept - said).elements()),
         checked=sum(spoken.values()),
     )
 

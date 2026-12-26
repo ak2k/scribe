@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from scribe.cleanup import NumberDiff, verify_numbers
+from scribe.spoken_numbers import digitize
 
 
 def test_a_count_ending_on_a_unit_or_teen_before_an_ordinal_word_is_checked() -> None:
@@ -48,3 +49,35 @@ def test_a_scale_word_before_an_ordinal_word_ends_a_compound_ordinal() -> None:
     texts = ("the two thousand first visitor", "the three million and second try")
 
     assert [verify_numbers(text, "the visitor") for text in texts] == [NumberDiff(checked=0)] * 2
+
+
+def test_a_count_before_an_ordinal_compound_is_checked() -> None:
+    # "third party" or "second hand" after "hundred" or a scale word opens the next phrase.
+    same = [
+        ("two billion third-party requests", "2 billion third-party requests"),
+        ("two billion third party requests", "2 billion third-party requests"),
+        ("two million third parties", "2 million third parties"),
+        ("five hundred second hand cars", "500 second-hand cars"),
+        ("three thousand first class seats", "3,000 first-class seats"),
+        ("two hundred first party apps", "two hundred first-party apps"),
+    ]
+    changed = verify_numbers("two billion third-party requests", "two million third-party requests")
+    # A position still: another word, a tens word before the pair, or "and".
+    positions = [
+        verify_numbers(text, text)
+        for text in (
+            "the two hundred first time",
+            "the one hundred and third party",
+            "the twenty third party",
+        )
+    ]
+
+    assert [verify_numbers(before, after) for before, after in same] == [
+        NumberDiff(checked=1)
+    ] * len(same)
+    assert changed == NumberDiff(missing=["2000000000"], added=["2000000"], checked=1)
+    assert positions == [NumberDiff(checked=0)] * 3
+    assert (
+        'so is one ending on "hundred" or a scale word directly before "third party", '
+        '"third parties", "first party", "second hand" or "first class"'
+    ) in " ".join((digitize.__doc__ or "").split())

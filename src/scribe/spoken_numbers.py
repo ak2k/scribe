@@ -50,7 +50,7 @@ _TENS = {
     "ninety": 90,
 }
 _HUNDRED = 100
-_SCALES = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
+_SCALES = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000, "trillion": 10**12}
 # After one of these "point" is a noun ("at this point five percent left").
 _POINT_DETERMINERS = frozenset(
     {"a", "an", "the", "this", "that", "some", "which", "what"}
@@ -68,7 +68,7 @@ _DECIMAL_LEAD = re.compile(
 )
 # The words that make a "point five" with no whole part an amount, beside
 # those that make a lone "one" one.
-_BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion"})
+_BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion", "trillion"})
 # The words that make a lone "one" an amount; "per cent" is two words and is
 # read apart from these.
 _ONE_UNITS = frozenset({"percent", "dollar", "dollars", "bucks"})
@@ -105,9 +105,22 @@ _ORDINALS = frozenset(
         "thousandth",
         "millionth",
         "billionth",
+        "trillionth",
     }
 )
-_SCALE_ORDINALS = frozenset({"hundredth", "thousandth", "millionth", "billionth"})
+_SCALE_ORDINALS = frozenset({"hundredth", "thousandth", "millionth", "billionth", "trillionth"})
+# Two words that open a compound far more often than their ordinal ends a count
+# ("two billion third-party requests"). "first time" or "first year" is left out:
+# "the two hundred first time" is a position.
+_ORDINAL_COMPOUNDS = frozenset(
+    {
+        ("third", "party"),
+        ("third", "parties"),
+        ("first", "party"),
+        ("second", "hand"),
+        ("first", "class"),
+    }
+)
 _ARTICLES = frozenset({"a", "an"})
 # A bare "hundred" after one of these is an approximate size ("a couple
 # hundred"), not a separate 100.
@@ -344,7 +357,7 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
 
 
 def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] | None:
-    """Read "point five" before a unit, "million" or "billion" at `index` as "0.5"."""
+    """Read "point five" before a unit or a scale word from "million" up as "0.5"."""
     fraction, end = _decimal(words, index)
     if not fraction or _point_lead(text, words, index) in _POINT_DETERMINERS:
         return None
@@ -406,18 +419,26 @@ def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
     return (day[0], day[1], *year)
 
 
-def _is_ordinal_after(words: list[_Word], index: int) -> bool:
-    """Whether an ordinal word after the number that ends before `index` is that number's tail.
+def _is_ordinal_after(words: list[_Word], index: int, value: int) -> bool:
+    """Whether an ordinal word after the number that ends before `index` is the tail of `value`.
 
     A scale ordinal takes any number ("two hundredth", "five thousandth"). Any
     other ordinal word follows only a tens word, "hundred" or a scale word
     ("twenty-first", "one hundred and first"); after a unit or teen word ("a
-    five second delay") it is a unit noun and the number is a count.
+    five second delay") it is a unit noun and the number is a count. So is a
+    number from a trillion up: no list is that long, and the ordinal word opens
+    the next phrase ("two trillion third-party requests"). After "hundred" or a
+    scale word, an ordinal word that opens one of `_ORDINAL_COMPOUNDS` does too
+    ("two billion third-party requests").
     """
     if _at(words, index) in _SCALE_ORDINALS:
         return True
+    if value >= _SCALES["trillion"]:
+        return False
     last = words[index - 1].text
     if last not in _TENS and last != "hundred" and last not in _SCALES:
+        return False
+    if last not in _TENS and (_at(words, index), _at(words, index + 1)) in _ORDINAL_COMPOUNDS:
         return False
     if _at(words, index) == "and":
         index += 1
@@ -530,7 +551,7 @@ def _replacements(
             lone_one = _after_unclear_point(text, words, index)
         bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
-        if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end):
+        if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end, value):
             found.append((words[index].start, words[end - 1].end, f"{value}{fraction}"))
         index = last_end = end
     return found
@@ -546,15 +567,15 @@ def digitize(text: str) -> str:
     million" becomes "500000").
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
-    "point" and its digit words right before "percent", "million" or "billion"
-    are a decimal below one ("point five percent" becomes "0.5 percent"), unless
-    a determiner such as "a", "the" or "this" comes right before "point". They
-    are one before "per cent" too. Before "dollar", "dollars" or "bucks", and
-    before "thousand" with a percent or dollar word after it, they are one only
-    where "point" can be no noun: after a break, or a word such as "of", "is" or
-    "costs". After any other word ("price point", "breaking point") the amount is
-    whole, and a lone "one" counted only if that word is "price", "basis" or a
-    determiner.
+    "point" and its digit words right before "percent", "million", "billion" or
+    "trillion" are a decimal below one ("point five percent" becomes "0.5
+    percent"), unless a determiner such as "a", "the" or "this" comes right
+    before "point". They are one before "per cent" too. Before "dollar",
+    "dollars" or "bucks", and before "thousand" with a percent or dollar word
+    after it, they are one only where "point" can be no noun: after a break, or a
+    word such as "of", "is" or "costs". After any other word ("price point",
+    "breaking point") the amount is whole, and a lone "one" counted only if that
+    word is "price", "basis" or a determiner.
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,
@@ -577,7 +598,9 @@ def digitize(text: str) -> str:
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first", "two hundredth"; a count ending on a
     unit or teen word before any other ordinal word, "a five second delay", is
-    counted), and a bare "hundred" right
+    counted, so is one from a trillion up, and so is one ending on "hundred" or
+    a scale word directly before "third party", "third parties", "first party",
+    "second hand" or "first class"), and a bare "hundred" right
     after a quantifier or a number ("a couple hundred", "zero hundred",
     "1.5 hundred") that opens no longer number ("a few hundred thousand"),
     ends no range ("zero-hundred") and, unless hyphened to its quantifier
