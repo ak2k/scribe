@@ -7788,3 +7788,87 @@ def test_call_sweep_leaves_a_caption_moved_away_while_turns_runs_absent(
     assert kept.read_text() == "ORIGINAL"
     assert "CORRECTED" in mic.with_suffix(".merged.md").read_text()
     assert not srt.exists()
+
+
+def test_a_stem_drive_saw_before_its_copy_was_complete_frees_no_held_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    # The files Drive has given an item id, by inode, which a rename keeps.
+    known: set[int] = set()
+    real = call_publish.copy_stem
+
+    def copy(source: Path, part: Path) -> None:
+        # Drive syncs while the copy runs, and gives an empty file its id at once.
+        known.update(p.stat().st_ino for p in out.iterdir() if p.stat().st_size == 0)
+        real(source, part)
+
+    def item_id(path: Path) -> str | None:
+        return "drive-item" if path.stat().st_ino in known else None
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr("scribe.call_publish.drive_item_id", item_id)
+    published = publish(mic, far, out, run=ffprobe())
+    held = rec / "published"
+
+    call_publish.release_held(rec / RECEIPT)
+
+    assert listing(held) == sorted([MIC, APP]), (
+        "a held original was deleted while Drive had only an empty stem"
+    )
+
+    # The mic stem's upload ends; Drive cancels the app stem's and deletes its copy.
+    known.add(published[0].stat().st_ino)
+    published[1].unlink()
+    assert call_publish.reinstall_held(rec / RECEIPT) == ["app"]
+    assert call_publish.release_held(rec / RECEIPT) == [], (
+        "a held original was deleted while Drive had only an empty stem installed again"
+    )
+
+    known.add(published[1].stat().st_ino)
+    assert sorted(call_publish.release_held(rec / RECEIPT)) == sorted([held / MIC, held / APP])
+    assert not list((tmp_path / "state" / "scribe").glob("*.part"))
+
+
+def test_a_stem_on_another_volume_than_the_state_folder_is_staged_beside_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, far = recorded(tmp_path / "rec")
+    out, home = tmp_path / "Calls", tmp_path / "state" / "scribe"
+    out.mkdir()
+    real_stat = Path.stat
+    real_copy = call_publish.copy_stem
+    staged: list[Path] = []
+
+    def stat(path: Path, *, follow_symlinks: bool = True) -> object:
+        found = real_stat(path, follow_symlinks=follow_symlinks)
+        if path != home:
+            return found
+        return SimpleNamespace(st_dev=found.st_dev + 1, st_mode=found.st_mode)
+
+    def copy(source: Path, part: Path) -> None:
+        staged.append(part.parent)
+        real_copy(source, part)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+
+    with capture_logs() as logs:
+        published = publish(mic, far, out, run=ffprobe(), state=home)
+
+    warned = [entry.get("folder") for entry in logs if entry["log_level"] == "warning"]
+    assert warned == [str(out), str(out)]
+    assert staged == [out, out]
+    assert all(path.is_file() for path in published)
+    assert not [name for name in listing(out) + listing(home) if name.endswith(".part")]
+
+
+def test_the_docs_say_where_a_stem_is_staged() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert (
+        "each is copied to a `.part` name in scribe's state folder (in DIR when that is on"
+        " another volume) and checked"
+    ) in " ".join(readme.split())
+    assert inspect.getdoc(call_publish.copy_stem) == "Copy a stem's bytes to its .part name."
