@@ -145,3 +145,11 @@ def test_a_pair_a_hyphen_joins_before_a_measure_stays_one_number() -> None:
         "A hyphen between the two numbers of that pair keeps it one "
         '("one-fifty-dollar fee" becomes "1:50-dollar fee").'
     ) in documented
+
+
+def test_ten_twenty_and_fifty_dollar_bills_after_a_hundred_keep_their_count() -> None:
+    # "hundred" runs into these worths; "thirty ten" is two numbers with or without the rule.
+    worths = {"ten": 10, "twenty": 20, "fifty": 50}
+    assert [digitize(f"one hundred {worth}-dollar bills") for worth in worths] == [
+        f"100 {value}-dollar bills" for value in worths.values()
+    ]
