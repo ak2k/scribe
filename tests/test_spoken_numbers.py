@@ -785,3 +785,22 @@ def test_a_false_start_kept_through_cleanup_covers_no_other_number() -> None:
         NumberDiff(missing=["10"], checked=2),
         NumberDiff(missing=["86", "86"], checked=3),
     ]
+
+
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"], ids=["ascii", "hyphen", "no_break"])
+def test_a_scale_word_after_a_hyphen_keeps_its_scale(hyphen: str) -> None:
+    changed = verify_numbers("it costs five dollars", f"it costs $5{hyphen}million")
+    assert (changed.missing, changed.added) == (["$5"], ["$5000000"])
+
+    for spoken, cleaned in (
+        ("a five million dollar deal", f"a $5{hyphen}million deal"),
+        ("five million users", f"5{hyphen}million users"),
+        ("five hundred users", f"5{hyphen}hundred users"),
+        ("two and a half billion dollars", f"$2.5{hyphen}billion"),
+        ("a two hundred thousand dollar loan", f"a $200{hyphen}thousand loan"),
+        (f"it costs point five{hyphen}thousand dollars", "it costs $500"),
+        (f"it costs point five{hyphen}million dollars", f"it costs .5{hyphen}million dollars"),
+        ("point five million users", f".5{hyphen}million users"),
+    ):
+        same = verify_numbers(spoken, cleaned)
+        assert (cleaned, same.missing, same.added) == (cleaned, [], [])
