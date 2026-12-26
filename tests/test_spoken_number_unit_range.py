@@ -170,6 +170,8 @@ def test_a_hundred_after_a_quantifier_before_a_bills_worth_is_counted() -> None:
         ("a couple hundred one-dollar bills", "a couple hundred 1-dollar bills"),
         ("a few hundred fifty-dollar bills", "a few hundred 50 dollar bills"),
         ("a few hundred hundred-dollar bills", "a few hundred $100 bills"),
+        ("several hundred five-dollar bills", "several hundred US$5 bills"),
+        ("several hundred two-dollar coins", "several hundred $ 2 coins"),
     ]
     diffs = [verify_numbers(before, after) for before, after in faithful]
     assert [diff.missing + diff.reduced + diff.added for diff in diffs] == [[]] * len(faithful)

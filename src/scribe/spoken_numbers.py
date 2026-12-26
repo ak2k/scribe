@@ -216,7 +216,7 @@ _WORTH_DIGITS = r"(?:[125]0?|100)"
 _BILL = re.compile(
     rf"{_BLANK}+(?:and{_BLANK}+)?"
     rf"(?:(?:{'|'.join(sorted(_WORTHS))}){_HYPHEN.pattern}dollar"
-    rf"|\${_WORTH_DIGITS}|{_WORTH_DIGITS}(?:{_DASHLESS_JOIN.pattern})dollar)"
+    rf"|(?:US)?\$ ?{_WORTH_DIGITS}|{_WORTH_DIGITS}(?:{_DASHLESS_JOIN.pattern})dollar)"
     rf"(?:{_JOIN.pattern})(?:bills|coins)(?![A-Za-z])",
     re.ASCII | re.IGNORECASE,
 )
