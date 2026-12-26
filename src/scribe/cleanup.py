@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from scribe.claude_cli import DEFAULT_MODEL, Completion
 from scribe.errors import InputValidationError
 from scribe.schema import Turn
-from scribe.spoken_numbers import digitize
+from scribe.spoken_numbers import digitize, ends_in_quantifier
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -126,7 +126,13 @@ _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
 _NUMBER_WINDOW = 12
 _NON_SPACE = re.compile(r"\S+")
 _NOT_ALNUM = re.compile(r"[\W_]+")
-_BLANKS = re.compile(r"[ \t]+")
+# The blanks digitize reads a bare "hundred", or the unit after a "one", across
+# (spoken_numbers' _BLANK).
+_SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
+# A no-break space counts only before "or" and "minus", where `_SPOKEN_SIGN` looks
+# behind; elsewhere it can group digits ("1\u00a0100"). Tried once per run of blanks,
+# or a long run takes time in the square of its length.
+_BLANKS = re.compile(rf"(?<!\s){_SCALE_GAP}(?=(?i:or|minus)\b)|[ \t]+")
 # A minus is a sign only where nothing but a space or "(" precedes it: between
 # two numbers ("5-10", "2026-09-09") it joins a range or a date.
 _SIGN = r"(?:(?<![^\s(])[-\N{MINUS SIGN}])"
@@ -139,12 +145,16 @@ _CURRENCY = r"(?:(?<![A-Za-z])[A-Z]{1,2}(?=\$))?[$€£] ?"
 _NUMERIC_TOKEN = re.compile(
     rf"\d{{1,2}}:\d{{2}}|{_SIGN}?(?:{_CURRENCY})?\d[\d,]*(?:\.\d+)?(?: ?%)?"
 )
+# `_fold_amount` puts this after a price that is one word. A noncharacter, which is
+# no letter, digit or blank; `spoken_values` takes it out of the text it is given.
+_ONE_WORD = "\ufdd0"
 # Turns are joined with a blank line, so a newline in the gap is a turn boundary
 # and a repeat across it is two values, not a stutter. A hyphen or slash is
 # how cleanup writes a spoken "fifty fifty", which collapses the same way.
-_STUTTER_GAP = re.compile(r"[ \t,/-]*")
+_STUTTER_GAP = re.compile(rf"[ \t,/{_ONE_WORD}-]*")
 # A false start folds only across blanks and commas: a hyphen or slash joins
-# the two ends of a range or fraction ("1-100", "1/100"), each its own value.
+# the two ends of a range or fraction ("1-100", "1/100"), each its own value, and
+# `_ONE_WORD` ends a price.
 _FALSE_START_GAP = re.compile(r"[ \t,]*")
 # What follows the count of trillions in an amount.
 _AFTER_TRILLIONS = re.compile(r"(?<=\d)\d{12}\Z")
@@ -158,31 +168,38 @@ _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # negative five") leaves it a sign. It runs after amount folding, so "ten dollars"
 # already reads "$10" and one rule covers both sides.
 _SPOKEN_SIGN = re.compile(
-    r"\b(?:(?<![\d%][ \t])(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
+    rf"\b(?:(?<![\d%][ \t])(?<!\d{_ONE_WORD}[ \t])"
+    r"(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
     r"|(?i:negative))"
-    rf"(?:[ \t]+|-)(?=(?:{_CURRENCY})?\d)"
+    rf"(?:{_SCALE_GAP}|[-\u2010\u2011])(?=(?:{_CURRENCY})?\d)"
 )
-# The blanks digitize reads a bare "hundred" across (spoken_numbers' _BLANK).
-_SCALE_GAP = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
 # Cleanup may rewrite "2 million dollars" as "$2M" or "ten percent" as "10%";
 # both sides fold to one form of the value ("$2000000", "10%") so a faithful
-# rewrite compares equal and a changed value still differs. A "T" is a trillion
-# only after a currency sign: "a 3T scanner" holds no amount. A scale word is
-# ASCII, as `digitize` reads one: without the "a" flag, "i" also matches a
-# dotless or dotted I, and `_MULTIPLIERS` has no such key.
+# rewrite compares equal and a changed value still differs. One unspaced hyphen
+# joins a unit as blanks do ("a two-dollar bill"); a spaced one is a dash. A "T"
+# is a trillion only after a currency sign: "a 3T scanner" holds no amount. A
+# scale word is ASCII, as `digitize` reads one: without the "a" flag, "i" also
+# matches a dotless or dotted I, and `_MULTIPLIERS` has no such key.
+_SUFFIXES = r"[kK]|M|B|bn"
+_SCALE_WORD = rf"{_SCALE_GAP}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
+_UNIT = (
+    rf"(?:(?P<gap>{_SCALE_GAP}|(?P<hyphen>[-\u2010\u2011]))"
+    rf"(?P<unit>(?i:dollars?|bucks|percent|per(?:{_SCALE_GAP}|[-\u2010\u2011])cent))\b)"
+)
 _AMOUNT = re.compile(
     rf"(?P<sign>{_SIGN})?(?P<currency>{_CURRENCY})?(?P<number>\d[\d,]*(?:\.\d+)?)"
-    r"(?:(?P<suffix>[kK]|M|B|bn|(?(currency)T|(?!)))(?![A-Za-z])"
-    rf"|{_SCALE_GAP}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b)?"
-    r"(?:[ \t]+(?P<unit>(?i:dollars?|bucks|percent|per cent))\b)?"
+    rf"(?:(?P<suffix>{_SUFFIXES}|(?(currency)T|(?!)))(?![A-Za-z])|{_SCALE_WORD})?"
+    rf"{_UNIT}?"
 )
 # A written ".5%" is "0.5%". Only a decimal that `_AMOUNT` or a percent sign
 # gives a unit takes the zero: a bare ".45" (a caliber) stays as it is.
 _BARE_POINT = re.compile(
     r"(?<![^\W_])(?<![.,])(?=\.\d+"
-    r"(?: ?%|[ \t]+(?i:percent|per cent)\b"
+    rf"(?: ?%|(?:(?:{_SUFFIXES})(?![A-Za-z])|{_SCALE_WORD})?{_UNIT}"
     rf"|{_SCALE_GAP}(?ai:million|billion|trillion)\b|(?:M|B|bn)(?![A-Za-z])))"
 )
+# The blank, if any, between a currency symbol and the point of an amount with no zero.
+_NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
 _MULTIPLIERS = {
     "hundred": 100,
     "k": 1_000,
@@ -709,12 +726,17 @@ def _normalize(token: str) -> str:
 
 
 def _fold_amount(match: re.Match[str]) -> str:
-    sign, currency, number, suffix, scale, unit = match.group(
-        "sign", "currency", "number", "suffix", "scale", "unit"
+    sign, currency, number, suffix, scale, hyphen, unit = match.group(
+        "sign", "currency", "number", "suffix", "scale", "hyphen", "unit"
     )
-    if suffix is None and scale is None and unit is None:
-        return match.group()
     multiplier = suffix or scale
+    # "a few hundred-dollar bills" counts bills of a 100, not a "$100"; "a few
+    # 100 million-dollar homes" holds one larger number, which keeps its unit.
+    bare_100 = number == "100" and multiplier is None
+    if hyphen and bare_100 and ends_in_quantifier(match.string[: match.start()]):
+        unit = None
+    if multiplier is None and unit is None:
+        return match.group()
     if multiplier is not None:
         factor = _MULTIPLIERS[multiplier.lower()]
         # Room for every digit of the product: the caller's precision would
@@ -725,16 +747,19 @@ def _fold_amount(match: re.Match[str]) -> str:
     unit = (unit or "").lower()
     if unit.startswith("per"):
         return f"{sign or ''}{currency or ''}{number}%"
+    # A hyphen or a no-break space makes one word of a price. It is marked, so
+    # "1-dollar, 1.50-dollar" does not read as a false start and its longer value.
+    whole = _ONE_WORD if unit and match.group("gap") != " " else ""
     if unit:
         currency = currency or "$"
-    return f"{sign or ''}{currency or ''}{number}"
+    return f"{sign or ''}{currency or ''}{number}{whole}"
 
 
 def spoken_values(text: str) -> str:
     """Rewrite every value in `text` to the one form both sides are compared in."""
     # One blank between words, so the sign rule's fixed-width look-behinds see
     # "plus  or minus" as the tolerance it is.
-    spaced = _BLANKS.sub(" ", digitize(text))
+    spaced = _BLANKS.sub(" ", digitize(text.replace(_ONE_WORD, "\ufffd")))
     zeroed = _BARE_POINT.sub("0", spaced)
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
 
@@ -780,13 +805,14 @@ def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
         )
         # A false start of the value said next ("86, 86,400") is a stutter of
         # its leading part: the longer value stands for both, but only when it
-        # adds two or more characters ("2, 25" is two values).
+        # adds two or more characters to the number ("2, 25%" is two values).
         false_start = (
             false_starts
             and bool(tokens)
-            and len(token) >= len(tokens[-1]) + 2
+            and len(token.removesuffix("%")) >= len(tokens[-1]) + 2
             and _begins(tokens[-1], token)
             and _FALSE_START_GAP.fullmatch(digits, previous_end, match.start()) is not None
+            and not digits.startswith(_ONE_WORD, match.end())
         )
         if false_start:
             tokens[-1] = token
@@ -811,6 +837,16 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
         reduced; two in and none out reports two missing.
 
     """
+    # "$.50" stands for ".50 dollars", and also for "fifty cents", whose number is a
+    # 50 with no unit: of the two readings the one that differs less was meant.
+    zeroed = [_NO_ZERO.sub(r"\g<1>0", text) for text in (before, after)]
+    diffs = [_number_diff(*zeroed)]
+    if zeroed != [before, after]:
+        diffs.append(_number_diff(before, after))
+    return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
+
+
+def _number_diff(before: str, after: str) -> NumberDiff:
     spoken = Counter(_numeric_tokens(before))
     written = Counter(_numeric_tokens(after))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"

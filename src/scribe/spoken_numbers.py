@@ -56,8 +56,22 @@ _POINT_DETERMINERS = frozenset(
     {"a", "an", "the", "this", "that", "some", "which", "what"}
     | {"any", "each", "every", "no", "another"}
 )
-# The words that make a "point five" with no whole part an amount.
+# These make a noun of it too, and the dollar amount after it a whole one.
+_POINT_NOUNS = frozenset({"price", "basis"})
+# After one of these "point" is no noun, so the dollar amount it opens is a decimal.
+# Any other word may make a noun of it ("charge point", "pick-up point"), so a word
+# goes on this list only when it comes before "point" in no such noun.
+_DECIMAL_LEAD = re.compile(
+    r"(?i:(?:(?<=\bit['\u2019])|(?<=\bthat['\u2019])|(?<=\bthere['\u2019]))s"
+    r"|is|are|was|were|be|been|of|at|by|to|from|for|with|than|about|under|and|or"
+    r"|just|like|maybe|roughly|nearly|almost|costs|pays|paid|charges|charged|spent|says)"
+)
+# The words that make a "point five" with no whole part an amount, beside
+# those that make a lone "one" one.
 _BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion", "trillion"})
+# The words that make a lone "one" an amount; "per cent" is two words and is
+# read apart from these.
+_ONE_UNITS = frozenset({"percent", "dollar", "dollars", "bucks"})
 _ORDINALS = frozenset(
     {
         "first",
@@ -95,6 +109,18 @@ _ORDINALS = frozenset(
     }
 )
 _SCALE_ORDINALS = frozenset({"hundredth", "thousandth", "millionth", "billionth", "trillionth"})
+# Two words that open a compound far more often than their ordinal ends a count
+# ("two billion third-party requests"). "first time" or "first year" is left out:
+# "the two hundred first time" is a position.
+_ORDINAL_COMPOUNDS = frozenset(
+    {
+        ("third", "party"),
+        ("third", "parties"),
+        ("first", "party"),
+        ("second", "hand"),
+        ("first", "class"),
+    }
+)
 _ARTICLES = frozenset({"a", "an"})
 # A bare "hundred" after one of these is an approximate size ("a couple
 # hundred"), not a separate 100.
@@ -151,6 +177,9 @@ _WORD = re.compile(r"[A-Za-z]+")
 _BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 _HYPHEN = re.compile(r"[-\u2010\u2011]")
 _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
+# A hyphen with a blank beside it is a dash where a number meets its unit or its
+# quantifier ("he is the one - dollars don't scare him"), as in cleanup's amounts.
+_DASHLESS_JOIN = re.compile(rf"{_BLANK}+|{_HYPHEN.pattern}")
 # A written number leaves a bare "hundred" after it what its spoken form leaves
 # it, so "1.5 hundred" and "one point five hundred" compare equal; cleanup's
 # amount fold then reads "2 hundred" as 200, as "two hundred" digitizes.
@@ -327,14 +356,45 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
     return None if scale is None else (str(scale // 2), index + 3)
 
 
-def _bare_decimal(words: list[_Word], index: int) -> tuple[str, int] | None:
-    """Read "point five" before "percent" or a scale word from "million" up as "0.5"."""
-    if index > 0 and words[index - 1].text in _POINT_DETERMINERS:
-        return None
+def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] | None:
+    """Read "point five" before a unit or a scale word from "million" up as "0.5"."""
     fraction, end = _decimal(words, index)
-    if not fraction or _at(words, end) not in _BARE_DECIMAL_UNITS:
+    if not fraction or _point_lead(text, words, index) in _POINT_DETERMINERS:
         return None
+    if not all(_is_dashless(text, words, digit) for digit in range(index + 1, end)):
+        return None
+    if _at(words, end) not in _BARE_DECIMAL_UNITS:
+        unit = end + 1 if _at(words, end) == "thousand" else end
+        if not (_is_one_unit(text, words, unit) and _is_dashless(text, words, end)):
+            return None
+        # Right before "per cent" it reads as it does before "percent".
+        if _at(words, end) != "per" and not _opens_decimal(text, words, index):
+            return None
     return f"0{fraction}", end
+
+
+def _point_lead(text: str, words: list[_Word], index: int) -> str:
+    """The word the "point" at `index` is joined to, empty after a dash or other break."""
+    return words[index - 1].text if index > 0 and _is_dashless(text, words, index) else ""
+
+
+def _opens_decimal(text: str, words: list[_Word], index: int) -> bool:
+    """Whether the "point" at `index` stands where it can be no noun."""
+    if not _point_lead(text, words, index):
+        return True
+    lead = words[index - 1]
+    return _DECIMAL_LEAD.fullmatch(text, lead.start, lead.end) is not None
+
+
+def _after_unclear_point(text: str, words: list[_Word], index: int) -> bool:
+    """Whether the digit word at `index` follows a "point" that may be a noun or a decimal's."""
+    while index > 0 and _is_dashless(text, words, index):
+        index -= 1
+        if words[index].text == "point":
+            return _point_lead(text, words, index) not in _POINT_DETERMINERS | _POINT_NOUNS
+        if words[index].text not in _DECIMAL_DIGITS:
+            break
+    return False
 
 
 def _is_range(words: list[_Word], index: int, end: int) -> bool:
@@ -367,7 +427,9 @@ def _is_ordinal_after(words: list[_Word], index: int, value: int) -> bool:
     ("twenty-first", "one hundred and first"); after a unit or teen word ("a
     five second delay") it is a unit noun and the number is a count. So is a
     number from a trillion up: no list is that long, and the ordinal word opens
-    the next phrase ("two trillion third-party requests").
+    the next phrase ("two trillion third-party requests"). After "hundred" or a
+    scale word, an ordinal word that opens one of `_ORDINAL_COMPOUNDS` does too
+    ("two billion third-party requests").
     """
     if _at(words, index) in _SCALE_ORDINALS:
         return True
@@ -375,6 +437,8 @@ def _is_ordinal_after(words: list[_Word], index: int, value: int) -> bool:
         return False
     last = words[index - 1].text
     if last not in _TENS and last != "hundred" and last not in _SCALES:
+        return False
+    if last not in _TENS and (_at(words, index), _at(words, index + 1)) in _ORDINAL_COMPOUNDS:
         return False
     if _at(words, index) == "and":
         index += 1
@@ -413,6 +477,28 @@ def _before_and_a_half(words: list[_Word], index: int) -> bool:
     return (_at(words, index), _at(words, index + 1), _at(words, index + 2)) == ("and", "a", "half")
 
 
+def _is_dashless(text: str, words: list[_Word], index: int) -> bool:
+    """Whether blanks or one unspaced hyphen join the word at `index` to the one before it."""
+    return _DASHLESS_JOIN.fullmatch(text, words[index - 1].end, words[index].start) is not None
+
+
+def _is_one_unit(text: str, words: list[_Word], index: int) -> bool:
+    """Whether a percent or dollar word at `index` makes a "one" or decimal before it an amount."""
+    if (_at(words, index), _at(words, index + 1)) == ("per", "cent"):
+        return _is_dashless(text, words, index) and _is_dashless(text, words, index + 1)
+    return _at(words, index) in _ONE_UNITS and _is_dashless(text, words, index)
+
+
+def ends_in_quantifier(text: str) -> bool:
+    """Whether a word joined to the end of `text` would come right after a quantifier."""
+    chains = _chains(text)
+    if not chains:
+        return False
+    last = chains[-1][-1]
+    joined = last.end == len(text) or _DASHLESS_JOIN.fullmatch(text, last.end) is not None
+    return joined and last.text in _QUANTIFIERS
+
+
 def _replacements(
     text: str, words: list[_Word], *, after_number: bool
 ) -> list[tuple[int, int, str]]:
@@ -430,7 +516,7 @@ def _replacements(
         amount = (
             _basis_points(words, index)
             or _half_of_scale(words, index)
-            or _bare_decimal(words, index)
+            or _bare_decimal(text, words, index)
         )
         if amount is not None:
             found.append((words[index].start, words[amount[1] - 1].end, amount[0]))
@@ -455,10 +541,14 @@ def _replacements(
         # A lone "one" is far more often a pronoun or "one of them" than a
         # count, and a count spelled that way is rarely what a number check is
         # for; "one hundred", "one point five", "one and a half" or "minus one"
-        # still count.
+        # still count. Before a percent or dollar word it is an amount, unless it
+        # may be a tenth ("the breaking point one dollar").
         signed = index > 0 and words[index - 1].text in _SIGNS
         halved = _before_and_a_half(words, value_end)
-        lone_one = value == 1 and value_end == index + 1 and not (fraction or signed or halved)
+        counted = fraction or signed or halved
+        lone_one = value == 1 and value_end == index + 1 and not counted
+        if lone_one and _is_one_unit(text, words, value_end):
+            lone_one = _after_unclear_point(text, words, index)
         bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
         if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end, value):
@@ -480,7 +570,12 @@ def digitize(text: str) -> str:
     "point" and its digit words right before "percent", "million", "billion" or
     "trillion" are a decimal below one ("point five percent" becomes "0.5
     percent"), unless a determiner such as "a", "the" or "this" comes right
-    before "point".
+    before "point". They are one before "per cent" too. Before "dollar",
+    "dollars" or "bucks", and before "thousand" with a percent or dollar word
+    after it, they are one only where "point" can be no noun: after a break, or a
+    word such as "of", "is" or "costs". After any other word ("price point",
+    "breaking point") the amount is whole, and a lone "one" counted only if that
+    word is "price", "basis" or a determiner.
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
     Only a number below 100 right before a year spoken in halves is read so,
@@ -497,10 +592,15 @@ def digitize(text: str) -> str:
     points") unless it holds an "oh".
     A "minus" or "negative" stays a word ("minus five" is "minus 5"); the
     number check decides whether it is a sign.
+    As an exception to the next sentence, a lone "one" directly before "percent",
+    "per cent", "dollar", "dollars" or "bucks" is counted ("one percent" becomes
+    "1 percent").
     Not counted: a lone "one", "a" or "an" ("the one who", "a lot"), a lone
     "oh", ordinals ("first", "twenty-first", "two hundredth"; a count ending on a
     unit or teen word before any other ordinal word, "a five second delay", is
-    counted, and so is one from a trillion up), and a bare "hundred" right
+    counted, so is one from a trillion up, and so is one ending on "hundred" or
+    a scale word directly before "third party", "third parties", "first party",
+    "second hand" or "first class"), and a bare "hundred" right
     after a quantifier or a number ("a couple hundred", "zero hundred",
     "1.5 hundred") that opens no longer number ("a few hundred thousand"),
     ends no range ("zero-hundred") and, unless hyphened to its quantifier
