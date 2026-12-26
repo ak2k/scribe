@@ -220,3 +220,23 @@ def test_a_day_before_a_count_and_its_measure_joins_neither() -> None:
         "It is also the day before a pair of nineteen or twenty and a hyphenated measure "
         '("May six twenty ten-year loans" becomes "May 6 20 10-year loans").'
     ) in " ".join((digitize.__doc__ or "").split())
+
+
+def test_a_count_of_hundreds_before_hundred_dollar_bills_is_one_number() -> None:
+    packed = "We packed one hundred twenty-five hundred-dollar bills."
+    changed = verify_numbers(packed, "We packed 100 bundles of 25 $100 bills.")
+    assert (changed.missing, changed.added) == (["125"], ["100", "25"])
+
+    counts = {
+        "one hundred twenty-five": 125,
+        "a hundred and five": 105,
+        "one hundred fifty": 150,
+        "two hundred and twenty one": 221,
+        "one thousand two hundred forty-five": 1245,
+        "two hundred": 200,
+    }
+    assert [digitize(f"{count} hundred-dollar bills") for count in counts] == [
+        f"{value} 100-dollar bills" for value in counts.values()
+    ]
+    # With no bill or coin after it, the tail still opens the next number.
+    assert digitize("one hundred five hundred-dollar fees") == "100 500-dollar fees"

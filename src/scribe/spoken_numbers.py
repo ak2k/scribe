@@ -611,22 +611,21 @@ def _is_one_unit(text: str, words: list[_Word], index: int) -> bool:
 def _count_before_worth(
     text: str, words: list[_Word], index: int, end: int
 ) -> tuple[int, int] | None:
-    """Read the count alone when the number from `index` to `end` ran into a bill's worth.
+    """Read the count alone when a bill's worth follows it; None leaves the number whole.
 
-    As the "twenty" of "twenty one-dollar bills"; None leaves the number whole.
+    The number read from `index` to `end` can hold the worth ("twenty one-dollar bills").
+    It can also stop at its "hundred", since a tail of up to three words before the worth's
+    own "hundred" opens a new number ("one hundred and twenty five hundred-dollar bills").
     """
-    worth = end - 1
-    if (
-        worth <= index
-        or words[worth].text not in _WORTHS
-        or words[worth - 1].text in _ARTICLES
-        or _BLANKS_ONLY.fullmatch(text, words[worth - 1].end, words[worth].start) is None
-        or _at(words, end) != "dollar"
-        or not _hyphen_after(text, words, worth, unspaced=True)
-        or _at(words, end + 1) not in ("bills", "coins")
-    ):
-        return None
-    return _cardinal(words[:worth], index)
+    for worth in range(max(index + 1, end - 1), min(end + 3, len(words)) + 1):
+        if _BILL.match(text, words[worth - 1].end) is None:
+            continue
+        # An article is no count.
+        count = _cardinal(words[index:worth], 0)
+        if count is None or words[worth - 1].text in _ARTICLES:
+            return None
+        return count[0], index + count[1]
+    return None
 
 
 def ends_in_quantifier(text: str) -> bool:
