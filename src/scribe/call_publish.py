@@ -219,12 +219,17 @@ def _stem_staging(final: Path, home: Path) -> Path:
     # A sync client can give a file its item id as soon as it sees it, an empty one
     # too, so a stem enters the folder only complete, by the rename that names it.
     # That rename needs one volume.
-    if home.stat().st_dev != final.parent.stat().st_dev:
+    if home == final.parent or home.stat().st_dev != final.parent.stat().st_dev:
         # A log nobody reads any more (a closed stream or pipe) must not stop the publish.
         with contextlib.suppress(OSError, ValueError):
             _logger().warning("staging a stem beside its name", folder=str(final.parent))
         return _staging(final)
     return _staging(home / final.name)
+
+
+def _needs_staging_beside(exc: OSError, final: Path, home: Path) -> bool:
+    # Two mounts of one filesystem share a st_dev, and no rename or link crosses them.
+    return exc.errno == errno.EXDEV and home != final.parent
 
 
 def _write_json(path: Path, text: str) -> None:
@@ -899,6 +904,8 @@ def _install_again(held: Path, final: Path, md5: str, home: Path) -> bool:
         # Something other than a publish put a file at the name after the check; it stays.
         return False
     except OSError as exc:
+        if _needs_staging_beside(exc, final, home):
+            return _install_again(held, final, md5, final.parent)
         raise PublishError(f"cannot install {final} again: {exc.strerror or exc}") from exc
     except ValueError as exc:
         # A receipt path holding a NUL byte, which the message leaves out.
@@ -1000,6 +1007,18 @@ def _same_content(final: Path, source: StemRecord) -> bool:
         raise PublishError(f"cannot read {final}: {exc.strerror or exc}") from exc
 
 
+def _uninstall(installed: Mapping[Side, int], finals: Mapping[Side, Path]) -> None:
+    # A final name is never left for one side only. Only a final this run
+    # installed goes, and only while it is still that file; its source is
+    # still in place.
+    for side, inode in installed.items():
+        try:
+            if finals[side].stat().st_ino == inode:
+                finals[side].unlink()
+        except OSError as undo:
+            _logger().error("cannot take a stem back", path=str(finals[side]), error=str(undo))
+
+
 def _move(
     copying: list[Side],
     sources: Mapping[Side, Path],
@@ -1028,20 +1047,15 @@ def _move(
                 raise InputValidationError(f"{finals[side]} appeared while publishing") from exc
             installed[side] = inode
     except (OSError, AppError) as exc:
-        # A final name is never left for one side only. Only a final this run
-        # installed goes, and only while it is still that file; its source is
-        # still in place.
-        for side, inode in installed.items():
-            try:
-                if finals[side].stat().st_ino == inode:
-                    finals[side].unlink()
-            except OSError as undo:
-                _logger().error("cannot take a stem back", path=str(finals[side]), error=str(undo))
+        _uninstall(installed, finals)
         # Only this run's own staged files; another run's are not ours to remove.
         for part in parts.values():
             with contextlib.suppress(OSError):
                 part.unlink(missing_ok=True)
         if isinstance(exc, AppError):
             raise
-        folder = next(iter(finals.values())).parent
-        raise PublishError(f"cannot publish into {folder}: {exc.strerror or exc}") from exc
+        final = next(iter(finals.values()))
+        if _needs_staging_beside(exc, final, home):
+            _move(copying, sources, finals, measured, final.parent)
+            return
+        raise PublishError(f"cannot publish into {final.parent}: {exc.strerror or exc}") from exc

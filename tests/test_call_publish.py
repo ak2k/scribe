@@ -7914,3 +7914,36 @@ def test_a_staging_warning_that_cannot_be_written_stops_no_publish_or_reinstall(
     assert not stopped
     assert refused == ["warning"] * 3
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
+
+
+def test_a_stem_no_rename_brings_out_of_the_state_folder_is_staged_beside_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    real = call_publish.install_final
+
+    def install(part: Path, final: Path) -> None:
+        # Two mounts of one filesystem: one st_dev, and no rename or link between them.
+        if part.parent != final.parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real(part, final)
+
+    monkeypatch.setattr("scribe.call_publish.install_final", install)
+    refused: list[AppError] = []
+
+    with capture_logs() as logs:
+        try:
+            publish(mic, far, out, run=ffprobe(), state=home)
+            (out / APP).unlink()
+            call_publish.reinstall_held(rec / RECEIPT, state=home)
+        except AppError as exc:
+            refused.append(exc)
+
+    assert not refused
+    warned = [entry.get("folder") for entry in logs if entry["log_level"] == "warning"]
+    assert warned == [str(out)] * 3
+    assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
+    assert md5(out / APP) == md5(rec / "published" / APP)
+    assert listing(home) == ["call-publish.lock"]
