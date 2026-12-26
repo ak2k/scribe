@@ -265,3 +265,42 @@ def test_a_worth_after_several_hundred_can_be_written_in_any_form() -> None:
     spoken = "We had several hundred $10 bills."
     diffs = [verify_numbers(spoken, f"We had several hundred {form} bills.") for form in forms]
     assert [diff.missing + diff.reduced + diff.added for diff in diffs] == [[]] * len(forms)
+
+
+def test_a_count_that_repeats_the_day_is_not_split_from_what_follows() -> None:
+    # Split off, the count would pass for a stutter of the day, and its loss with it.
+    changed = [
+        ("On May twenty twenty five-dollar bills were stolen.", "On May 20, $5 bills were stolen."),
+        (
+            "On May twenty, twenty five-dollar bills were stolen.",
+            "On May 20, $5 bills were stolen.",
+        ),
+        ("On May 20, twenty hundred-dollar bills were found.", "On May 20, $100 bills were found."),
+        ("June twenty-one twenty one hundred-dollar bills", "June 21, $100 bills"),
+        ("May two two ten-year loans", "May 2, 10-year loans"),
+        ("May two, two ten-year loans", "May 2, 10-year loans"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in changed]
+    assert [(diff.missing, diff.added) for diff in diffs] == [
+        (["$25"], ["$5"]),
+        (["$25"], ["$5"]),
+        (["$2000"], ["$100"]),
+        (["$2100"], ["$100"]),
+        (["2:10"], ["10"]),
+        (["2:10"], ["10"]),
+    ]
+
+    rows = [
+        # Any other count is split as it is anywhere else.
+        ("May twenty one, twenty five-dollar bills", "May 21, 20 5-dollar bills"),
+        ("May two, two hundred ten-dollar bills", "May 2, 200 10-dollar bills"),
+        ("May sixteen, six ten-year loans", "May 16, 6 10-year loans"),
+        # A unit still makes a range of the pair, and with no month a repeat is a stutter.
+        ("May ten, ten fifteen minutes later", "May 10, 10 15 minutes later"),
+        ("we hold two, two ten-year loans", "we hold 2, 2 10-year loans"),
+    ]
+    assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]
+    assert (
+        "A count that repeats the day right before it is not split from its measure or worth "
+        '("May two two ten-year loans" becomes "May 2 2:10-year loans").'
+    ) in " ".join((digitize.__doc__ or "").split())

@@ -216,6 +216,14 @@ _BILL = re.compile(
     rf"(?:{_JOIN.pattern})(?:bills|coins)(?![A-Za-z])",
     re.ASCII | re.IGNORECASE,
 )
+# A day after its month name, with the gap across which cleanup takes a repeat of it
+# for a stutter.
+_DAY = re.compile(
+    rf"(?<![A-Za-z])(?:{'|'.join(sorted(_MONTHS))})(?:{_JOIN.pattern})"
+    rf"(?P<day>\d{{1,2}}|(?:(?:{'|'.join(_TENS)})(?:{_JOIN.pattern}))?(?:{'|'.join(_UNITS)})"
+    rf"|{'|'.join(_TENS | _TEENS)})(?:{_BLANK}|{_HYPHEN.pattern}|[,/])+",
+    re.ASCII | re.IGNORECASE,
+)
 # A written number leaves a bare "hundred" after it what its spoken form leaves
 # it, so "1.5 hundred" and "one point five hundred" compare equal; cleanup's
 # amount fold then reads "2 hundred" as 200, as "two hundred" digitizes. "and a half"
@@ -469,10 +477,26 @@ def _is_measured(text: str, words: list[_Word], index: int, end: int) -> bool:
     )
 
 
-def _is_range(text: str, words: list[_Word], index: int, end: int) -> bool:
-    """Whether the pair read from `index` to `end` is two numbers; an "oh" keeps it one."""
+def _days(text: str) -> dict[int, int]:
+    """Each day said or written after a month name, by where the text after it goes on."""
+    values = _UNITS | _TEENS | _TENS
+    return {
+        match.end(): int(match["day"])
+        if match["day"].isdecimal()
+        else sum(values[word.group().lower()] for word in _WORD.finditer(match["day"]))
+        for match in _DAY.finditer(text)
+    }
+
+
+def _is_range(text: str, words: list[_Word], index: int, end: int, day: int | None = None) -> bool:
+    """Whether the pair read from `index` to `end` is two numbers; an "oh" keeps it one.
+
+    So does a count that repeats the `day` right before it: cleanup's check would take the
+    count alone for a stutter of the day, and its loss would pass.
+    """
     before_unit = _at(words, end) in _UNIT_WORDS or _before_basis_points(words, end)
-    return (before_unit or _is_measured(text, words, index, end)) and all(
+    repeats = day is not None and _tens_part(words[index : index + 1], 0) == (day, 1)
+    return (before_unit or (not repeats and _is_measured(text, words, index, end))) and all(
         word.text != "oh" for word in words[index:end]
     )
 
@@ -609,7 +633,7 @@ def _is_one_unit(text: str, words: list[_Word], index: int) -> bool:
 
 
 def _count_before_worth(
-    text: str, words: list[_Word], index: int, end: int
+    text: str, words: list[_Word], index: int, end: int, day: int | None
 ) -> tuple[int, int] | None:
     """Read the count alone when a bill's worth follows it; None leaves the number whole.
 
@@ -617,7 +641,8 @@ def _count_before_worth(
     It can also stop at its "hundred", since a tail of up to three words before the worth's
     own "hundred" opens a new number ("one hundred and twenty five hundred-dollar bills").
     A "hundred" that sizes a quantifier is never counted alone, so a changed or lost one
-    shows only in the whole number.
+    shows only in the whole number. Nor is a count that repeats the `day` right before it,
+    as in `_is_range`.
     """
     if index > 0 and words[index].text == "hundred" and words[index - 1].text in _QUANTIFIERS:
         return None
@@ -626,7 +651,7 @@ def _count_before_worth(
             continue
         # An article is no count.
         count = _cardinal(words[index:worth], 0)
-        if count is None or words[worth - 1].text in _ARTICLES:
+        if count is None or count[0] == day or words[worth - 1].text in _ARTICLES:
             return None
         return count[0], index + count[1]
     return None
@@ -643,7 +668,7 @@ def ends_in_quantifier(text: str) -> bool:
 
 
 def _replacements(
-    text: str, words: list[_Word], *, after_number: bool
+    text: str, words: list[_Word], days: dict[int, int], *, after_number: bool
 ) -> list[tuple[int, int, str]]:
     found: list[tuple[int, int, str]] = []
     index = 0
@@ -666,9 +691,10 @@ def _replacements(
             found.append((words[index].start, words[amount[1] - 1].end, amount[0]))
             index = last_end = amount[1]
             continue
+        day_before = days.get(words[index].start)
         paired = _clock(words, index) or _year(words, index)
         # A range ("ten fifteen minutes") is left to the cardinal path.
-        if paired is not None and not _is_range(text, words, index, paired[1]):
+        if paired is not None and not _is_range(text, words, index, paired[1], day_before):
             found.append((words[index].start, words[paired[1] - 1].end, paired[0]))
             index = last_end = paired[1]
             continue
@@ -676,7 +702,8 @@ def _replacements(
         if parsed is None:
             index += 1
             continue
-        value, value_end = _count_before_worth(text, words, index, parsed[1]) or parsed
+        split = _count_before_worth(text, words, index, parsed[1], day_before)
+        value, value_end = split or parsed
         if words[index].text in _ARTICLES and value_end == index + 1:
             # A lone article ("a point one") is prose, not a 1 for a decimal.
             index += 1
@@ -747,6 +774,8 @@ def digitize(text: str) -> str:
     "20 1-dollar bills"). Nothing is split off a "hundred" right after a
     quantifier ("several hundred ten-dollar bills" becomes "several 110-dollar
     bills").
+    A count that repeats the day right before it is not split from its measure
+    or worth ("May two two ten-year loans" becomes "May 2 2:10-year loans").
     Directly before "basis point" or "basis points" a pair is never a clock
     time or a year: after a first word of one to nine it is one number of
     hundreds ("one fifty basis points" becomes "150 basis points"), and after
@@ -787,9 +816,10 @@ def digitize(text: str) -> str:
     pieces: list[str] = []
     cursor = 0
     written = {match.end() for match in _WRITTEN_BEFORE_HUNDRED.finditer(text)}
+    days = _days(text)
     for chain in _chains(text):
         after_number = chain[0].start in written
-        for start, end, digits in _replacements(text, chain, after_number=after_number):
+        for start, end, digits in _replacements(text, chain, days, after_number=after_number):
             pieces.extend([text[cursor:start], digits])
             cursor = end
     pieces.append(text[cursor:])
