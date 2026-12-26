@@ -215,6 +215,16 @@ def _staging(final: Path) -> Path:
     return part
 
 
+def _stem_staging(final: Path, home: Path) -> Path:
+    # A sync client can give a file its item id as soon as it sees it, an empty one
+    # too, so a stem enters the folder only complete, by the rename that names it.
+    # That rename needs one volume.
+    if home.stat().st_dev != final.parent.stat().st_dev:
+        _logger().warning("staging a stem beside its name", folder=str(final.parent))
+        return _staging(final)
+    return _staging(home / final.name)
+
+
 def _write_json(path: Path, text: str) -> None:
     part: Path | None = None
     try:
@@ -231,7 +241,7 @@ def _write_json(path: Path, text: str) -> None:
 
 
 def copy_stem(source: Path, part: Path) -> None:
-    """Copy a stem's bytes to its .part name in the publish folder."""
+    """Copy a stem's bytes to its .part name."""
     shutil.copyfile(source, part)
 
 
@@ -418,7 +428,7 @@ def publish(
             _logger().info("call sidecar written", call=name, folder=str(folder), moved=False)
             return folder / mic.name, folder / far.name
         receipt = folder / f"{base}{_suffix(number)}.published.json"
-        return _publish_into(target, base, number, sources, receipt, probe, machine, held)
+        return _publish_into(target, base, number, sources, receipt, probe, machine, home, held)
 
 
 def _publish_into(
@@ -429,6 +439,7 @@ def _publish_into(
     receipt: Path,
     probe: Runner,
     machine: str,
+    home: Path,
     held: dict[Side, tuple[int, int]] | None = None,
 ) -> tuple[Path, Path]:
     if not target.is_dir():
@@ -454,7 +465,7 @@ def _publish_into(
         measured[side] = replace(measured[side], record=named)
 
     copying: list[Side] = [side for side in SIDES if slot.steps[side] == "copy"]
-    _move(copying, sources, finals, measured)
+    _move(copying, sources, finals, measured, home)
     _write_sidecar(slot.sidecar, measured, machine)
     _sync_folder(target)
     leaving: list[Side] = [side for side in SIDES if slot.steps[side] != "done"]
@@ -545,7 +556,7 @@ def reinstall_held(
             if held is None:
                 continue
             _own_slot(receipt, ticket, side)
-            if not _install_again(held, final, stems[side].md5):
+            if not _install_again(held, final, stems[side].md5, home):
                 continue
             _logger().info("call stem installed again", side=side, path=str(final))
             installed.append(side)
@@ -874,10 +885,10 @@ def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
         raise PublishError(f"{sidecar} names another recording than {receipt}")
 
 
-def _install_again(held: Path, final: Path, md5: str) -> bool:
+def _install_again(held: Path, final: Path, md5: str, home: Path) -> bool:
     part: Path | None = None
     try:
-        part = _staging(final)
+        part = _stem_staging(final, home)
         copy_stem(held, part)
         if _digest(part)[1] != md5:
             raise PublishError(f"the copy of {held} for {final} does not match its receipt")
@@ -992,12 +1003,13 @@ def _move(
     sources: Mapping[Side, Path],
     finals: Mapping[Side, Path],
     measured: Mapping[Side, _Measured],
+    home: Path,
 ) -> None:
     parts: dict[Side, Path] = {}
     installed: dict[Side, int] = {}
     try:
         for side in copying:
-            parts[side] = _staging(finals[side])
+            parts[side] = _stem_staging(finals[side], home)
             copy_stem(sources[side], parts[side])
             if _digest(parts[side]) != (measured[side].record.size, measured[side].record.md5):
                 raise PublishError(f"the copy of {sources[side]} does not match it")
