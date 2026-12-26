@@ -75,6 +75,12 @@ def _logger() -> BoundLogger:
     return structlog.get_logger(__name__)  # pyright: ignore[reportAny]  # structlog.get_logger is Any
 
 
+def _tell(write: Callable[..., object], event: str, **fields: object) -> None:
+    # A log nobody reads any more (a closed stream or pipe) must not change what a run does.
+    with contextlib.suppress(OSError, ValueError):
+        write(event, **fields)
+
+
 class StemRecord(BaseModel):
     """One stem as the sidecar describes it."""
 
@@ -238,9 +244,7 @@ def _stem_staging(final: Path, home: Path | None) -> Path:
         except OSError as exc:
             reason = exc.strerror or exc
             raise PublishError(f"cannot stage {final.name} in {home}: {reason}") from exc
-    # A log nobody reads any more (a closed stream or pipe) must not stop the publish.
-    with contextlib.suppress(OSError, ValueError):
-        _logger().warning("staging a stem beside its name", folder=str(final.parent))
+    _tell(_logger().warning, "staging a stem beside its name", folder=str(final.parent))
     return _staging(final)
 
 
@@ -473,7 +477,9 @@ def publish(
             measured: dict[Side, _Measured] = {s: _measure(sources[s], probe) for s in SIDES}
             name = base + _suffix(number)
             _write_sidecar(folder / f"{name}.json", measured, machine)
-            _logger().info("call sidecar written", call=name, folder=str(folder), moved=False)
+            _tell(
+                _logger().info, "call sidecar written", call=name, folder=str(folder), moved=False
+            )
             return folder / mic.name, folder / far.name
         receipt = folder / f"{base}{_suffix(number)}.published.json"
         return _publish_into(target, base, number, sources, receipt, probe, machine, home, held)
@@ -503,7 +509,7 @@ def _publish_into(
     finals = slot.finals
     log = _logger().bind(call=slot.sidecar.stem, folder=str(target))
     if all(step == "done" for step in slot.steps.values()) and slot.sidecar.exists():
-        log.info("call already published")
+        _tell(log.info, "call already published")
         return finals["mic"], finals["app"]
     for side in SIDES:
         if slot.steps[side] == "done":
@@ -518,7 +524,7 @@ def _publish_into(
     _sync_folder(target)
     leaving: list[Side] = [side for side in SIDES if slot.steps[side] != "done"]
     if not leaving:
-        log.info("call sidecar written", moved=False)
+        _tell(log.info, "call sidecar written", moved=False)
         return finals["mic"], finals["app"]
     # Another run can install its own pair between this run's check and rename,
     # so a source goes only while its own bytes sit at the final it names.
@@ -537,12 +543,16 @@ def _publish_into(
         try:
             identity = _hold(sources[side])
         except OSError as exc:
-            # TRY400: an expected, recovered failure; a traceback would add nothing.
-            log.error("cannot hold a published source", path=str(sources[side]), error=str(exc))  # noqa: TRY400
+            _tell(
+                log.error,
+                "cannot hold a published source",
+                path=str(sources[side]),
+                error=str(exc),
+            )
         else:
             if held is not None:
                 held[side] = identity
-    log.info("call published", copied=copying)
+    _tell(log.info, "call published", copied=copying)
     return finals["mic"], finals["app"]
 
 
@@ -606,7 +616,7 @@ def reinstall_held(
             _own_slot(receipt, ticket, side)
             if not _install_again(held, final, stems[side].md5, home):
                 continue
-            _logger().info("call stem installed again", side=side, path=str(final))
+            _tell(_logger().info, "call stem installed again", side=side, path=str(final))
             installed.append(side)
     return installed
 
@@ -743,7 +753,7 @@ def _delete_held(
             if confirmed_last and md5 == md5s[side] and _unchanged(now, info):
                 os.unlink(asides[side], dir_fd=descriptor)
                 del asides[side]
-                _logger().info("call held original deleted", side=side, path=str(held[side]))
+                _tell(_logger().info, "call held original deleted", side=side, path=str(held[side]))
                 deleted.append(held[side])
     except OSError as exc:
         raise PublishError(
@@ -1053,7 +1063,12 @@ def _uninstall(installed: Mapping[Side, int], finals: Mapping[Side, Path]) -> No
             if finals[side].stat().st_ino == inode:
                 finals[side].unlink()
         except OSError as undo:
-            _logger().error("cannot take a stem back", path=str(finals[side]), error=str(undo))
+            _tell(
+                _logger().error,
+                "cannot take a stem back",
+                path=str(finals[side]),
+                error=str(undo),
+            )
 
 
 def _move(

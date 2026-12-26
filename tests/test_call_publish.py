@@ -42,6 +42,7 @@ from scribe.errors import (
     InputValidationError,
     PublishBusyError,
 )
+from scribe.log import configure
 from scribe.pick import ChunkPick, Picking
 from scribe.schema import Engine, Source, Transcript, Word
 from scribe.writers import to_markdown, to_srt, to_vtt
@@ -7895,12 +7896,14 @@ def test_a_staging_warning_that_cannot_be_written_stops_no_publish_or_reinstall(
         return SimpleNamespace(st_dev=found.st_dev + 1, st_mode=found.st_mode)
 
     def write(_logger: object, method: str, _entry: EventDict) -> EventDict:
-        if method != "warning":
-            raise structlog.DropEvent
         refused.append(method)
         raise lost
 
+    def item_id(_path: Path) -> str:
+        return "drive-item"
+
     monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr("scribe.call_publish.drive_item_id", item_id)
     structlog.configure(processors=[write])
     stopped: list[Exception] = []
 
@@ -7908,11 +7911,13 @@ def test_a_staging_warning_that_cannot_be_written_stops_no_publish_or_reinstall(
         publish(mic, far, out, run=ffprobe(), state=home)
         (out / APP).unlink()
         call_publish.reinstall_held(tmp_path / "rec" / RECEIPT, state=home)
-    except (AppError, ValueError) as exc:
+        call_publish.release_held(tmp_path / "rec" / RECEIPT, state=home)
+    except (AppError, OSError, ValueError) as exc:
         stopped.append(exc)
 
     assert not stopped
-    assert refused == ["warning"] * 3
+    assert refused == ["warning", "warning", "info", "warning", "info", "info", "info"]
+    assert listing(tmp_path / "rec" / "published") == []
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
 
 
@@ -8113,3 +8118,31 @@ def test_a_state_folder_moved_during_a_reinstall_reports_the_stem_installed(
 
     assert installed == ["app"]
     assert listing(tmp_path / "moved") == ["call-publish.lock"]
+
+
+@pytest.mark.parametrize("lost", ["broken pipe", "closed"])
+def test_call_publish_whose_log_cannot_be_written_prints_both_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    stream = _GoneStderr() if lost == "broken pipe" else io.StringIO()
+
+    runners: list[object] = []
+
+    def configured() -> None:
+        # The runner puts back the stderr it had, and reads its own, which lives while it is held.
+        runners.append(sys.stderr)
+        sys.stderr = stream
+        configure()
+        if lost == "closed":
+            stream.close()
+
+    monkeypatch.setattr("scribe.cli.configure", configured)
+
+    result = cli.invoke(app, ["call-publish", str(mic), str(far), "--to", str(out)])
+
+    assert result.exit_code == 0, repr(result.exception)
+    assert result.stdout.splitlines() == [str(out / MIC), str(out / APP)]
