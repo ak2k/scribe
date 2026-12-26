@@ -7921,39 +7921,6 @@ def test_a_staging_warning_that_cannot_be_written_stops_no_publish_or_reinstall(
     assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
 
 
-def test_a_stem_no_rename_brings_out_of_the_state_folder_is_staged_beside_its_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
-    out.mkdir()
-    mic, far = recorded(rec)
-    real = call_publish.install_final
-
-    def install(part: Path, final: Path) -> None:
-        # Two mounts of one filesystem: one st_dev, and no rename or link between them.
-        if part.parent != final.parent:
-            raise OSError(errno.EXDEV, "Invalid cross-device link")
-        real(part, final)
-
-    monkeypatch.setattr("scribe.call_publish.install_final", install)
-    refused: list[AppError] = []
-
-    with capture_logs() as logs:
-        try:
-            publish(mic, far, out, run=ffprobe(), state=home)
-            (out / APP).unlink()
-            call_publish.reinstall_held(rec / RECEIPT, state=home)
-        except AppError as exc:
-            refused.append(exc)
-
-    assert not refused
-    warned = [entry.get("folder") for entry in logs if entry["log_level"] == "warning"]
-    assert warned == [str(out)] * 3
-    assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
-    assert md5(out / APP) == md5(rec / "published" / APP)
-    assert listing(home) == ["call-publish.lock"]
-
-
 @pytest.mark.parametrize("broken", ["gone", "a file"])
 def test_a_stem_that_cannot_be_staged_names_the_state_folder(tmp_path: Path, broken: str) -> None:
     mic, far = recorded(tmp_path / "rec")
@@ -8021,43 +7988,6 @@ def test_a_state_folder_inside_the_synced_one_frees_no_held_original(
 
     assert [f"the state folder {home} is inside {out}" in line for line in refused] == [True]
     assert not list(out.rglob(f"{APP}*"))
-
-
-# False is macOS, where no folder is opened and a staged copy goes by its path alone.
-@pytest.mark.parametrize("opens_folders", [True, False])
-def test_a_stem_installed_again_beside_its_name_needs_room_for_one_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opens_folders: bool
-) -> None:
-    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
-    out.mkdir()
-    monkeypatch.setattr("scribe.call_publish._SYNCS_FOLDERS", opens_folders)
-    publish(*recorded(rec), out, run=ffprobe(), state=home)
-    (out / APP).unlink()
-    real_copy, real_install = call_publish.copy_stem, call_publish.install_final
-
-    def copy(source: Path, part: Path) -> None:
-        # The disk has room for one copy of the stem.
-        if any(path != part for folder in (out, home) for path in folder.glob("*.part")):
-            raise OSError(errno.ENOSPC, "No space left on device")
-        real_copy(source, part)
-
-    def install(part: Path, final: Path) -> None:
-        if part.parent != final.parent:
-            raise OSError(errno.EXDEV, "Invalid cross-device link")
-        real_install(part, final)
-
-    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
-    monkeypatch.setattr("scribe.call_publish.install_final", install)
-    refused: list[AppError] = []
-
-    try:
-        call_publish.reinstall_held(rec / RECEIPT, state=home)
-    except AppError as exc:
-        refused.append(exc)
-
-    assert not refused
-    assert md5(out / APP) == md5(rec / "published" / APP)
-    assert listing(home) == ["call-publish.lock"]
 
 
 @pytest.mark.skipif(
@@ -8150,3 +8080,65 @@ def test_call_publish_whose_log_cannot_be_written_prints_both_paths(
     # A real process exits 120 all the same: its shutdown flushes stderr again, the runner does not.
     assert result.exception is None, repr(result.exception)
     assert result.stdout.splitlines() == [str(out / MIC), str(out / APP)]
+
+
+def test_a_stem_no_rename_brings_out_of_the_state_folder_frees_no_held_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    known: set[int] = set()
+    real_copy, real_install = call_publish.copy_stem, call_publish.install_final
+
+    def copy(source: Path, part: Path) -> None:
+        # Drive gives an empty file its id at once.
+        known.update(p.stat().st_ino for p in out.iterdir() if p.stat().st_size == 0)
+        real_copy(source, part)
+
+    def install(part: Path, final: Path) -> None:
+        # Two mounts of one filesystem: one st_dev, and no rename or link between them.
+        if part.parent != final.parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_install(part, final)
+
+    def item_id(path: Path) -> str | None:
+        return "drive-item" if path.stat().st_ino in known else None
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr("scribe.call_publish.drive_item_id", item_id)
+    refused: list[str] = []
+
+    def attempt(step: Callable[[], object]) -> None:
+        try:
+            step()
+        except AppError as exc:
+            refused.append(str(exc))
+
+    mic, far = recorded(rec)
+    with monkeypatch.context() as mounts:
+        mounts.setattr("scribe.call_publish.install_final", install)
+        attempt(lambda: publish(mic, far, out, run=ffprobe(), state=home))
+        attempt(lambda: call_publish.release_held(rec / RECEIPT, state=home))
+
+    assert sorted(path.name for path in rec.rglob("*.mp4")) == sorted([MIC, APP]), (
+        "a held original was deleted while Drive had only an empty stem"
+    )
+    assert all(text in refused[0] for text in (str(home), str(out), "XDG_STATE_HOME"))
+    assert listing(out) == []
+
+    # A pair published while one mount held both folders, whose app stem Drive then deleted.
+    published = publish(mic, far, out, run=ffprobe(), state=home)
+    known.add(published[0].stat().st_ino)
+    published[1].unlink()
+    refused.clear()
+    with monkeypatch.context() as mounts:
+        mounts.setattr("scribe.call_publish.install_final", install)
+        attempt(lambda: call_publish.reinstall_held(rec / RECEIPT, state=home))
+        attempt(lambda: call_publish.release_held(rec / RECEIPT, state=home))
+
+    assert listing(rec / "published") == sorted([MIC, APP]), (
+        "a held original was deleted while Drive had only an empty stem installed again"
+    )
+    assert all(text in refused[0] for text in (str(home), str(out), "XDG_STATE_HOME"))
+    assert listing(out) == sorted([MIC, "Call 20261118 0958.json"])
+    assert listing(home) == ["call-publish.lock"]

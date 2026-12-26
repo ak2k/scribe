@@ -492,7 +492,8 @@ into `published/` in the recorder folder, kept as they are and never
 deleted by the publish, since the sync client can cancel the upload of a copy
 and delete it; only `call-sweep` deletes them, once Drive confirms both stems.
 A publish is refused while the state folder is inside DIR on the same volume,
-since the sync client would see each `.part` there before it is complete.
+since the sync client would see each `.part` there before it is complete, and
+while DIR is another mount of that volume, since no rename crosses two mounts.
 It never overwrites a file: when DIR already holds another recording
 under a name, the pair goes under the next free number (`... mic 2.mp4`,
 `... app 2.mp4`), as a second run in the same minute is named. Before moving

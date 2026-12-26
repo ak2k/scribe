@@ -227,29 +227,28 @@ def _is_inside(path: Path, folder: os.stat_result) -> bool:
     return any(os.path.samestat(each.stat(), folder) for each in (real, *real.parents))
 
 
-def _stem_staging(final: Path, home: Path | None) -> Path:
+def _stem_staging(final: Path, home: Path) -> Path:
     # A sync client can give a file its item id as soon as it sees it, an empty one
     # too, so a stem enters the folder only complete, by the rename that names it.
-    # That rename needs one volume. No `home` stages beside the name.
-    if home is not None:
-        folder = final.parent.stat()
-        try:
-            if home.stat().st_dev == folder.st_dev:
-                if _is_inside(home, folder):
-                    raise PublishError(
-                        f"cannot stage {final.name}: the state folder {home} is inside"
-                        f" {final.parent}; set XDG_STATE_HOME to a folder outside it"
-                    )
-                return _staging(home / final.name)
-        except OSError as exc:
-            reason = exc.strerror or exc
-            raise PublishError(f"cannot stage {final.name} in {home}: {reason}") from exc
+    # That rename needs one volume.
+    folder = final.parent.stat()
+    try:
+        if home.stat().st_dev == folder.st_dev:
+            if _is_inside(home, folder):
+                raise PublishError(
+                    f"cannot stage {final.name}: the state folder {home} is inside"
+                    f" {final.parent}; set XDG_STATE_HOME to a folder outside it"
+                )
+            return _staging(home / final.name)
+    except OSError as exc:
+        reason = exc.strerror or exc
+        raise PublishError(f"cannot stage {final.name} in {home}: {reason}") from exc
     _tell(_logger().warning, "staging a stem beside its name", folder=str(final.parent))
     return _staging(final)
 
 
 @contextlib.contextmanager
-def _staged_stem(final: Path, home: Path | None) -> Generator[Path]:
+def _staged_stem(final: Path, home: Path) -> Generator[Path]:
     """Yield a new .part file for a stem; at the end remove it unless it was installed."""
     part = _stem_staging(final, home)
     folder: int | None = None
@@ -266,11 +265,6 @@ def _staged_stem(final: Path, home: Path | None) -> Generator[Path]:
             with contextlib.suppress(OSError):
                 os.unlink(part.name, dir_fd=folder)
             os.close(folder)
-
-
-def _needs_staging_beside(exc: OSError, home: Path | None) -> bool:
-    # Two mounts of one filesystem share a st_dev, and no rename or link crosses them.
-    return exc.errno == errno.EXDEV and home is not None
 
 
 def _write_json(path: Path, text: str) -> None:
@@ -401,6 +395,20 @@ def install_final(part: Path, final: Path, platform: str = sys.platform) -> None
         part.unlink()
 
 
+def _install(part: Path, final: Path) -> None:
+    try:
+        install_final(part, final)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        # Two mounts of one filesystem share a st_dev, and no rename or link crosses them.
+        # A copy made beside the name instead would be seen before it is complete.
+        raise PublishError(
+            f"cannot move {final.name} from {part.parent} into {final.parent}, which is on another"
+            " mount; set XDG_STATE_HOME to a folder on that mount, outside the publish folder"
+        ) from exc
+
+
 @cache
 def _getxattr() -> Callable[..., int]:
     function = ctypes.CDLL(None, use_errno=True).getxattr
@@ -459,7 +467,8 @@ def publish(
     copies and the sidecar are in place. A run after one that stopped partway
     finishes its work. Runs wait on one lock in `state` (scribe's state
     directory) and give up after `lock_timeout`. No stem is copied while `state`
-    is inside `to`, unless on another volume. A given `held` dict receives,
+    is inside `to`, unless on another volume, and none is published where `to` is
+    another mount of the volume `state` is on. A given `held` dict receives,
     for each side whose source was held, that file's device and inode.
     """
     base, number = _split(mic, far)
@@ -943,19 +952,17 @@ def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
         raise PublishError(f"{sidecar} names another recording than {receipt}")
 
 
-def _install_again(held: Path, final: Path, md5: str, home: Path | None) -> bool:
+def _install_again(held: Path, final: Path, md5: str, home: Path) -> bool:
     try:
         with _staged_stem(final, home) as part:
             copy_stem(held, part)
             if _digest(part)[1] != md5:
                 raise PublishError(f"the copy of {held} for {final} does not match its receipt")
-            install_final(part, final)
+            _install(part, final)
     except FileExistsError:
         # Something other than a publish put a file at the name after the check; it stays.
         return False
     except OSError as exc:
-        if _needs_staging_beside(exc, home):
-            return _install_again(held, final, md5, None)
         raise PublishError(f"cannot install {final} again: {exc.strerror or exc}") from exc
     except ValueError as exc:
         # A receipt path holding a NUL byte, which the message leaves out.
@@ -1076,7 +1083,7 @@ def _move(
     sources: Mapping[Side, Path],
     finals: Mapping[Side, Path],
     measured: Mapping[Side, _Measured],
-    home: Path | None,
+    home: Path,
 ) -> None:
     parts: dict[Side, Path] = {}
     installed: dict[Side, int] = {}
@@ -1095,7 +1102,7 @@ def _move(
                 # Both ways of installing keep the staged file's inode.
                 inode = parts[side].stat().st_ino
                 try:
-                    install_final(parts[side], finals[side])
+                    _install(parts[side], finals[side])
                 except FileExistsError as exc:
                     raise InputValidationError(f"{finals[side]} appeared while publishing") from exc
                 installed[side] = inode
@@ -1103,8 +1110,5 @@ def _move(
         _uninstall(installed, finals)
         if isinstance(exc, AppError):
             raise
-        if _needs_staging_beside(exc, home):
-            _move(copying, sources, finals, measured, None)
-            return
         folder = next(iter(finals.values())).parent
         raise PublishError(f"cannot publish into {folder}: {exc.strerror or exc}") from exc
