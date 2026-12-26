@@ -201,3 +201,22 @@ def test_an_article_before_one_keeps_a_measured_pair_one_number() -> None:
         '("one-fifty-dollar fee" becomes "1:50-dollar fee"). So does "a" or "an" before a '
         'pair that opens with "one".'
     ) in " ".join((digitize.__doc__ or "").split())
+
+
+def test_a_day_before_a_count_and_its_measure_joins_neither() -> None:
+    loans = "On May twenty nineteen ten-year loans came due."
+    changed = verify_numbers(loans, "In May 2019, 10-year loans came due.")
+    assert (changed.missing, changed.added) == (["20", "19"], ["2019"])
+
+    rows = [
+        (loans, "On May 20 19 10-year loans came due."),
+        ("May six twenty twenty-dollar bills", "May 6 20 20-dollar bills"),
+        ("May one twenty thirty-day notices", "May 1 20 30-day notices"),
+        ("May six twenty oh five-page reports", "May 6 2005-page reports"),
+        ("May six twenty thirty minutes later", "May 6:20 30 minutes later"),
+    ]
+    assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]
+    assert (
+        "It is also the day before a pair of nineteen or twenty and a hyphenated measure "
+        '("May six twenty ten-year loans" becomes "May 6 20 10-year loans").'
+    ) in " ".join((digitize.__doc__ or "").split())

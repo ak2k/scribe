@@ -457,29 +457,36 @@ def _after_unclear_point(text: str, words: list[_Word], index: int) -> bool:
     return False
 
 
-def _is_range(text: str, words: list[_Word], index: int, end: int) -> bool:
-    """Whether the pair read from `index` to `end` is two numbers; an "oh" keeps it one.
+def _is_measured(text: str, words: list[_Word], index: int, end: int) -> bool:
+    """Whether the pair read from `index` to `end` is a count and a hyphenated measure.
 
-    It is before a unit, or where an unspaced hyphen joins its last word to a measure.
-    The second kind stays whole where its "one" can be no count, with a hyphen inside
+    It stays whole where its "one" can be no count, with a hyphen inside
     ("one-fifty-dollar") or an article before it ("a one fifty-dollar fee"): split, the
     "one" would not be counted, and a cut to $50 would pass.
     """
     no_count = _at(words, index) == "one" and index > 0 and words[index - 1].text in _ARTICLES
-    measured = (
+    return (
         not no_count
         and _at(words, end) in _MEASURES
         and _hyphen_after(text, words, end - 1, unspaced=True)
         and _BLANKS_ONLY.fullmatch(text, words[index].end, words[index + 1].start) is not None
     )
-    before_unit = measured or _at(words, end) in _UNIT_WORDS or _before_basis_points(words, end)
-    return before_unit and all(word.text != "oh" for word in words[index:end])
+
+
+def _is_range(text: str, words: list[_Word], index: int, end: int) -> bool:
+    """Whether the pair read from `index` to `end` is two numbers; an "oh" keeps it one."""
+    before_unit = _at(words, end) in _UNIT_WORDS or _before_basis_points(words, end)
+    return (before_unit or _is_measured(text, words, index, end)) and all(
+        word.text != "oh" for word in words[index:end]
+    )
 
 
 def _date(text: str, words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
     """Read the day and spoken year after a month name, as "six twenty twenty six".
 
     Returns the day, the index where the year starts, the year and the index after it.
+    Before a count and a hyphenated measure the day stands alone, with an empty year:
+    left to the clock and the year, it would join the count ("May 6:20 10-year loans").
     """
     if index == 0 or words[index - 1].text not in _MONTHS:
         return None
@@ -487,8 +494,11 @@ def _date(text: str, words: list[_Word], index: int) -> tuple[int, int, str, int
     if day is None or _at(words, day[1]) not in _DATE_CENTURIES:
         return None
     year = _year(words, day[1])
-    if year is None or _is_range(text, words, day[1], year[1]):
+    if year is None:
         return None
+    if _is_range(text, words, day[1], year[1]):
+        measured = _is_measured(text, words, day[1], year[1])
+        return (*day, "", day[1]) if measured else None
     return (day[0], day[1], *year)
 
 
@@ -640,7 +650,8 @@ def _replacements(
         if dated is not None:
             day, year_index, year, end = dated
             found.append((words[index].start, words[year_index - 1].end, str(day)))
-            found.append((words[year_index].start, words[end - 1].end, year))
+            if year:
+                found.append((words[year_index].start, words[end - 1].end, year))
             index = last_end = end
             continue
         amount = (
@@ -711,6 +722,8 @@ def digitize(text: str) -> str:
     word is "price", "basis" or a determiner.
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
+    It is also the day before a pair of nineteen or twenty and a hyphenated
+    measure ("May six twenty ten-year loans" becomes "May 6 20 10-year loans").
     Only a number below 100 right before a year spoken in halves is read so,
     with no punctuation from the month to the year: "May one two thousand six"
     becomes "May one 2006".
