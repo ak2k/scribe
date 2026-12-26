@@ -1430,6 +1430,9 @@ def _without_naming(engine: Engine) -> Engine:
 # Set while call-finish or call-sweep runs turns, whose voices step reads the same library
 # setting: turns adds the refusal it printed, and the step, which would print it again, is skipped.
 _REFUSALS_SAID: ContextVar[list[AppError] | None] = ContextVar("refusals_said", default=None)
+# Set for the same run of turns: it renders the captions that are there, so one moved away
+# meanwhile is not created again.
+_SKIP_ABSENT_CAPTIONS: ContextVar[bool] = ContextVar("skip_absent_captions", default=False)
 # The originals a call-finish publish holds, by file and by resolved path, each with the label
 # its refusal names.
 _HELD_ORIGINALS: ContextVar[Mapping[_FileId | Path, str] | None] = ContextVar(
@@ -1797,6 +1800,13 @@ def _write_turn_artifacts(
     stamp: str,
 ) -> None:
     def put(label: str, text: str) -> None:
+        # exists() follows a link, so a target moved away is not created through it either.
+        if (
+            _SKIP_ABSENT_CAPTIONS.get()
+            and label in (Format.srt, Format.vtt)
+            and not plan[label].exists()
+        ):
+            return
         # A FIFO output is written through the descriptor held since its proof.
         if label not in fifos:
             _write_artifact(plan[label], text)
@@ -5268,9 +5278,11 @@ def _turns_and_voices(mic_path: Path, *, just_merged: bool = False, **given: obj
     failed_before = [] if just_merged else _failed_chunks_of(merged)
     said: list[AppError] = []
     token = _REFUSALS_SAID.set(said)
+    skipping = _SKIP_ABSENT_CAPTIONS.set(True)
     try:
         _call_with_defaults(turns, input_path=merged, **given)
     finally:
+        _SKIP_ABSENT_CAPTIONS.reset(skipping)
         _REFUSALS_SAID.reset(token)
     if said or (failed_before and _failed_chunks_of(merged) == failed_before):
         return
