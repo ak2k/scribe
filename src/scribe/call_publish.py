@@ -263,8 +263,13 @@ def _stem_staging(final: Path, home: Path) -> tuple[Path, int]:
 
 @contextlib.contextmanager
 def _staged_stem(final: Path, home: Path) -> Generator[Path]:
-    """Yield a new .part file for a stem; at the end remove it unless it was installed."""
+    """Yield a new .part file for a stem; at the end remove it unless it was installed.
+
+    Raises:
+        PublishError: the file cannot be removed, and no other error ended the work.
+    """
     part, descriptor = _stem_staging(final, home)
+    left: OSError | None = None
     try:
         yield part
     finally:
@@ -274,8 +279,18 @@ def _staged_stem(final: Path, home: Path) -> Generator[Path]:
         os.close(descriptor)
         # An installed file has its final name here, or " (deleted)" after its staging name.
         if part.suffix == PART:
-            with contextlib.suppress(OSError):
+            try:
                 part.unlink(missing_ok=True)
+            except OSError as exc:
+                left = exc
+                _tell(
+                    _logger().error,
+                    "cannot remove a staged copy",
+                    path=str(part),
+                    error=str(exc),
+                )
+    if left is not None:
+        raise PublishError(f"cannot remove the staged copy {part}: {left.strerror or left}")
 
 
 def _write_json(path: Path, text: str) -> None:
@@ -400,8 +415,8 @@ def install_final(part: Path, final: Path, platform: str = sys.platform) -> None
             raise OSError(code, os.strerror(code), str(final))
         return
     os.link(part, final)
-    # The link is the install. A staging name that cannot be removed fails nothing here, and
-    # _staged_stem tries it again.
+    # The link is the install, so a staging name that cannot be removed fails nothing here:
+    # _staged_stem tries it again, and reports it.
     with contextlib.suppress(OSError):
         part.unlink()
 
@@ -621,7 +636,8 @@ def reinstall_held(
     Return the sides installed. Runs wait on the `publish` lock.
 
     Raises:
-        PublishError: the receipt is unreadable, or a stem could not be installed.
+        PublishError: the receipt is unreadable, a stem could not be installed, or the
+            staged copy of an installed one could not be removed.
     """
     base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
     if base is None:

@@ -8254,3 +8254,47 @@ def test_a_staged_copy_moved_with_the_state_folder_is_removed(
     assert listing(tmp_path / "moved") == ["call-publish.lock"]
     assert len(refused) == 1
     _refused_whole(tmp_path, (mic, far), out)
+
+
+def test_a_staged_copy_that_cannot_be_removed_fails_the_run_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    real = call_publish.copy_stem
+
+    def copy(source: Path, part: Path) -> None:
+        real(source, part)
+        if source.name == APP:
+            home.chmod(0o500)
+
+    def run(step: Callable[[], object]) -> tuple[list[str], list[object]]:
+        refused: list[str] = []
+        with monkeypatch.context() as patched, capture_logs() as logs:
+            patched.setattr("scribe.call_publish.copy_stem", copy)
+            try:
+                step()
+            except AppError as exc:
+                refused.append(str(exc))
+            finally:
+                home.chmod(0o700)
+        return refused, [entry.get("path") for entry in logs if entry["log_level"] == "error"]
+
+    refused, named = run(lambda: publish(mic, far, out, run=ffprobe(), state=home))
+
+    left = sorted(str(path) for path in home.glob("*.part"))
+    assert len(left) == 2
+    assert sorted(map(str, named)) == left
+    assert len(refused) == 1
+    _refused_whole(tmp_path, (mic, far), out)
+
+    for path in left:
+        Path(path).unlink()
+    publish(mic, far, out, run=ffprobe(), state=home)
+    (out / APP).unlink()
+
+    refused, named = run(lambda: call_publish.reinstall_held(rec / RECEIPT, state=home))
+
+    assert named == [str(path) for path in home.glob("*.part")]
+    assert len(named) == len(refused) == 1
