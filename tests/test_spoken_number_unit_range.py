@@ -258,3 +258,10 @@ def test_a_year_that_repeats_its_half_or_holds_a_hyphen_is_no_day_and_count() ->
         "A number that a hyphen joins to that pair, or that the pair repeats, is no day "
         '("May twenty twenty ten-year loans" becomes "May 2020 10-year loans").'
     ) in " ".join((digitize.__doc__ or "").split())
+
+
+def test_a_worth_after_several_hundred_can_be_written_in_any_form() -> None:
+    forms = ("$10.00", "US$10.00", "$  10", "10.00-dollar", "10-dollar", "10 dollar")
+    spoken = "We had several hundred $10 bills."
+    diffs = [verify_numbers(spoken, f"We had several hundred {form} bills.") for form in forms]
+    assert [diff.missing + diff.reduced + diff.added for diff in diffs] == [[]] * len(forms)
