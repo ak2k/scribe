@@ -179,8 +179,9 @@ def test_a_hundred_that_sizes_a_quantifier_is_no_count_before_a_bills_worth() ->
     kept = ["several hundred $10 bills", "a few hundred bills", "a few hundred and 20 bills"]
     assert [digitize(text) for text in kept] == kept
     assert (
-        'Nothing is split off a "hundred" right after a quantifier ("several hundred '
-        'ten-dollar bills" becomes "several 110-dollar bills").'
+        'Nothing is split off a "hundred" or a "one" right after a quantifier, or off the '
+        'number after that "hundred" ("several hundred ten-dollar bills" becomes "several '
+        '110-dollar bills").'
     ) in " ".join((digitize.__doc__ or "").split())
 
 
@@ -304,3 +305,18 @@ def test_a_count_that_repeats_the_day_is_not_split_from_what_follows() -> None:
         "A count that repeats the day right before it is not split from its measure or worth "
         '("May two two ten-year loans" becomes "May 2 2:10-year loans").'
     ) in " ".join((digitize.__doc__ or "").split())
+
+
+def test_one_hundred_dollar_bills_after_a_quantifier_are_no_count_of_one() -> None:
+    cut = verify_numbers(
+        "several hundred one hundred-dollar bills", "several one hundred-dollar bills"
+    )
+    assert (cut.missing, cut.added) == (["$100"], ["100"])
+
+    rows = [
+        ("a few one hundred-dollar bills", "a few 100-dollar bills"),
+        ("a few hundred one hundred-dollar bills", "a few hundred 100-dollar bills"),
+        # Any other number right after a quantifier is split as it is anywhere else.
+        ("a few twenty one-dollar bills", "a few 20 1-dollar bills"),
+    ]
+    assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]

@@ -149,6 +149,8 @@ _ARTICLES = frozenset({"a", "an"})
 # A bare "hundred" after one of these is an approximate size ("a couple
 # hundred"), not a separate 100.
 _QUANTIFIERS = frozenset({"couple", "few", "several"})
+# After a quantifier these are no count before a bill's worth.
+_SIZES = frozenset({"hundred", "one"})
 _SIGNS = frozenset({"minus", "negative"})
 # Two numbers directly before one of these are a range. "second" is also an
 # ordinal, and a year can precede "day", "week", "month" or "year".
@@ -640,11 +642,12 @@ def _count_before_worth(
     The number read from `index` to `end` can hold the worth ("twenty one-dollar bills").
     It can also stop at its "hundred", since a tail of up to three words before the worth's
     own "hundred" opens a new number ("one hundred and twenty five hundred-dollar bills").
-    A "hundred" that sizes a quantifier is never counted alone, so a changed or lost one
-    shows only in the whole number. Nor is a count that repeats the `day` right before it,
-    as in `_is_range`.
+    A "hundred" that sizes a quantifier is never counted alone, nor is a "one" there, so a
+    changed or lost one shows only where the number it opens or stands before is whole. A
+    count that repeats the `day` right before it stays with its worth, as in `_is_range`.
     """
-    if index > 0 and words[index].text == "hundred" and words[index - 1].text in _QUANTIFIERS:
+    sized = index - 1 if index > 0 and words[index - 1].text == "hundred" else index
+    if sized > 0 and words[sized - 1].text in _QUANTIFIERS and _at(words, sized) in _SIZES:
         return None
     for worth in range(max(index + 1, end - 1), min(end + 3, len(words)) + 1):
         if _BILL.match(text, words[worth - 1].end) is None:
@@ -771,9 +774,9 @@ def digitize(text: str) -> str:
     Before "bills" or "coins", a worth of one, two, five, ten, twenty, fifty or
     hundred that a blank parts from the number before it and an unspaced hyphen
     joins to "dollar" is a number of its own ("twenty one-dollar bills" becomes
-    "20 1-dollar bills"). Nothing is split off a "hundred" right after a
-    quantifier ("several hundred ten-dollar bills" becomes "several 110-dollar
-    bills").
+    "20 1-dollar bills"). Nothing is split off a "hundred" or a "one" right
+    after a quantifier, or off the number after that "hundred" ("several hundred
+    ten-dollar bills" becomes "several 110-dollar bills").
     A count that repeats the day right before it is not split from its measure
     or worth ("May two two ten-year loans" becomes "May 2 2:10-year loans").
     Directly before "basis point" or "basis points" a pair is never a clock
