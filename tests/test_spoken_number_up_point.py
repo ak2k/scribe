@@ -49,3 +49,17 @@ def test_a_dollar_amount_after_is_up_or_went_down_point_is_a_decimal() -> None:
 
     documented = " ".join((digitize.__doc__ or "").split())
     assert '"up" or "down" right after a form of "be" or "go"' in documented
+
+
+def test_a_dollar_amount_after_i_am_up_or_down_point_is_a_decimal() -> None:
+    for lead in ("I am", "I'm", "i\u2019m", "AM"):
+        for way in ("up", "Down"):
+            spoken = f"{lead} {way} point five dollars"
+            assert digitize(spoken) == f"{lead} {way} 0.5 dollars"
+            for cleaned, missing, added in (("$0.50", [], []), ("$5", ["$0.5"], ["$5"])):
+                diff = verify_numbers(spoken, f"{lead} {way} {cleaned}")
+                assert (diff.missing, diff.added) == (missing, added)
+
+    # "ma'am" and "ma'm" end in the same letters and are no form of "be".
+    for lead in ("ma'am", "ma\u2019am", "ma'm", "ma\u2019m", "the m"):
+        assert digitize(f"{lead} up point five dollars") == f"{lead} up point 5 dollars"

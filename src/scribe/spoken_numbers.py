@@ -67,10 +67,12 @@ _DECIMAL_LEAD = re.compile(
     r"|just|like|maybe|roughly|nearly|almost|costs|pays|paid|charges|charged|spent|says)"
 )
 # "up" and "down" make a noun of "point" too ("pick up point"), except right after one
-# of these, a form of "be" or "go" ("is up point five dollars").
+# of these, a form of "be" or "go" ("is up point five dollars"). An "am" after an
+# apostrophe is the end of "ma'am".
 _UP_DOWN_VERB = re.compile(
     r"(?i:(?:(?<=\bit['\u2019])|(?<=\bthat['\u2019])|(?<=\bthere['\u2019]))s"
-    r"|(?<=['\u2019])re|is|are|was|were|be|been|being|go|goes|going|gone|went)"
+    r"|(?<=\bi['\u2019])m|(?<!['\u2019])am|(?<=['\u2019])re"
+    r"|is|are|was|were|be|been|being|go|goes|going|gone|went)"
 )
 # The words that make a "point five" with no whole part an amount, beside
 # those that make a lone "one" one.
