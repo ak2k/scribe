@@ -220,7 +220,9 @@ def _stem_staging(final: Path, home: Path) -> Path:
     # too, so a stem enters the folder only complete, by the rename that names it.
     # That rename needs one volume.
     if home.stat().st_dev != final.parent.stat().st_dev:
-        _logger().warning("staging a stem beside its name", folder=str(final.parent))
+        # A log nobody reads any more (a closed stream or pipe) must not stop the publish.
+        with contextlib.suppress(OSError, ValueError):
+            _logger().warning("staging a stem beside its name", folder=str(final.parent))
         return _staging(final)
     return _staging(home / final.name)
 

@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, assert_never, cast, override
 
 import pytest
+import structlog
 import typer
 from structlog.testing import capture_logs
 from typer.models import ParameterInfo
@@ -48,6 +49,7 @@ from scribe.writers import to_markdown, to_srt, to_vtt
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator, Sequence
 
+    from structlog.typing import EventDict
     from typer.testing import Result
 
 cli = CliRunner()
@@ -7872,3 +7874,43 @@ def test_the_docs_say_where_a_stem_is_staged() -> None:
         " another volume) and checked"
     ) in " ".join(readme.split())
     assert inspect.getdoc(call_publish.copy_stem) == "Copy a stem's bytes to its .part name."
+
+
+@pytest.mark.parametrize(
+    "lost", [BrokenPipeError(errno.EPIPE, "Broken pipe"), ValueError("I/O on closed file")]
+)
+def test_a_staging_warning_that_cannot_be_written_stops_no_publish_or_reinstall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: Exception
+) -> None:
+    mic, far = recorded(tmp_path / "rec")
+    out, home = tmp_path / "Calls", tmp_path / "state" / "scribe"
+    out.mkdir()
+    real_stat = Path.stat
+    refused: list[str] = []
+
+    def stat(path: Path, *, follow_symlinks: bool = True) -> object:
+        found = real_stat(path, follow_symlinks=follow_symlinks)
+        if path != home:
+            return found
+        return SimpleNamespace(st_dev=found.st_dev + 1, st_mode=found.st_mode)
+
+    def write(_logger: object, method: str, _entry: EventDict) -> EventDict:
+        if method != "warning":
+            raise structlog.DropEvent
+        refused.append(method)
+        raise lost
+
+    monkeypatch.setattr(Path, "stat", stat)
+    structlog.configure(processors=[write])
+    stopped: list[Exception] = []
+
+    try:
+        publish(mic, far, out, run=ffprobe(), state=home)
+        (out / APP).unlink()
+        call_publish.reinstall_held(tmp_path / "rec" / RECEIPT, state=home)
+    except (AppError, ValueError) as exc:
+        stopped.append(exc)
+
+    assert not stopped
+    assert refused == ["warning"] * 3
+    assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
