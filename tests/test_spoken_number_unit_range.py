@@ -57,3 +57,70 @@ def test_digitize_documents_the_range_before_a_unit() -> None:
         '("ten fifteen minutes" becomes "10 15 minutes"), not a clock time or a year, '
         'unless the pair holds an "oh" ("six oh five minutes" stays "6:05 minutes").'
     ) in documented
+
+
+def test_a_count_before_a_hyphenated_measure_is_a_number_of_its_own() -> None:
+    faithful = [
+        ("we hold two ten-year loans", "we hold 2 10-year loans"),
+        ("send two thirty-day notices", "send 2 30-day notices"),
+        ("two forty-five-page reports", "2 45-page reports"),
+        ("twenty twenty-dollar bills", "20 $20 bills"),
+        ("Twenty one-dollar bills", "Twenty $1 bills"),
+        ("five hundred-dollar bills", "5 $100 bills"),
+        ("one hundred five-dollar bills", "100 $5 bills"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in faithful]
+    assert [(diff.missing, diff.reduced, diff.added) for diff in diffs] == [([], [], [])] * len(
+        faithful
+    )
+
+    changed = verify_numbers("Twenty one-dollar bills", "$21 bills")
+    assert (changed.missing, changed.added) == (["20", "$1"], ["$21"])
+
+    measures = ("day", "week", "month", "year", "page", "mile", "foot", "dollar")
+    assert [digitize(f"two thirty-{measure} ones") for measure in measures] == [
+        f"2 30-{measure} ones" for measure in measures
+    ]
+    worths = {"one": 1, "two": 2, "five": 5, "ten": 10, "twenty": 20, "fifty": 50, "hundred": 100}
+    assert [digitize(f"thirty {worth}-dollar coins") for worth in worths] == [
+        f"30 {value}-dollar coins" for value in worths.values()
+    ]
+    rows = [
+        ("May twenty one twenty twenty-year notes", "May 21 20 20-year notes"),
+        # An article is no count, so nothing is split off it.
+        ("a hundred-dollar bills", "100-dollar bills"),
+    ]
+    assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]
+
+    documented = " ".join((digitize.__doc__ or "").split())
+    assert (
+        'So is a pair that an unspaced hyphen joins to "day", "week", "month", "year", '
+        '"page", "mile", "foot" or "dollar" ("two ten-year loans" becomes "2 10-year loans").'
+    ) in documented
+    assert (
+        'Before "bills" or "coins", a worth of one, two, five, ten, twenty, fifty or '
+        "hundred that a blank parts from the number before it and an unspaced hyphen joins "
+        'to "dollar" is a number of its own ("twenty one-dollar bills" becomes '
+        '"20 1-dollar bills").'
+    ) in documented
+
+
+def test_a_time_a_year_or_one_price_before_a_noun_stays_one_number() -> None:
+    rows = [
+        ("at two thirty day two starts", "at 2:30 day 2 starts"),
+        ("the two thirty-ish call", "the 2:30-ish call"),
+        ("the twenty twenty year end", "the 2020 year end"),
+        ("a two oh five-page report", "a 2:05-page report"),
+        ("a twenty-five-year loan", "a 25-year loan"),
+        ("a twenty five-dollar fee", "a 25-dollar fee"),
+        ("a twenty five-dollar bill", "a 25-dollar bill"),
+        ("a five hundred-dollar fee", "a 500-dollar fee"),
+        ("twenty-one-dollar bills", "21-dollar bills"),
+        ("a few hundred-dollar bills", "a few 100-dollar bills"),
+        # A spaced hyphen is a dash, and only a named worth in dollars is split off.
+        ("at two thirty - day two starts", "at 2:30 - day 2 starts"),
+        ("twenty one - dollar bills", "21 - dollar bills"),
+        ("twenty three-dollar bills", "23-dollar bills"),
+        ("twenty five-pound bills", "25-pound bills"),
+    ]
+    assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]
