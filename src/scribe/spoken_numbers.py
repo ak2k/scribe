@@ -66,6 +66,19 @@ _DECIMAL_LEAD = re.compile(
     r"|is|are|was|were|be|been|of|at|by|to|from|for|with|than|about|under|and|or"
     r"|just|like|maybe|roughly|nearly|almost|costs|pays|paid|charges|charged|spent|says)"
 )
+# The start of a word that is no tail of a longer one. A letter, digit or accent before
+# it joins the two, and so does one apostrophe or period between them ("Shi'is",
+# "main.go"); a prime or a backtick may stand for the apostrophe.
+_LETTER = r"[^\s!-/:-@\[-^`{-~\u2010-\u2027\u2030-\u205e]"
+_WORD_START = rf"(?<!{_LETTER})(?<!{_LETTER}['`.\u2018\u2019\u2032])"
+# "up" and "down" make a noun of "point" too ("pick up point"), except right after one
+# of these, a form of "be" or "go" ("is up point five dollars"), or after "I am".
+_UP_DOWN_VERB = re.compile(
+    rf"(?i:(?:(?<={_WORD_START}it['\u2019])|(?<={_WORD_START}that['\u2019])"
+    rf"|(?<={_WORD_START}there['\u2019]))s|(?<={_WORD_START}i['\u2019])m|(?<=['\u2019])re"
+    rf"|{_WORD_START}(?:is|are|was|were|be|been|being|go|goes|going|gone|went))"
+)
+_WHOLE_I = re.compile(rf"{_WORD_START}[iI]")
 # The words that make a "point five" with no whole part an amount, beside
 # those that make a lone "one" one.
 _BARE_DECIMAL_UNITS = frozenset({"percent", "million", "billion", "trillion"})
@@ -370,11 +383,17 @@ def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] 
         # Right before "per cent" it reads as it does before "percent".
         if _at(words, end) != "per" and not _opens_decimal(text, words, index):
             return None
+        if unit > end and _point_lead(text, words, index) in ("up", "down"):
+            # After "up" or "down" only a dollar word makes the thousands a decimal.
+            if _at(words, unit) in ("percent", "per"):
+                return None
+            # Cleanup folds a scale word after a blank only, so a hyphen before it goes.
+            fraction, end = f"{fraction} thousand", unit
     return f"0{fraction}", end
 
 
 def _point_lead(text: str, words: list[_Word], index: int) -> str:
-    """The word the "point" at `index` is joined to, empty after a dash or other break."""
+    """The word before the "point" or "am" at `index`, empty after a dash or other break."""
     return words[index - 1].text if index > 0 and _is_dashless(text, words, index) else ""
 
 
@@ -383,6 +402,16 @@ def _opens_decimal(text: str, words: list[_Word], index: int) -> bool:
     if not _point_lead(text, words, index):
         return True
     lead = words[index - 1]
+    if lead.text in ("up", "down"):
+        if index == 1 or not _is_dashless(text, words, index - 1):
+            return False
+        verb = words[index - 2]
+        if verb.text == "am":
+            # Elsewhere it may be a time of day ("at 9 am up point five dollars").
+            if _point_lead(text, words, index - 2) != "i":
+                return False
+            return _WHOLE_I.match(text, words[index - 3].start) is not None
+        return _UP_DOWN_VERB.fullmatch(text, verb.start, verb.end) is not None
     return _DECIMAL_LEAD.fullmatch(text, lead.start, lead.end) is not None
 
 
@@ -573,7 +602,9 @@ def digitize(text: str) -> str:
     before "point". They are one before "per cent" too. Before "dollar",
     "dollars" or "bucks", and before "thousand" with a percent or dollar word
     after it, they are one only where "point" can be no noun: after a break, or a
-    word such as "of", "is" or "costs". After any other word ("price point",
+    word such as "of", "is" or "costs", or "up" or "down" right after a form of
+    "be" or "go" ("is up point five dollars"; "am" only after "I"; not before
+    "thousand" with a percent word). After any other word ("price point",
     "breaking point") the amount is whole, and a lone "one" counted only if that
     word is "price", "basis" or a determiner.
     Between a month name and a year of the 1900s or 2000s a number is the day,
