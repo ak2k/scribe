@@ -206,9 +206,13 @@ _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 _DASHLESS_JOIN = re.compile(rf"{_BLANK}+|{_HYPHEN.pattern}")
 # A written number leaves a bare "hundred" after it what its spoken form leaves
 # it, so "1.5 hundred" and "one point five hundred" compare equal; cleanup's
-# amount fold then reads "2 hundred" as 200, as "two hundred" digitizes.
+# amount fold then reads "2 hundred" as 200, as "two hundred" digitizes. "and a half"
+# may stand between, after a number `_AND_A_HALF` takes.
 _WRITTEN_BEFORE_HUNDRED = re.compile(
     rf"(?:(?<![\d.,])\d+|\d\.\d+){_BLANK}+(?=(?i:hundred)(?![A-Za-z]))"
+    rf"|(?<![^\W_])(?<![.,:])\d{{1,3}}(?:{_JOIN.pattern})"
+    rf"(?=(?i:and)(?:{_JOIN.pattern})(?i:a)(?:{_JOIN.pattern})(?i:half)"
+    rf"(?:{_DASHLESS_JOIN.pattern})(?i:hundred)(?![A-Za-z]))"
 )
 # One to three digits, so a number under 1,000, then "and a half". Matched on the
 # rewritten text, so the spoken and the written number read the same.
@@ -493,7 +497,9 @@ def _hyphen_after(text: str, words: list[_Word], index: int, *, unspaced: bool =
     return find(text, words[index].end, words[index + 1].start) is not None
 
 
-def _is_bare_hundred(text: str, words: list[_Word], index: int, end: int, last_end: int) -> bool:
+def _is_bare_hundred(
+    text: str, words: list[_Word], index: int, end: int, last_end: int, *, halved: bool
+) -> bool:
     """Whether the number read from `index` to `end` is a "hundred" sizing what precedes it.
 
     A bare "hundred" right after a quantifier, a number, a decimal or "zero"
@@ -503,6 +509,10 @@ def _is_bare_hundred(text: str, words: list[_Word], index: int, end: int, last_e
     range end ("zero-hundred") and an unspaced hyphen to the next word a
     compound ("a few hundred-dollar bills"), both a 100, unless a hyphen
     ties it to its quantifier ("a several-hundred-page report").
+
+    `halved` says the "and a half" before it folds into a number. That "hundred"
+    follows the quantifier's rule, with "half" in the quantifier's place, but no
+    dash may stand before it.
     """
     if end != index + 1 or _at(words, index) != "hundred":
         return False
@@ -510,11 +520,39 @@ def _is_bare_hundred(text: str, words: list[_Word], index: int, end: int, last_e
     compound = _hyphen_after(text, words, index, unspaced=True)
     if index > 0 and words[index - 1].text in _QUANTIFIERS:
         return tied or not compound
+    if halved:
+        tied = _hyphen_after(text, words, index - 1, unspaced=True)
+        return _is_dashless(text, words, index) and (tied or not compound)
     return last_end == index and not (tied or compound)
 
 
 def _before_and_a_half(words: list[_Word], index: int) -> bool:
     return (_at(words, index), _at(words, index + 1), _at(words, index + 2)) == ("and", "a", "half")
+
+
+def _folds_half(
+    text: str,
+    words: list[_Word],
+    index: int,
+    last_end: int,
+    found: list[tuple[int, int, str]],
+    *,
+    after_number: bool,
+) -> bool:
+    """Whether "and a half" right before `index` folds into the number before it.
+
+    That number ends at `last_end`: a written one before the chain, or the last
+    one in `found`, which `_AND_A_HALF` must take as `digitize` rewrites it.
+    """
+    if last_end < 0 or last_end != index - 3 or not _before_and_a_half(words, last_end):
+        return False
+    if last_end == 0:
+        return after_number
+    if not found or found[-1][1] != words[last_end - 1].end:
+        return False
+    start, end, digits = found[-1]
+    rewritten = text[:start] + digits + text[end : words[index - 1].end]
+    return _AND_A_HALF.match(rewritten, start) is not None
 
 
 def _is_dashless(text: str, words: list[_Word], index: int) -> bool:
@@ -589,7 +627,8 @@ def _replacements(
         lone_one = value == 1 and value_end == index + 1 and not counted
         if lone_one and _is_one_unit(text, words, value_end):
             lone_one = _after_unclear_point(text, words, index)
-        bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
+        half = _folds_half(text, words, index, last_end, found, after_number=after_number)
+        bare_hundred = _is_bare_hundred(text, words, index, end, last_end, halved=half)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
         if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end, value):
             found.append((words[index].start, words[end - 1].end, f"{value}{fraction}"))
@@ -647,7 +686,11 @@ def digitize(text: str) -> str:
     "1.5 hundred") that opens no longer number ("a few hundred thousand"),
     ends no range ("zero-hundred") and, unless hyphened to its quantifier
     ("a several-hundred-page report"), heads no compound ("a few
-    hundred-dollar bills"). The rule only has to be the same on both sides
+    hundred-dollar bills"). A bare "hundred" after "and a half" is not counted
+    either, when that half folds into the number before it ("two and a half
+    hundred" becomes "2.5 hundred"): blanks or one unspaced hyphen stand before
+    it, and it heads no compound unless a hyphen ties it to "half". The rule
+    only has to be the same on both sides
     of the check; it is deliberately narrow where a word is more often prose
     than a count.
 
