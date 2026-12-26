@@ -8023,11 +8023,14 @@ def test_a_state_folder_inside_the_synced_one_frees_no_held_original(
     assert not list(out.rglob(f"{APP}*"))
 
 
+# False is macOS, where no folder is opened and a staged copy goes by its path alone.
+@pytest.mark.parametrize("opens_folders", [True, False])
 def test_a_stem_installed_again_beside_its_name_needs_room_for_one_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opens_folders: bool
 ) -> None:
     rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
     out.mkdir()
+    monkeypatch.setattr("scribe.call_publish._SYNCS_FOLDERS", opens_folders)
     publish(*recorded(rec), out, run=ffprobe(), state=home)
     (out / APP).unlink()
     real_copy, real_install = call_publish.copy_stem, call_publish.install_final
@@ -8144,5 +8147,6 @@ def test_call_publish_whose_log_cannot_be_written_prints_both_paths(
 
     result = cli.invoke(app, ["call-publish", str(mic), str(far), "--to", str(out)])
 
-    assert result.exit_code == 0, repr(result.exception)
+    # A real process exits 120 all the same: its shutdown flushes stderr again, the runner does not.
+    assert result.exception is None, repr(result.exception)
     assert result.stdout.splitlines() == [str(out / MIC), str(out / APP)]
