@@ -785,3 +785,73 @@ def test_a_false_start_kept_through_cleanup_covers_no_other_number() -> None:
         NumberDiff(missing=["10"], checked=2),
         NumberDiff(missing=["86", "86"], checked=3),
     ]
+
+
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"], ids=["ascii", "hyphen", "no_break"])
+def test_a_scale_word_after_a_hyphen_keeps_its_scale(hyphen: str) -> None:
+    changed = verify_numbers("it costs five dollars", f"it costs $5{hyphen}million")
+    assert (changed.missing, changed.added) == (["$5"], ["$5000000"])
+
+    for spoken, cleaned in (
+        ("a five million dollar deal", f"a $5{hyphen}million deal"),
+        ("five million users", f"5{hyphen}million users"),
+        ("five hundred users", f"5{hyphen}hundred users"),
+        ("two and a half billion dollars", f"$2.5{hyphen}billion"),
+        ("a two hundred thousand dollar loan", f"a $200{hyphen}thousand loan"),
+        (f"it costs point five{hyphen}thousand dollars", "it costs $500"),
+        (f"it costs point five{hyphen}million dollars", f"it costs .5{hyphen}million dollars"),
+        ("point five million users", f".5{hyphen}million users"),
+    ):
+        same = verify_numbers(spoken, cleaned)
+        assert (cleaned, same.missing, same.added) == (cleaned, [], [])
+
+
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"], ids=["ascii", "hyphen", "no_break"])
+def test_a_hundred_after_a_hyphen_sizes_a_decimal_in_words(hyphen: str) -> None:
+    for spoken, cleaned in (
+        (f"two point five{hyphen}hundred users", f"2.5{hyphen}hundred users"),
+        (f"Two Point Five{hyphen}Hundred dollars", "$250"),
+        (f"two{hyphen}point{hyphen}oh  five{hyphen}hundred users", "205 users"),
+    ):
+        same = verify_numbers(spoken, cleaned)
+        assert (cleaned, same.missing, same.added) == (cleaned, [], [])
+
+    changed = verify_numbers(f"two point five{hyphen}hundred dollars", "$2.5")
+    assert (changed.missing, changed.added) == (["$250"], ["$2.5"])
+
+
+@pytest.mark.parametrize("dash", [" - ", "- ", "\u2013", "\u2014"])
+def test_a_dash_leaves_the_scale_word_after_it_apart(dash: str) -> None:
+    for scale, added in (("million", []), ("hundred", ["100"])):
+        diff = verify_numbers("it costs five dollars", f"it costs $5{dash}{scale}")
+        assert (scale, diff.missing, diff.added) == (scale, [], added)
+
+
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"], ids=["ascii", "hyphen", "no_break"])
+def test_a_zero_hundred_after_a_point_that_is_no_decimal_stays_a_range(hyphen: str) -> None:
+    for lead in ("at this point", "the breaking point", "at six thirty point", "2 point"):
+        spoken = f"{lead} zero{hyphen}hundred dollars"
+        lost = verify_numbers(spoken, f"{lead} $0")
+        assert (lead, lost.missing, lost.added) == (lead, ["0", "$100"], ["$0"])
+        kept = verify_numbers(spoken, f"{lead} 0-100 dollars")
+        assert (lead, kept.missing, kept.added) == (lead, [], [])
+
+    decimal = verify_numbers(f"two point zero{hyphen}hundred dollars", "$200")
+    assert (decimal.missing, decimal.added) == ([], [])
+
+
+@pytest.mark.parametrize("hyphen", ["-", "\u2010", "\u2011"], ids=["ascii", "hyphen", "no_break"])
+def test_a_pause_inside_a_decimal_leaves_the_hundred_after_it_sized(hyphen: str) -> None:
+    for pause in (f" {hyphen} ", f"{hyphen} ", f" {hyphen}"):
+        for spoken, cleaned in (
+            (f"two point{pause}five-hundred dollars", "two point five-hundred dollars"),
+            (f"two point oh{pause}five-hundred dollars", "2.05-hundred dollars"),
+        ):
+            same = verify_numbers(spoken, cleaned)
+            assert (spoken, same.missing, same.added) == (spoken, [], [])
+
+        split = verify_numbers(f"two point oh{pause}five-hundred dollars", "2.05 and $1-hundred")
+        assert (split.missing, split.added) == (["$205"], ["2.05", "$100"])
+
+        apart = verify_numbers(f"two point five{pause}hundred dollars", "$250")
+        assert (pause, apart.added) == (pause, ["$250"])
