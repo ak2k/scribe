@@ -181,3 +181,23 @@ def test_a_hundred_after_a_quantifier_before_a_bills_worth_is_counted() -> None:
         'A "hundred" between a quantifier and such a worth is counted ("several hundred '
         'ten-dollar bills" becomes "several 100 10-dollar bills").'
     ) in " ".join((digitize.__doc__ or "").split())
+
+
+def test_an_article_before_one_keeps_a_measured_pair_one_number() -> None:
+    changed = [
+        ("We charged a one fifty-dollar fee.", "We charged a $50 fee."),
+        ("a one twenty-day trial", "a 20-day trial"),
+    ]
+    diffs = [verify_numbers(before, after) for before, after in changed]
+    assert [diff.missing for diff in diffs] == [["1"], ["1:20"]]
+
+    rows = [
+        # After any other word "one" can be a count, and any other count is kept.
+        ("the one fifty-dollar bill", "the one 50-dollar bill"),
+        ("a two thirty-day trial", "a 2 30-day trial"),
+    ]
+    assert [digitize(spoken) for spoken, _ in rows] == [written for _, written in rows]
+    assert (
+        '("one-fifty-dollar fee" becomes "1:50-dollar fee"). So does "a" or "an" before a '
+        'pair that opens with "one".'
+    ) in " ".join((digitize.__doc__ or "").split())

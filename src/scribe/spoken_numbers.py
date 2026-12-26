@@ -461,11 +461,14 @@ def _is_range(text: str, words: list[_Word], index: int, end: int) -> bool:
     """Whether the pair read from `index` to `end` is two numbers; an "oh" keeps it one.
 
     It is before a unit, or where an unspaced hyphen joins its last word to a measure.
-    A hyphen inside the second kind keeps it whole: split, its "one" would not be
-    counted, and "one-fifty-dollar" cut to $50 would pass.
+    The second kind stays whole where its "one" can be no count, with a hyphen inside
+    ("one-fifty-dollar") or an article before it ("a one fifty-dollar fee"): split, the
+    "one" would not be counted, and a cut to $50 would pass.
     """
+    no_count = _at(words, index) == "one" and index > 0 and words[index - 1].text in _ARTICLES
     measured = (
-        _at(words, end) in _MEASURES
+        not no_count
+        and _at(words, end) in _MEASURES
         and _hyphen_after(text, words, end - 1, unspaced=True)
         and _BLANKS_ONLY.fullmatch(text, words[index].end, words[index + 1].start) is not None
     )
@@ -718,7 +721,8 @@ def digitize(text: str) -> str:
     So is a pair that an unspaced hyphen joins to "day", "week", "month",
     "year", "page", "mile", "foot" or "dollar" ("two ten-year loans" becomes
     "2 10-year loans"). A hyphen between the two numbers of that pair keeps it
-    one ("one-fifty-dollar fee" becomes "1:50-dollar fee").
+    one ("one-fifty-dollar fee" becomes "1:50-dollar fee"). So does "a" or "an"
+    before a pair that opens with "one".
     Before "bills" or "coins", a worth of one, two, five, ten, twenty, fifty or
     hundred that a blank parts from the number before it and an unspaced hyphen
     joins to "dollar" is a number of its own ("twenty one-dollar bills" becomes
