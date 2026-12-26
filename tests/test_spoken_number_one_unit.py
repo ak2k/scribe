@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from scribe.cleanup import verify_numbers
+import time
+
+from scribe.cleanup import spoken_values, verify_numbers
 from scribe.spoken_numbers import digitize
 
 
@@ -366,3 +368,20 @@ def test_a_dollar_amount_after_a_point_named_by_two_words_reads_as_no_decimal() 
     assert [(diff.missing, diff.added) for diff in diffs] == [
         (missing, added) for _, _, missing, added in rows
     ]
+
+
+def test_a_long_run_of_no_break_spaces_is_read_in_linear_time() -> None:
+    def seconds(blank: str) -> float:
+        text = f"up{blank * 8_000}one percent"
+        took: list[float] = []
+        for _ in range(3):
+            # The thread's own time, which a busy host does not add to.
+            started = time.thread_time()
+            spoken_values(text)
+            took.append(time.thread_time() - started)
+        return min(took)
+
+    # A search that starts again at every blank takes several hundred times the plain run.
+    plain = seconds(" ")
+    for blank in ("\u00a0", "\u2009", " \u00a0"):
+        assert seconds(blank) < 50 * plain, ascii(blank)
