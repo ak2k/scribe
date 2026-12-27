@@ -1799,3 +1799,72 @@ def test_a_stretch_is_listed_without_the_words_of_a_fill_that_skipped_one_of_the
     )
 
     assert _stretches(filled) == [(4.0, 7.0, "so we all")]
+
+
+@pytest.mark.parametrize(
+    ("talk", "dropped", "left"),
+    [
+        pytest.param(
+            "you already know the rules know the rules you know the rules then we stop",
+            range(5, 12),
+            [(5.0, 9.0, "know the rules you")],
+            id="at-its-end",
+        ),
+        pytest.param(
+            "before friday please send it please send it before friday please send it then we go",
+            range(5, 13),
+            [(5.0, 10.0, "please send it before friday")],
+            id="at-its-end-after-more-words",
+        ),
+        pytest.param(
+            "and so you know the rules and know the rules you know the rules so then we stop",
+            range(6, 14),
+            [(6.0, 11.0, "and know the rules you")],
+            id="inside-it",
+        ),
+    ],
+)
+def test_words_said_twice_in_a_stretch_are_left_out_where_the_fill_put_them_in(
+    talk: str, dropped: range, left: list[tuple[float, float, str]]
+) -> None:
+    both = _timed(*talk.split())
+    picked = _picked([word for at, word in enumerate(both) if at not in dropped], both)
+
+    filled, _ = fill_holes(picked, _parakeet(both))
+
+    whole = " ".join(talk.split()[dropped.start : dropped.stop])
+    recorded = [[float(dropped.start), dropped.stop - 0.5, whole]]
+    assert filled.engine.params["pick_unheard"] == json.dumps(recorded)
+    assert filled.engine.params["fill_counts"] == "[3]"
+    assert _stretches(filled) == left
+
+
+@pytest.mark.parametrize(
+    ("ranges", "left"),
+    [
+        pytest.param([(4.0, 6.5)], [(6.5, 11.5, "but please send it now")], id="the-first"),
+        pytest.param([(9.0, 11.5)], [(4.0, 9.0, "send it now but please")], id="the-last"),
+        pytest.param([(4.0, 6.5), (9.0, 11.5)], [], id="both"),
+    ],
+)
+def test_words_said_twice_in_a_stretch_are_told_apart_by_the_times_of_the_fill(
+    ranges: list[tuple[float, float]], left: list[tuple[float, float, str]]
+) -> None:
+    first, last = (
+        _at(("send", 4.0, 4.5), ("it", 5.0, 5.5), ("now", 6.0, 6.5)),
+        _at(("send", 9.0, 9.5), ("it", 10.0, 10.5), ("now", 11.0, 11.5)),
+    )
+    filled = _transcript(
+        words=[
+            word
+            for word in [*first, *last]
+            if any(low <= word.start <= high for low, high in ranges)
+        ],
+        params={
+            "pick_unheard": '[[4.0, 11.5, "send it now but please send it now"]]',
+            "fill_ranges": json.dumps(ranges),
+            "fill_counts": json.dumps([3] * len(ranges)),
+        },
+    )
+
+    assert _stretches(filled) == left
