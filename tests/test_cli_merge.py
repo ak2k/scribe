@@ -1082,25 +1082,45 @@ def test_a_stderr_pipe_with_room_for_the_summary_alone_does_not_fail_the_merge(
     assert said.count(b"\n") == 1
 
 
-@pytest.mark.parametrize("given", ["1.12", "1.124"])
-def test_the_offset_applied_is_not_named_as_another_one(tmp_path: Path, given: str) -> None:
-    # Every third word is 0.3 s later than the two before it: the median lag is 1.12, and
-    # merging at it drops runs of 2 alone, which do not count for the offset applied.
-    leaked = [
-        (text, at + 0.4 * n + (1.42 if n % 3 == 2 else 1.12))
-        for at, said in _FAR_TURNS
-        for n, text in enumerate(said)
-    ]
+def _far_pair_by_word(tmp_path: Path, lags: list[float]) -> tuple[Path, Path]:
+    """A call whose mic holds a reply to each far-side turn, and its 48 words `lags` late."""
+    far = [(text, at + 0.4 * n) for at, said in _FAR_TURNS for n, text in enumerate(said)]
+    leaked = [(text, at + lag) for (text, at), lag in zip(far, lags, strict=True)]
     replies = [("reply", at + 12.0) for at, _ in _FAR_TURNS]
-    _, app_path = _far_pair(tmp_path, [])
     mic_said = sorted([*leaked, *replies], key=lambda said: said[1])
-    mic = _write(tmp_path / "leaky.mic.json", *mic_said, duration=130.0)
+    mic = _write(tmp_path / "call.mic.transcript.json", *mic_said, duration=130.0)
+    return mic, _write(tmp_path / "call.app.json", *far, duration=130.0)
+
+
+@pytest.mark.parametrize("given", ["1.12", "1.124", "1.13"])
+def test_the_offset_applied_is_not_named_as_another_one(tmp_path: Path, given: str) -> None:
+    # Every third word is 0.3 s later than the two before it: the median lag is 1.12, and merging
+    # at each of these drops the same runs of 2, which do not count for the offset applied.
+    lags = [1.12, 1.12, 1.42, 1.12, 1.12, 1.42, 1.12, 1.12] * 6
+    mic, app_path = _far_pair_by_word(tmp_path, lags)
 
     first = runner.invoke(app, ["merge", str(mic), str(app_path)])
     again = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", given])
 
     assert "merge again with --offset 1.12\n" in first.stderr
     assert "36 mic words dropped as bleed-1 copies, by run length 1/2/3+: 0/36/0" in again.stderr
+    assert "merge again" not in again.stderr
+
+
+def test_an_offset_that_drops_more_is_named_though_it_rounds_to_the_one_applied(
+    tmp_path: Path,
+) -> None:
+    # A lag of 0.872 is within 0.25 s of the median lag, 1.12, and not of 1.124.
+    lags = [1.12, 0.872] * 24
+    lags[7] = 1.12
+    mic, app_path = _far_pair_by_word(tmp_path, lags)
+
+    given = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", "1.124"])
+    again = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", "1.12"])
+
+    assert "25 mic words dropped" in given.stderr
+    assert "merge again with --offset 1.12\n" in given.stderr
+    assert "48 mic words dropped" in again.stderr
     assert "merge again" not in again.stderr
 
 

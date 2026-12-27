@@ -266,7 +266,9 @@ def merge_tracks(
         ],
     )
     skew = _skew(mic_words, app_words, applied=longer)
-    # To the two decimals the report names: merging again at the offset applied changes nothing.
-    if skew is not None and round(skew, 2) == round(offset, 2):
-        skew = None
+    if skew is not None:
+        # Reported only when merging again at it, to the two decimals named, drops a word kept here.
+        again = _pairs(mic_words, app_words, shift=round(skew, 2), window=BLEED_WINDOW_S)
+        if again.keys() <= set(copies):
+            skew = None
     return Merged(transcript, offset, dropped, skew)
