@@ -187,21 +187,31 @@ _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 # The fillers rule 2 of the prompt removes, less "sort of" and "kind of", which before
 # a measure word qualify it.
 _FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
+_NUMBER_AFTER = rf"{_MEASURE}{_SCALE_GAP}(?:\d++(?:[.,]\d+)*+|one\b)"
+# After a blank or a filler a measure word can also open a phrase of its own: it comes
+# twice ("5 year over year", "10 month to date"), or a determiner, a pronoun, a title,
+# "of" or "number" follows it ("6, page the doctor"). "US" and "IT" are no pronouns ("US
+# bonds"), "MS" is no title, and "a day a week" is a rate.
+_OWN_PHRASE = (
+    rf"(?P<period>{_MEASURE}){_SCALE_JOIN}(?:[a-z]+{_SCALE_JOIN}(?P=period)|to{_SCALE_JOIN}date)\b"
+    rf"|{_MEASURE}{_SCALE_GAP}(?:(?:(?:numbers?|no\.?){_SCALE_GAP}|\#)(?:\d|one\b)"
+    rf"|(?:an?\b(?!{_SCALE_GAP}{_MEASURE})|(?:any|every|some)(?:one|body)?|the|this|that|these"
+    r"|those|each|my|your|his|her|its|our|their|me|him|them|you|dr|mrs?|of|(?-i:us|it|Ms))\b)"
+)
 # What follows a number that is the size in a measure ("10" in "10-year loans").
 _HYPHEN_MEASURE = re.compile(rf"(?<=\d)[-\u2010\u2011]{_MEASURE}", re.ASCII | re.IGNORECASE)
-# A blank ties the two less than a hyphen: the word after it can compare periods ("5 year
-# over year", "10 month to date"). A filler ties them as a blank does, but a word with a
-# number of its own after it is a reference ("6, uh, page 2").
+# A number after the measure word makes it a reference ("6 page 2"), unless a word goes
+# with that number ("3 day 2 person trips"); after a filler it always does.
 _BLANK_MEASURE = re.compile(
-    rf"(?:(?<=\d){_SCALE_GAP}|{_FILLERS}(?!{_MEASURE}{_SCALE_GAP}(?:\d|one\b)))"
-    rf"(?!(?P<period>{_MEASURE}){_SCALE_JOIN}(?:over|on|to){_SCALE_JOIN}(?:(?P=period)|date)\b)"
-    rf"{_MEASURE}",
+    rf"(?:(?<=\d){_SCALE_GAP}(?!{_NUMBER_AFTER}(?!{_SCALE_JOIN}[a-z]))"
+    rf"|{_FILLERS}(?!{_NUMBER_AFTER}))(?!{_OWN_PHRASE}){_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
 # A measure word anywhere before the next number: the other text can tie it to the one
 # before ("five five, page reports" cleaned to "five five-page reports").
 _MEASURE_LATER = re.compile(
-    rf"\D*?\b(?:feet|{'|'.join(sorted(MEASURES))})s?\b", re.ASCII | re.IGNORECASE
+    rf"\D*?\b(?!{_OWN_PHRASE})(?:feet|{'|'.join(sorted(MEASURES))})s?\b",
+    re.ASCII | re.IGNORECASE,
 )
 # The end of a calendar year said twice, and the word that goes with a year across a
 # blank ("2020 year end"). "2,000" and "2000 year old" hold no year.
@@ -920,18 +930,31 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
-def _surplus(digits: str, other: str, *, false_starts: bool) -> Counter[str]:
+def _surplus(
+    digits: str,
+    other: str,
+    *,
+    false_starts: bool,
+    twice: Callable[[str, int], object] = _is_size,
+) -> Counter[str]:
     """The copies of each value that `digits` carries and `other` lacks.
 
-    The two texts can part a repeat from its measure differently. Such a copy is a
-    surplus only where `other` lacks it with every repeat before a later measure kept.
+    A repeat before a measure can be a count or a stutter, and cleanup can part it from
+    the measure or tie the two. So a copy is a surplus where every repeat counted once
+    says so and no repeat that `twice` keeps in `other` covers it, or where each measure
+    says so both as its text writes it and as the other text can write it.
     """
 
     def count(text: str, is_size: Callable[[str, int], object]) -> Counter[str]:
         return Counter(_value_tokens(text, false_starts=false_starts, is_size=is_size))
 
-    folded = count(digits, lambda _text, _end: False) - count(other, _is_size)
-    return folded | (count(digits, _is_size) - count(other, _MEASURE_LATER.match))
+    def once(_text: str, _end: int) -> bool:
+        return False
+
+    possible = count(digits, _MEASURE_LATER.match)
+    folded = (count(digits, once) - count(other, once)) & (possible - count(other, twice))
+    written = count(digits, _is_size) - count(other, _is_size)
+    return folded | (written & (possible - count(other, _MEASURE_LATER.match)))
 
 
 def _number_diff(before: str, after: str) -> NumberDiff:
@@ -941,9 +964,10 @@ def _number_diff(before: str, after: str) -> NumberDiff:
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
     # cleaned to "86, 86,400"), so a value is lost only when both sides read
     # alike say so: every false start folded, and none folded. Cleanup drops
-    # false starts and writes none, so a value new with none folded is new.
+    # false starts and writes none, so a value new with none folded is new. It drops
+    # stutters too, so a spoken repeat covers two copies apart only when a hyphen ties it.
     lost = _surplus(said, kept, false_starts=True) & _surplus(said, kept, false_starts=False)
-    new = _surplus(kept, said, false_starts=False)
+    new = _surplus(kept, said, false_starts=False, twice=_HYPHEN_MEASURE.match)
     return NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],

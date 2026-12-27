@@ -182,3 +182,57 @@ def test_a_count_in_the_range_of_years_is_kept_before_its_measure() -> None:
     ]
     diffs = {row: verify_numbers(*row) for row in stutters}
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+
+
+def test_a_measure_word_that_sizes_nothing_leaves_a_stutter() -> None:
+    tails = [
+        "page the doctor",
+        "page a nurse",
+        "page Dr. Lee",
+        "page Ms. Lee",
+        "page us",
+        "page everyone",
+        "day of rest",
+        "foot the bill",
+        "page number two",
+        "page number one",
+        "page numbers two and three",
+        "page no. 2",
+        "page #2",
+        "page two",
+        "page two. We left",
+        "day one",
+        "day by day",
+        "year after year",
+    ]
+    same = [
+        (f"At six{comma} six{gap}{tail}.", f"At 6{end}{tail}.")
+        for tail in tails
+        for comma in ("", ",")
+        for gap, end in ((" ", " "), (" uh ", " "), (", uh, ", ", "))
+    ]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+    # Nothing tells that "page Kim" is no measure; a copy elsewhere is new all the same.
+    invented = [
+        (f"{before} Send nurses.", f"{after} Send 6 nurses.")
+        for before, after in [
+            *same,
+            ("At six, six, uh, page Kim.", "At 6, page Kim."),
+            ("six six-day trips, at six, six page two.", "six 6 day trips, at 6, page two."),
+        ]
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["6"] for row in invented}
+    jobs = "two thousand two thousand-month jobs.", "2000 2000 month jobs. Send 2000 nurses."
+    assert verify_numbers(*jobs).added == ["2000"]
+    lost = [
+        ("three three day a week jobs", "3 day a week jobs", "3"),
+        ("three three-day every other week shifts", "3-day every other week shifts", "3"),
+        ("five five year US bonds", "5 year US bonds", "5"),
+        ("five five page IT and MS Word manuals", "5 page IT and MS Word manuals", "5"),
+        ("five five page MS Word manuals", "5 page MS Word manuals", "5"),
+        ("three three day two person trips", "3 day 2 person trips", "3"),
+    ]
+    assert {row: verify_numbers(*row[:2]).reduced for row in lost} == {
+        row: [row[2]] for row in lost
+    }
