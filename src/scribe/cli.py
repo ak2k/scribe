@@ -13,6 +13,7 @@ import math
 import os
 import re
 import secrets
+import select
 import shutil
 import stat
 import sys
@@ -588,6 +589,28 @@ def transcribe(
 
 def _warn(message: str) -> None:
     typer.echo(f"scribe: {_one_line(message)}", err=True)
+
+
+def _warn_or_drop(message: str) -> None:
+    """Print a line that a stderr with no room or no reader loses, which must not fail or hang.
+
+    It goes past the stream's buffer: a line held there fails again at interpreter shutdown,
+    which exits 120.
+    """
+    stream = sys.stderr
+    # A process started with no stderr has None here.
+    if stream is None:
+        return
+    with suppress(OSError, ValueError):
+        try:
+            descriptor = stream.fileno()
+        except io.UnsupportedOperation:
+            _warn(message)
+            return
+        # A write to a full pipe can wait for a reader that itself waits for this program to end;
+        # one that is only behind makes room within the second.
+        if select.select([], [descriptor], [], 1)[1]:
+            os.write(descriptor, f"scribe: {_one_line(message)}\n".encode())
 
 
 def _kept_as_is(out: Path) -> str | None:
@@ -2396,9 +2419,11 @@ def merge(
     --me, unless it is the far side leaking into the microphone: a MIC word
     goes when an APP word of the same text, not already answering for
     another, starts within 0.25 s of it once --offset is taken off (rule
-    bleed-1). The offset is never measured from the words: stems recorded
-    together sit well inside 0.25 s, so the default 0 fits them, and stems
-    from elsewhere need their offset given. Nothing is retimed. The result
+    bleed-1). The offset applied is never measured from the words: stems
+    recorded together sit well inside 0.25 s, so the default 0 fits them, and
+    stems from elsewhere need their offset given. When MIC words repeat APP
+    words at a steady offset other than the one applied, a second stderr line
+    names it; merge does not apply it. Nothing is retimed. The result
     keeps each input's fill ranges that still hold its words, apart, for
     `cleanup --curated`, but not their pick records: each input's own
     disputes list stays the place to read those.
@@ -2407,7 +2432,7 @@ def merge(
     line before the summary names the wordless side. That side was muted or
     missed by the recording, as when the call app's audio was not captured.
 
-    stdout is the path written; stderr is one summary line, naming the offset
+    stdout is the path written; stderr has one summary line, naming the offset
     applied. Exit 2, before anything is written: an --offset that is not a
     finite number; a --me that reads like a speaker label; an input that is
     unreadable, not a transcript, merged already or without a duration; MIC
@@ -2458,7 +2483,11 @@ def merge(
         if not side.transcript.words:
             _warn(f"{role} {side.path} has no words; merged the other side's words alone")
     _report_merge(merged)
-    typer.echo(str(plan["--out"]))
+    # The path goes first: the offset line may use up the room left in an output they share.
+    try:
+        typer.echo(str(plan["--out"]))
+    finally:
+        _report_skew(merged)
 
 
 def _report_merge(merged: Merged) -> None:
@@ -2470,6 +2499,14 @@ def _report_merge(merged: Merged) -> None:
         f"words; {len(merged.dropped)} mic words dropped as {BLEED_RULE} copies, by run length "
         f"1/2/3+: {runs}; offset {merged.offset:+.3f} s, from --offset"
     )
+
+
+def _report_skew(merged: Merged) -> None:
+    if merged.skew is not None:
+        _warn_or_drop(
+            f"the mic repeats the app at offset {merged.skew:+z.2f} s, not the one applied, so "
+            f"the far side's words may stand as yours; merge again with --offset {merged.skew:z.2f}"
+        )
 
 
 def _report_fill(fill: Fill) -> None:

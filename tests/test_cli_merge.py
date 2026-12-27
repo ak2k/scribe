@@ -1,26 +1,31 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
+import io
 import os
 import resource
 import shutil
 import signal
 import stat
+import subprocess
+import sys
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 import pytest
 from typer.testing import CliRunner
 
-from scribe.cli import app
+from scribe.cli import app, merge
 from scribe.outputs import prove_writable
 from scribe.schema import Engine, Source, Transcript, Word
 from scribe.tracks import merge_tracks
 from tests.cleanup_fakes import patch_backend
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Buffer, Generator
 
     from scribe.outputs import OutputPlan
     from scribe.tracks import Merged, TrackFile
@@ -856,3 +861,461 @@ def test_fill_refuses_an_out_whose_folder_takes_no_new_file_before_filling(
     ), result.stderr
     assert result.stdout == ""
     assert out.read_text(encoding="utf-8") == "previous\n"
+
+
+# Six far-side turns of eight words, no word said twice: (turn's start, its words).
+_FAR_TURNS = [
+    (20.0 * turn, [f"{chr(97 + turn)}{chr(97 + at)}word" for at in range(8)]) for turn in range(6)
+]
+
+
+def _far_pair(tmp_path: Path, lags: list[float]) -> tuple[Path, Path]:
+    """A call whose mic holds a reply to each far-side turn, and that turn's words `lags` late."""
+    far = [(text, at + 0.4 * n) for at, said in _FAR_TURNS for n, text in enumerate(said)]
+    leaked = [
+        (text, at + lag + 0.4 * n)
+        for (at, said), lag in zip(_FAR_TURNS, lags, strict=False)
+        for n, text in enumerate(said)
+    ]
+    replies = [(f"reply{chr(97 + turn)}", at + 12.0) for turn, (at, _) in enumerate(_FAR_TURNS)]
+    mic_said = sorted([*leaked, *replies], key=lambda said: said[1])
+    mic = _write(tmp_path / "call.mic.transcript.json", *mic_said, duration=130.0)
+    return mic, _write(tmp_path / "call.app.json", *far, duration=130.0)
+
+
+@pytest.mark.parametrize("lag", [1.2, -0.8, 0.5, 2.1, -2.1])
+def test_a_mic_that_repeats_the_app_at_another_offset_is_warned_of(
+    tmp_path: Path, lag: float
+) -> None:
+    mic, app_path = _far_pair(tmp_path, [lag] * 6)
+    out = tmp_path / "merged.json"
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 0, result.output
+    # Reported, not acted on: every word stays, and the offset applied is the one given.
+    assert "54 of 54 mic words; 0 mic words dropped" in result.stderr
+    assert Transcript.load(out).engine.params["merge_offset_s"] == 0.0
+    assert f"merge again with --offset {lag:.2f}\n" in result.stderr
+
+    again = runner.invoke(
+        app, ["merge", str(mic), str(app_path), "--offset", f"{lag:.2f}", "--out", str(out)]
+    )
+
+    assert "6 of 54 mic words; 48 mic words dropped" in again.stderr
+    assert "merge again" not in again.stderr
+
+
+@pytest.mark.parametrize(
+    "lags",
+    [
+        pytest.param([], id="no-leak"),
+        pytest.param([0.06] * 6, id="leak-inside-the-window"),
+        pytest.param([1.2, 1.2], id="two-turns-repeated-back"),
+        pytest.param([0.5, 0.9, 1.3, 1.7, 3.0, 4.0], id="repeats-each-with-its-own-delay"),
+        pytest.param([2.4] * 6, id="past-the-offsets-tried"),
+    ],
+)
+def test_a_mic_with_no_steady_copy_of_the_app_is_not_warned_of(
+    tmp_path: Path, lags: list[float]
+) -> None:
+    mic, app_path = _far_pair(tmp_path, lags)
+    out = tmp_path / "merged.json"
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert "merge again" not in result.stderr
+
+
+def _leaked_turns(tmp_path: Path, turns: list[tuple[int, float]]) -> tuple[Path, Path]:
+    """A call of one far-side turn per (words, lag), each heard by the mic `lag` late."""
+    far: list[tuple[str, float]] = []
+    mic_said: list[tuple[str, float]] = []
+    for turn, (count, lag) in enumerate(turns):
+        for n in range(count):
+            text, at = f"{chr(97 + turn)}{chr(97 + n)}word", 20.0 * turn + 0.4 * n
+            far.append((text, at))
+            mic_said.append((text, at + lag))
+        mic_said.append((f"reply{chr(97 + turn)}", 20.0 * turn + 12.0))
+    mic = _write(tmp_path / "call.mic.transcript.json", *mic_said, duration=330.0)
+    return mic, _write(tmp_path / "call.app.json", *far, duration=330.0)
+
+
+@pytest.mark.parametrize(
+    ("turns", "named"),
+    [
+        pytest.param([(7, 1.2), (7, 1.2), (6, 1.2)], "1.20", id="20-words-in-3-runs"),
+        pytest.param([(8, 0.0), *[(8, 1.2)] * 3], "1.20", id="over-twice-what-was-dropped"),
+        pytest.param([*[(8, -0.8)] * 3, *[(8, 1.2)] * 4], "1.20", id="most-words-tried-last"),
+        pytest.param([*[(8, -0.8)] * 4, *[(8, 1.2)] * 3], "-0.80", id="most-words-tried-first"),
+        pytest.param([*[(8, 1.2)] * 3, *[(8, -0.8)] * 3], "-0.80", id="tie-first-tried"),
+    ],
+)
+def test_a_steady_copy_that_meets_every_floor_is_warned_of(
+    tmp_path: Path, turns: list[tuple[int, float]], named: str
+) -> None:
+    mic, app_path = _leaked_turns(tmp_path, turns)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert result.exit_code == 0, result.output
+    assert f"merge again with --offset {named}\n" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        pytest.param([(6, 1.2)] * 3, id="18-words-in-3-runs"),
+        pytest.param([(12, 1.2)] * 2, id="24-words-in-2-runs"),
+        pytest.param([(2, 1.2)] * 10, id="20-words-in-runs-of-2"),
+        pytest.param([*[(8, 0.0)] * 2, *[(8, 1.2)] * 3], id="not-twice-what-was-dropped"),
+    ],
+)
+def test_a_steady_copy_short_of_a_floor_is_not_warned_of(
+    tmp_path: Path, turns: list[tuple[int, float]]
+) -> None:
+    mic, app_path = _leaked_turns(tmp_path, turns)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "merge again" not in result.stderr
+
+
+def test_the_median_lag_is_named_though_short_runs_were_dropped(tmp_path: Path) -> None:
+    # 26 words dropped in runs of 2, more than the 24 repeated; the mean lag is 1.27.
+    turns = [*[(2, 0.0)] * 13, (8, 1.2), (8, 1.2), (8, 1.4)]
+    mic, app_path = _leaked_turns(tmp_path, turns)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert "merge again with --offset 1.20\n" in result.stderr
+
+
+def test_a_wrong_offset_given_is_warned_of_on_stderr_alone(tmp_path: Path) -> None:
+    mic, app_path = _far_pair(tmp_path, [0.06] * 6)
+    out = tmp_path / "merged.json"
+    runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    unwarned = Transcript.load(out).engine.params
+
+    # Offsets tried around 3 s would miss 0.06 s: the ones tried are counted from zero.
+    result = runner.invoke(
+        app, ["merge", str(mic), str(app_path), "--offset", "3", "--out", str(out)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines()[1:] == [
+        "scribe: the mic repeats the app at offset +0.06 s, not the one applied, so the far "
+        "side's words may stand as yours; merge again with --offset 0.06"
+    ]
+    assert Transcript.load(out).engine.params.keys() == unwarned.keys()
+
+
+def test_the_readme_and_the_help_say_another_offset_is_reported_and_not_applied() -> None:
+    readme = " ".join((FIXTURES.parents[1] / "README.md").read_text().split())
+    help_text = " ".join((merge.__doc__ or "").split())
+
+    assert (
+        "When the microphone's words repeat the call app's at a steady offset other than the "
+        "one applied, `merge` prints a second line naming that offset and does not apply it."
+    ) in readme
+    assert (
+        "When MIC words repeat APP words at a steady offset other than the one applied, "
+        "a second stderr line names it; merge does not apply it."
+    ) in help_text
+    assert "The offset applied is never measured from the words" in help_text
+    assert "stderr has one summary line" in help_text
+
+
+class _OneLineReader(io.BytesIO):
+    """A stderr whose reader closes the pipe once it holds a whole line."""
+
+    @override
+    def write(self, data: Buffer, /) -> int:
+        if b"\n" in self.getvalue():
+            raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
+        return super().write(data)
+
+
+def test_a_stderr_reader_that_leaves_after_one_line_does_not_fail_the_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    out = tmp_path / "merged.json"
+    reader = _OneLineReader()
+    monkeypatch.setattr(
+        sys, "stderr", io.TextIOWrapper(reader, encoding="utf-8", write_through=True)
+    )
+
+    with pytest.raises(SystemExit) as stopped:
+        app(["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert stopped.value.code == 0
+    assert capsys.readouterr().out == f"{out}\n"
+    assert reader.getvalue().startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+
+
+def _pipe_with_room(free: int) -> tuple[int, int]:
+    """The two ends of a pipe that takes `free` more bytes and refuses the next at once."""
+    reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    # Filled once to learn its size.
+    size = os.write(writer, bytes(1 << 20))
+    os.read(reader, size)
+    os.write(writer, bytes(size - free))
+    return reader, writer
+
+
+def test_a_stderr_pipe_with_room_for_the_summary_alone_does_not_fail_the_merge(
+    tmp_path: Path,
+) -> None:
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    out = tmp_path / "merged.json"
+    # The two lines take 298 bytes.
+    reader, writer = _pipe_with_room(200)
+    argv = [sys.executable, "-c", "from scribe.cli import app; app()", "merge", mic, app_path]
+
+    # S603: this interpreter, a constant program and test-chosen paths. A run of its own, as a
+    # line still held when the interpreter ends changes the exit code.
+    result = subprocess.run(  # noqa: S603
+        [*argv, "--out", out], stdout=subprocess.PIPE, stderr=writer, check=False
+    )
+    os.close(writer)
+    said = os.read(reader, 1 << 20).lstrip(b"\0")
+    os.close(reader)
+
+    assert (result.returncode, result.stdout) == (0, f"{out}\n".encode())
+    assert said.startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said.count(b"\n") == 1
+
+
+def test_a_line_that_did_not_fit_stderr_costs_no_later_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    reader, writer = _pipe_with_room(200)
+    with os.fdopen(writer, "w", encoding="utf-8") as stderr:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        app(["merge", str(mic), str(app_path)], standalone_mode=False)
+        os.read(reader, 1 << 20)
+        # As call-finish and call-sweep do, which run the merge in their own process.
+        stderr.write("a later line\n")
+    said = os.read(reader, 1 << 20)
+    os.close(reader)
+
+    assert said == b"a later line\n"
+
+
+def _far_pair_by_word(tmp_path: Path, lags: list[float]) -> tuple[Path, Path]:
+    """A call whose mic holds a reply to each far-side turn, and its 48 words `lags` late."""
+    far = [(text, at + 0.4 * n) for at, said in _FAR_TURNS for n, text in enumerate(said)]
+    leaked = [(text, at + lag) for (text, at), lag in zip(far, lags, strict=True)]
+    replies = [("reply", at + 12.0) for at, _ in _FAR_TURNS]
+    mic_said = sorted([*leaked, *replies], key=lambda said: said[1])
+    mic = _write(tmp_path / "call.mic.transcript.json", *mic_said, duration=130.0)
+    return mic, _write(tmp_path / "call.app.json", *far, duration=130.0)
+
+
+@pytest.mark.parametrize(
+    ("given", "lag", "third"),
+    [("1.12", 1.12, 1.42), ("1.124", 1.12, 1.42), ("1.13", 1.12, 1.42), ("1.12", 1.124, 1.372)],
+)
+def test_the_offset_applied_is_not_named_as_another_one(
+    tmp_path: Path, given: str, lag: float, third: float
+) -> None:
+    # Every third word is later than the two before it: `lag` is the median, named as 1.12, and
+    # merging at `given` drops only runs of 2, which do not count for the offset applied.
+    mic, app_path = _far_pair_by_word(tmp_path, [lag, lag, third, lag, lag, third, lag, lag] * 6)
+
+    first = runner.invoke(app, ["merge", str(mic), str(app_path)])
+    again = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", given])
+
+    assert "merge again with --offset 1.12\n" in first.stderr
+    assert "36 mic words dropped as bleed-1 copies, by run length 1/2/3+: 0/36/0" in again.stderr
+    assert "merge again" not in again.stderr
+
+
+def test_an_offset_that_drops_more_is_named_though_it_rounds_to_the_one_applied(
+    tmp_path: Path,
+) -> None:
+    # A lag of 0.872 is within 0.25 s of the median lag, 1.12, and not of 1.124.
+    lags = [1.12, 0.872] * 24
+    lags[7] = 1.12
+    mic, app_path = _far_pair_by_word(tmp_path, lags)
+
+    given = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", "1.124"])
+    again = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", "1.12"])
+
+    assert "25 mic words dropped" in given.stderr
+    assert "merge again with --offset 1.12\n" in given.stderr
+    assert "48 mic words dropped" in again.stderr
+    assert "merge again" not in again.stderr
+
+
+def test_a_lag_just_under_zero_is_named_without_a_minus_sign(tmp_path: Path) -> None:
+    mic, app_path = _far_pair(tmp_path, [-0.003] * 6)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", "3"])
+
+    assert "the mic repeats the app at offset +0.00 s" in result.stderr
+    assert "merge again with --offset 0.00\n" in result.stderr
+
+
+def _run_merge(
+    tmp_path: Path, stderr: int, *, shared: bool = False, limit: str = "pass"
+) -> tuple[int | None, bytes]:
+    """The exit code of a merge that has a second line to say, None for a hang, and its stdout.
+
+    `shared` sends stdout to `stderr` too; `limit` is run once the program is loaded.
+    """
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    program = f"import os, resource; from scribe.cli import app; {limit}; app()"
+    argv = [sys.executable, "-c", program, "merge", mic, app_path, "--out", os.devnull]
+    stdout = tmp_path / "stdout"
+    with stdout.open("wb") as own:
+        try:
+            # S603: this interpreter, a program of this module's and test-chosen paths.
+            code = subprocess.run(  # noqa: S603
+                argv, stdout=stderr if shared else own, stderr=stderr, check=False, timeout=60
+            ).returncode
+        except subprocess.TimeoutExpired:
+            code = None
+    return code, stdout.read_bytes()
+
+
+# The summary takes 151 bytes, the path 10 and the second line 147.
+def test_a_pipe_shared_by_stdout_and_stderr_gets_the_path_when_the_second_line_does_not_fit(
+    tmp_path: Path,
+) -> None:
+    reader, writer = _pipe_with_room(300)
+
+    code, _ = _run_merge(tmp_path, writer, shared=True)
+    os.close(writer)
+    said = os.read(reader, 1 << 20).lstrip(b"\0").splitlines()
+    os.close(reader)
+
+    assert code == 0
+    assert said[0].startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said[1:] == [os.devnull.encode()]
+
+
+def test_a_file_shared_by_stdout_and_stderr_gets_the_path_when_the_second_line_does_not_fit(
+    tmp_path: Path,
+) -> None:
+    shared, size = tmp_path / "shared", 1 << 16
+    shared.write_bytes(bytes(size - 200))
+
+    with shared.open("ab") as log:
+        limit = f"resource.setrlimit(resource.RLIMIT_FSIZE, ({size}, {size}))"
+        code, _ = _run_merge(tmp_path, log.fileno(), shared=True, limit=limit)
+    said = shared.read_bytes().lstrip(b"\0").splitlines()
+
+    assert code == 0
+    assert said[0].startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said[1] == os.devnull.encode()
+
+
+def test_a_path_that_stdout_refuses_does_not_cost_the_second_line(tmp_path: Path) -> None:
+    said = tmp_path / "stderr"
+    with said.open("wb") as log:
+        code, _ = _run_merge(tmp_path, log.fileno(), limit="os.close(1)")
+
+    assert code == 120
+    assert "merge again with --offset 1.20\n" in said.read_text()
+
+
+def test_a_second_line_that_does_not_fit_stderr_needs_no_free_descriptor_to_be_dropped(
+    tmp_path: Path,
+) -> None:
+    reader, writer = _pipe_with_room(200)
+    # Every descriptor below the lowest free one is taken, so a limit one above leaves that one,
+    # which the merge needs to write its output.
+    limit = (
+        "free = os.open(os.devnull, os.O_RDONLY); os.close(free); "
+        "resource.setrlimit(resource.RLIMIT_NOFILE, (free + 1, free + 1))"
+    )
+
+    result = _run_merge(tmp_path, writer, limit=limit)
+    os.close(writer)
+    said = os.read(reader, 1 << 20).lstrip(b"\0")
+    os.close(reader)
+
+    assert result == (0, f"{os.devnull}\n".encode())
+    assert said.startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said.count(b"\n") == 1
+
+
+def test_a_second_line_that_would_wait_for_a_reader_of_stderr_does_not_hang_the_merge(
+    tmp_path: Path,
+) -> None:
+    reader, writer = _pipe_with_room(200)
+    # A write that does not fit now waits, as for a caller that reads the path and exit code first.
+    os.set_blocking(writer, True)
+
+    result = _run_merge(tmp_path, writer)
+    os.close(writer)
+    said = os.read(reader, 1 << 20).lstrip(b"\0")
+    os.close(reader)
+
+    assert result == (0, f"{os.devnull}\n".encode())
+    assert said.startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said.count(b"\n") == 1
+
+
+def test_a_second_line_that_fits_stderr_follows_the_path(tmp_path: Path) -> None:
+    reader, writer = os.pipe()
+
+    code, _ = _run_merge(tmp_path, writer, shared=True)
+    os.close(writer)
+    said = os.read(reader, 1 << 20).decode().splitlines()
+    os.close(reader)
+
+    assert code == 0
+    assert said[1:] == [
+        os.devnull,
+        "scribe: the mic repeats the app at offset +1.20 s, not the one applied, so the far "
+        "side's words may stand as yours; merge again with --offset 1.20",
+    ]
+
+
+# The offset with the most words is tried first at sign 1, and last at sign -1.
+@pytest.mark.parametrize(("sign", "named"), [(1, "0.54"), (-1, "-0.54")])
+def test_an_offset_that_drops_nothing_more_does_not_hide_one_that_does(
+    tmp_path: Path, sign: int, named: str
+) -> None:
+    # 0.25 s pairs 24 words of a median lag of 0, the offset applied, and 0.5 s pairs 21.
+    lags = [0.0, 0.0, 0.3, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, *[0.54] * 7] * 3
+    # Reversed too at sign -1, so that no mic word starts before the one it followed.
+    mic, app_path = _far_pair_by_word(tmp_path, [sign * lag for lag in lags][::sign])
+
+    first = runner.invoke(app, ["merge", str(mic), str(app_path)])
+    again = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", named])
+
+    assert "21 mic words dropped" in first.stderr
+    assert f"merge again with --offset {named}\n" in first.stderr
+    assert "27 mic words dropped" in again.stderr
+
+
+def test_a_caller_that_reads_stderr_after_the_path_gets_the_second_line(tmp_path: Path) -> None:
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    reader, writer = _pipe_with_room(200)
+    os.set_blocking(writer, True)
+    # The alarm ends a merge that hangs, and with it the reads below.
+    program = "import signal; signal.alarm(30); from scribe.cli import app; app()"
+    argv = [sys.executable, "-c", program, "merge", mic, app_path]
+
+    # S603: this interpreter, a constant program and test-chosen paths.
+    with subprocess.Popen(  # noqa: S603
+        [*argv, "--out", os.devnull], stdout=subprocess.PIPE, stderr=writer
+    ) as merging:
+        os.close(writer)
+        assert merging.stdout is not None
+        path = merging.stdout.readline()
+        # Long enough that the merge has found stderr full, and well inside its wait for room.
+        time.sleep(0.2)
+        with os.fdopen(reader, "rb") as stderr:
+            said = stderr.read().lstrip(b"\0")
+
+    assert (merging.returncode, path) == (0, f"{os.devnull}\n".encode())
+    assert said.endswith(b"merge again with --offset 1.20\n")
