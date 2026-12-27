@@ -389,3 +389,26 @@ def test_a_filler_before_two_measures_with_no_hyphen_hides_no_lost_count() -> No
     ]
     diffs = {row: verify_numbers(*row) for row in same}
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+
+
+def test_a_stutter_before_a_reference_hides_no_invented_count_of_another_turn() -> None:
+    stutters = [
+        ("See chapter five, five, page two.", "See chapter 5, page 2."),
+        ("See chapter five, five, pages two and three.", "See chapter 5, pages 2 and 3."),
+        ("See chapter five, five, see page two.", "See chapter 5, see page 2."),
+        ("At five, five, page Kim.", "At 5, page Kim."),
+        ("At five, five, we page Kim.", "At 5 we page Kim."),
+        ("For five, five people, a page.", "For 5 people, a page."),
+    ]
+    invented = [
+        (f"{said}\n\nFive-page summaries are due.", f"{kept}\n\nFive 5-page summaries are due.")
+        for said, kept in stutters
+    ]
+    diffs = {row: verify_numbers(*row) for row in invented}
+    assert {row: (diff.missing, diff.reduced, diff.added[-1:]) for row, diff in diffs.items()} == {
+        row: ([], [], ["5"]) for row in invented
+    }
+    # The other text ties the number to one measure, so one repeat can be its count.
+    two = "We need five five, page reports. At five, five, page Kim."
+    assert verify_numbers(two, "We need 5 5-page reports. At 5, page Kim.").added == []
+    assert verify_numbers(two, "We need 5 5-page reports. At 5, page Kim. Send 5.").added == ["5"]

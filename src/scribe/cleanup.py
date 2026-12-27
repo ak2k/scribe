@@ -20,7 +20,6 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
-from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,7 +30,7 @@ from scribe.schema import Turn
 from scribe.spoken_numbers import MEASURES, digitize, ends_in_quantifier
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
     from datetime import datetime
     from pathlib import Path
 
@@ -214,19 +213,21 @@ _OWN_PHRASE = (
     r"|these|those|each|my|your|his|her|its|our|their|me|him|them|us|it|you|[Dd]r|[Mm]rs?|Ms"
     r"|of)\b(?![-\u2010\u2011/]\w))"
 )
-_FILLER = re.compile(rf"(?<![ \t,]){_FILLERS}", re.ASCII | re.IGNORECASE)
 # What follows a number that is the size in a measure ("10" in "10-year loans").
 _HYPHEN_MEASURE = re.compile(rf"(?<=\d)[-\u2010\u2011]{_MEASURE}", re.ASCII | re.IGNORECASE)
 _BLANK_MEASURE = re.compile(
     rf"(?:(?<=\d){_SCALE_GAP}|{_FILLERS})(?!{_REFERENCE}|{_OWN_PHRASE}){_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
-# A measure word before the next number, in the same turn: the other text can tie it to the
-# number before ("five five, page reports" cleaned to "five five-page reports").
-_MEASURE_LATER = re.compile(
-    rf"(?:(?!\n\s*\n)\D)*?\b(?!{_OWN_PHRASE})(?:feet|{'|'.join(sorted(MEASURES))})s?\b",
+# The same measure in any form ("5 pages", "3 feet").
+_ANY_MEASURE = rf"(?!{_REFERENCE}|{_OWN_PHRASE})(?P<measure>feet|{'|'.join(sorted(MEASURES))})s?\b"
+_TIE = re.compile(
+    rf"(?:(?<=\d)(?:[-\u2010\u2011]|{_SCALE_GAP})|{_FILLERS}){_ANY_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
+# A measure word before the next number, in the same turn: the other text can tie it to the
+# number before ("five five, page reports" cleaned to "five five-page reports").
+_MEASURE_LATER = re.compile(rf"(?:(?!\n\s*\n)\D)*?\b{_ANY_MEASURE}", re.ASCII | re.IGNORECASE)
 # The end of a calendar year said twice, and the word that goes with a year across a
 # blank ("2020 year end"). "2,000" and "2000 year old" hold no year.
 _YEAR_TWICE = re.compile(
@@ -889,22 +890,40 @@ def _never_size(_digits: str, _end: int) -> bool:
     return False
 
 
+@dataclass(frozen=True)
+class _Number:
+    """A number in a text, and whether it says the number before it again."""
+
+    value: str
+    start: int
+    end: int
+    repeats: bool
+
+
+def _numbers(digits: str) -> list[_Number]:
+    numbers: list[_Number] = []
+    for match in _NUMERIC_TOKEN.finditer(digits):
+        value = _normalize(match.group())
+        repeats = (
+            bool(numbers)
+            and numbers[-1].value == value
+            and _STUTTER_GAP.fullmatch(digits, numbers[-1].end, match.start()) is not None
+        )
+        numbers.append(_Number(value, match.start(), match.end(), repeats))
+    return numbers
+
+
 def _value_tokens(
     digits: str, *, false_starts: bool = True, is_size: Callable[[str, int], object] = _is_size
 ) -> list[str]:
     tokens: list[str] = []
     previous_end = 0
-    for match in _NUMERIC_TOKEN.finditer(digits):
-        token = _normalize(match.group())
+    for number in _numbers(digits):
+        token = number.value
         # Speech disfluency repeats a value ("six, six, six"); cleanup removing
         # the stutter is not a dropped number, so a repeat counts once. Not before a
         # measure: in "ten ten-year loans" the first number counts the loans.
-        stutter = (
-            bool(tokens)
-            and tokens[-1] == token
-            and _STUTTER_GAP.fullmatch(digits, previous_end, match.start()) is not None
-            and not is_size(digits, match.end())
-        )
+        stutter = number.repeats and not is_size(digits, number.end)
         # A false start of the value said next ("86, 86,400") is a stutter of
         # its leading part: the longer value stands for both, but only when it
         # adds two or more characters to the number ("2, 25%" is two values).
@@ -913,14 +932,14 @@ def _value_tokens(
             and bool(tokens)
             and len(token.removesuffix("%")) >= len(tokens[-1]) + 2
             and _begins(tokens[-1], token)
-            and _FALSE_START_GAP.fullmatch(digits, previous_end, match.start()) is not None
-            and not digits.startswith(_ONE_WORD, match.end())
+            and _FALSE_START_GAP.fullmatch(digits, previous_end, number.start) is not None
+            and not digits.startswith(_ONE_WORD, number.end)
         )
         if false_start:
             tokens[-1] = token
         elif not stutter:
             tokens.append(token)
-        previous_end = match.end()
+        previous_end = number.end
     return tokens
 
 
@@ -964,22 +983,47 @@ def _tie_sizes(digits: str, other: str) -> str:
     return _SIZE_AFTER.sub(tie, digits)
 
 
+def _ties(digits: str) -> Counter[tuple[str, str]]:
+    """How often each value stands before each measure word, less every stutter."""
+    return Counter(
+        (number.value, _measure(tie))
+        for number in _numbers(digits)
+        if (tie := _TIE.match(digits, number.end)) is not None
+        and (not number.repeats or _is_size(digits, number.end))
+    )
+
+
+def _measure(match: re.Match[str]) -> str:
+    word = match["measure"].lower()
+    return "foot" if word == "feet" else word
+
+
+def _measures_later(digits: str, end: int) -> Iterator[str]:
+    while (later := _MEASURE_LATER.match(digits, end)) is not None:
+        yield _measure(later)
+        end = later.end()
+
+
 def _size_in(text: str, other: str) -> Callable[[str, int], bool]:
     """Whether a repeat in `text` can be the size in a measure where the text is `other`.
 
-    A word right before the measure word ("every day") keeps that word from the repeat,
-    unless cleanup took the two apart: `text` then has the pair more often than `other`.
+    It can where `other` ties its value to a measure word that follows it here. Each tie
+    that `other` has more than `text` stands for one repeat, so a stutter elsewhere gets none.
     """
+    left = _ties(other) - _ties(text)
+    sizes: set[int] = set()
+    for number in _numbers(text):
+        if not number.repeats:
+            continue
+        ties = ((number.value, measure) for measure in _measures_later(text, number.end))
+        if _is_size(text, number.end):
+            sizes.add(number.end)
+        elif (tie := next((tie for tie in ties if left[tie] > 0), None)) is not None:
+            left[tie] -= 1
+            sizes.add(number.end)
 
-    def words(part: str) -> list[str]:
-        return re.findall(r"\w+", _FILLER.sub(" ", part).lower())
-
-    parted = Counter(pairwise(words(text))) - Counter(pairwise(words(other)))
-
-    def is_size(digits: str, end: int) -> bool:
-        later = _MEASURE_LATER.match(digits, end)
-        said = words(later.group()) if later else []
-        return _is_size(digits, end) or len(said) == 1 or tuple(said[-2:]) in parted
+    def is_size(_digits: str, end: int) -> bool:
+        return end in sizes
 
     return is_size
 
