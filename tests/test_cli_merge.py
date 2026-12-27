@@ -11,6 +11,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
@@ -1309,6 +1310,8 @@ def test_a_caller_that_reads_stderr_after_the_path_gets_the_second_line(tmp_path
         os.close(writer)
         assert merging.stdout is not None
         path = merging.stdout.readline()
+        # Long enough that the merge has found stderr full, and well inside its wait for room.
+        time.sleep(0.2)
         with os.fdopen(reader, "rb") as stderr:
             said = stderr.read().lstrip(b"\0")
 
