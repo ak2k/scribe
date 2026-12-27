@@ -1887,3 +1887,32 @@ def test_a_second_fill_from_another_reference_leaves_the_first_ones_words_out(se
     assert twice.engine.params["fill_reference"] == "parakeet-mlx tdt-v2"
     left = [] if second == "fills-another-hole" else [(13.0, 15.5, "what they said")]
     assert _stretches(twice) == left
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "recorded"),
+    [
+        pytest.param("5%", "5 percent of orders", [], id="as-a-word"),
+        pytest.param("5%,", "5 percent, of orders", [], id="with-punctuation"),
+        pytest.param("5%", "5 per cent of orders", [], id="as-two-words"),
+        pytest.param("5 %", "5 per cent of orders", [], id="written-apart-as-two-words"),
+        pytest.param("5-10%", "5 to 10 percent of orders", [], id="after-a-range"),
+        pytest.param(
+            "5%", "5 percent of all orders", [[4.0, 6.5, "of all orders"]], id="then-three-words"
+        ),
+        pytest.param(
+            "5", "5 percent of orders", [[3.0, 5.5, "percent of orders"]], id="not-on-the-number"
+        ),
+        pytest.param(
+            "5%", "5 of 9 percent", [[3.0, 5.5, "of 9 percent"]], id="on-a-number-of-the-stretch"
+        ),
+    ],
+)
+def test_the_percent_the_transcript_has_on_its_number_is_in_no_stretch(
+    said: str, heard: str, recorded: list[list[float | str]]
+) -> None:
+    talk = ("we shipped", "then we paused")
+
+    picked = _picked(*(_timed(*f"{talk[0]} {side} {talk[1]}".split()) for side in (said, heard)))
+
+    assert picked.engine.params["pick_unheard"] == json.dumps(recorded)

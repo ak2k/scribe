@@ -773,13 +773,18 @@ def _aligned(
     return aligned, said_as, heard_as
 
 
+def _percent(words: Sequence[Word]) -> bool:
+    return "".join(normalized(_joined(words))) == "percent"
+
+
 def unheard(
     transcript: Sequence[Word], reference: Sequence[Word]
 ) -> list[tuple[float, float, str]]:
     """Find the stretches of UNHEARD_WORDS or more words only the reference heard.
 
     A stretch is a run of unmatched steps holding no transcript word, with any "%"
-    written apart beside it, less the reference words a matched step or a spot holds.
+    written apart beside it, less the reference words a matched step or a spot holds
+    and a percent the transcript has on the number before it.
 
     Returns:
         Each stretch's start, end and words, in order; the end is no earlier than
@@ -791,7 +796,7 @@ def unheard(
     # A spot widened over a word can reach into a run; its row already quotes those words.
     taken.update(at for spot in find_spots(transcript, reference) for at in spot.reference)
     # A "%" written apart that matches nothing has no step, so a run leaves out one at its edge.
-    loose = _percents_apart(reference)
+    loose, signs = _percents_apart(reference), _percents_apart(transcript)
     stretches: list[tuple[float, float, str]] = []
     for start, stop in aligned.runs():
         if any(word is not None for word in aligned.transcript[start:stop]):
@@ -799,10 +804,14 @@ def unheard(
         run = _words(aligned.reference[start:stop])
         low, high = run.start, run.stop
         before = aligned.transcript[max(start - 1, 0)]
-        # Not one the transcript writes on the number before the run ("5%").
-        if run[0] not in taken and (before is None or "%" not in transcript[before].text):
-            while low - 1 in loose:
-                low -= 1
+        if run[0] not in taken:
+            if before is not None and ("%" in transcript[before].text or before + 1 in signs):
+                # The transcript has the percent of the number before the run ("5%", "5 %"), so
+                # one the reference writes out is not unheard: "percent" or "per cent".
+                low += next((n for n in (1, 2) if _percent(reference[low : low + n])), 0)
+            else:
+                while low - 1 in loose:
+                    low -= 1
         if run[-1] not in taken:
             while high in loose:
                 high += 1
