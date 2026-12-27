@@ -358,7 +358,7 @@ def _put_in(stretch: _Stretch, run: Sequence[Word], stop: int) -> dict[int, Word
     start, end, quote = stretch
     heard = quote.split()
     texts = [(text, word) for word in run for text in word.text.split()]
-    found: list[tuple[tuple[bool, bool, int, int], dict[int, Word]]] = []
+    found: list[tuple[tuple[bool, int, int], dict[int, Word]]] = []
     # Each place the run's first word can have, those before the stretch included.
     for at in range(1 - len(texts), stop):
         low, high = max(at, 0), min(at + len(texts), len(heard))
@@ -367,17 +367,17 @@ def _put_in(stretch: _Stretch, run: Sequence[Word], stop: int) -> dict[int, Word
             continue
         first = shared[0][1].start
         last = max(first, *(word.end for _, word in shared))
-        if first < start or last > end or (low == 0 and first != start):
+        if first < start or last > end:
             continue
-        # A run put in before the pick can lie beside the stretch and hold its nearest word
-        # said again, so a run that goes on past the stretch shares some length of time with it.
-        partial = len(shared) < min(len(texts), len(heard))
-        if partial and (first == last or (low > 0 and last != end)):
+        if (low == 0 and first != start) or (high == len(heard) and last != end):
             continue
-        # Of words said more than once, the run holds those that start or end the stretch when
-        # it does. With neither, it holds the last: a fill leaves out the first copies of words
-        # the transcript has.
-        rank = (low == 0, high < len(heard) or last == end, len(shared), at)
+        # A run put in before the pick can lie beside the stretch, and hold its nearest word
+        # said again at the instant the stretch starts or ends.
+        if first == last and first in {start, end} and len(shared) < len(heard):
+            continue
+        # Of words said more than once, the run holds those that start the stretch when it does,
+        # or else the last: a fill leaves out the first copies of words the transcript has.
+        rank = (low == 0, len(shared), at)
         found.append((rank, {low + index: word for index, (_, word) in enumerate(shared)}))
     if found:
         return max(found, key=lambda place: place[0])[1]

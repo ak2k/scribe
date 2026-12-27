@@ -1924,12 +1924,26 @@ def test_the_percent_the_transcript_has_on_its_number_is_in_no_stretch(
 )
 def test_a_stretch_or_a_fill_of_blank_words_takes_nothing_out(quote: str, text: str) -> None:
     filled = _transcript(
-        words=_timed(text),
+        words=_timed(text, text),
         params={
-            "pick_unheard": json.dumps([[0.0, 0.5, quote]]),
-            "fill_ranges": "[[0.0, 0.5]]",
+            "pick_unheard": json.dumps([[0.0, 1.5, quote]]),
+            "fill_ranges": "[[0.0, 1.5]]",
+            "fill_counts": "[2]",
+        },
+    )
+
+    assert _stretches(filled) == [(0.0, 1.5, quote)]
+
+
+@pytest.mark.parametrize("end", [7.5, 7.6])
+def test_a_stretch_beside_a_fill_of_its_last_word_alone_is_listed_whole(end: float) -> None:
+    filled = _transcript(
+        words=_at(("start", 7.5, end)),
+        params={
+            "pick_unheard": '[[5.0, 7.9, "we can start"], [6.0, 7.5, "they will start"]]',
+            "fill_ranges": json.dumps([[7.5, end]]),
             "fill_counts": "[1]",
         },
     )
 
-    assert _stretches(filled) == [(0.0, 0.5, quote)]
+    assert _stretches(filled) == [(5.0, 7.9, "we can start"), (6.0, 7.5, "they will start")]
