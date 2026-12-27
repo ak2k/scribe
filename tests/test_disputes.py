@@ -1841,30 +1841,46 @@ def test_words_said_twice_in_a_stretch_are_left_out_where_the_fill_put_them_in(
 
 
 @pytest.mark.parametrize(
-    ("ranges", "left"),
+    ("start", "quote", "put_in", "left"),
     [
-        pytest.param([(4.0, 6.5)], [(6.5, 11.5, "but please send it now")], id="the-first"),
-        pytest.param([(9.0, 11.5)], [(4.0, 9.0, "send it now but please")], id="the-last"),
-        pytest.param([(4.0, 6.5), (9.0, 11.5)], [], id="both"),
+        pytest.param(
+            4.0,
+            "send it now but send it now please",
+            [4.0],
+            [(6.5, 11.5, "but send it now please")],
+            id="the-first",
+        ),
+        pytest.param(
+            4.0,
+            "send it now but please send it now",
+            [9.0],
+            [(4.0, 9.0, "send it now but please")],
+            id="the-last",
+        ),
+        pytest.param(4.0, "so send it now but send it now please", [5.0, 9.0], [], id="both"),
+        pytest.param(
+            7.25,
+            "so send it now please",
+            [5.0],
+            [(7.25, 11.75, "so send it now please")],
+            id="neither-but-one-before-the-stretch",
+        ),
     ],
 )
 def test_words_said_twice_in_a_stretch_are_told_apart_by_the_times_of_the_fill(
-    ranges: list[tuple[float, float]], left: list[tuple[float, float, str]]
+    start: float, quote: str, put_in: list[float], left: list[tuple[float, float, str]]
 ) -> None:
-    first, last = (
-        _at(("send", 4.0, 4.5), ("it", 5.0, 5.5), ("now", 6.0, 6.5)),
-        _at(("send", 9.0, 9.5), ("it", 10.0, 10.5), ("now", 11.0, 11.5)),
-    )
+    end = start + len(quote.split()) - 0.5
     filled = _transcript(
         words=[
-            word
-            for word in [*first, *last]
-            if any(low <= word.start <= high for low, high in ranges)
+            word.model_copy(update={"start": word.start + at, "end": word.end + at})
+            for at in put_in
+            for word in _timed("send", "it", "now")
         ],
         params={
-            "pick_unheard": '[[4.0, 11.5, "send it now but please send it now"]]',
-            "fill_ranges": json.dumps(ranges),
-            "fill_counts": json.dumps([3] * len(ranges)),
+            "pick_unheard": json.dumps([[start, end, quote]]),
+            "fill_ranges": json.dumps([[at, at + 2.5] for at in put_in]),
+            "fill_counts": json.dumps([3 for _ in put_in]),
         },
     )
 

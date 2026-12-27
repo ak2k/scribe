@@ -373,7 +373,7 @@ def _put_in(stretch: _Stretch, run: Sequence[Word], stop: int) -> dict[int, Word
             continue
         # A run put in before the pick can lie beside the stretch, and hold its nearest word
         # said again at the instant the stretch starts or ends.
-        if first == last and first in {start, end} and len(shared) < len(heard):
+        if first == last and first in {start, end}:
             continue
         # Of words said more than once, the run holds those that start the stretch when it does,
         # or else the last: a fill leaves out the first copies of words the transcript has.
