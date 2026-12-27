@@ -492,3 +492,19 @@ def test_a_hyphen_to_the_measure_shows_a_size_before_another_number() -> None:
     said = "We need five five, page reports. At five, five, page Kim. A five page memo."
     invented.append((said, "We need 5 5-page reports. At 5, page Kim. Five 5-page memos."))
     assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+
+
+def test_a_kept_count_and_a_stutter_before_two_measures_report_nothing() -> None:
+    # Cleanup drops the hyphen of the count, and ties the stutter to the word after it.
+    count = "We sold five five-year 2024 bonds.", "We sold 5 5 year 2024 bonds."
+    stutters = [
+        ("Five, five, page reports are due.", "5 page reports are due."),
+        ("At five, five, page Kim.", "At 5 page Kim."),
+        ("For five, five, day passes.", "For 5 day passes."),
+    ]
+    same = [(f"{count[0]} {said}", f"{count[1]} {kept}") for said, kept in stutters]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+    # The count is still listed when cleanup drops it.
+    lost = [(f"{count[0]} {said}", f"We sold 5-year 2024 bonds. {kept}") for said, kept in stutters]
+    assert {row: verify_numbers(*row).reduced for row in lost} == {row: ["5"] for row in lost}

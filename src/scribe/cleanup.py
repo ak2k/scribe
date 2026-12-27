@@ -1047,8 +1047,8 @@ def _surplus(
 
     A repeat before a measure can be a count or a stutter, and cleanup can part it from
     the measure or tie the two. So a copy is a surplus where every repeat counted once
-    says so and no repeat that `twice` keeps in `other` covers it, or where each measure
-    says so both as its text writes it and as the other text can write it.
+    says so and no repeat that `twice` keeps in `other` covers it, or where the repeats
+    that are sizes for certain say so and no repeat that can be a size in `other` covers it.
     """
 
     def count(text: str, is_size: Callable[[str, int], object]) -> Counter[str]:
@@ -1058,8 +1058,8 @@ def _surplus(
     folded = (count(digits, _never_size) - count(other, _never_size)) & (
         possible - count(other, twice)
     )
-    written = count(digits, _size_in(digits, other, hyphen=True)) - count(other, _is_size)
-    return folded | (written & (possible - count(other, _size_in(other, digits))))
+    certain = count(digits, _size_in(digits, other, hyphen=True))
+    return folded | (certain - count(other, _size_in(other, digits)))
 
 
 def _number_diff(before: str, after: str) -> NumberDiff:
