@@ -199,6 +199,11 @@ _MEASURE_AFTER = re.compile(
     rf"{_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
+# A measure word anywhere before the next number: the other text can tie it to the one
+# before ("five five, page reports" cleaned to "five five-page reports").
+_MEASURE_LATER = re.compile(
+    rf"\D*?\b(?:feet|{'|'.join(sorted(MEASURES))})s?\b", re.ASCII | re.IGNORECASE
+)
 _SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
 # `digitize` reads a bare "hundred" after a number across blanks only, so it gets a
 # blank for that hyphen, also after a decimal in words ("two point five-hundred").
@@ -806,8 +811,8 @@ def spoken_values(text: str) -> str:
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
 
 
-def _numeric_tokens(text: str, *, false_starts: bool = True, measures: bool = True) -> list[str]:
-    return _value_tokens(spoken_values(text), false_starts=false_starts, measures=measures)
+def _numeric_tokens(text: str, *, false_starts: bool = True) -> list[str]:
+    return _value_tokens(spoken_values(text), false_starts=false_starts)
 
 
 def _scale(token: str) -> int:
@@ -833,7 +838,9 @@ def _begins(start: str, value: str) -> bool:
     return value.startswith(start)
 
 
-def _value_tokens(digits: str, *, false_starts: bool = True, measures: bool = True) -> list[str]:
+def _value_tokens(
+    digits: str, *, false_starts: bool = True, measure: re.Pattern[str] | None = _MEASURE_AFTER
+) -> list[str]:
     tokens: list[str] = []
     previous_end = 0
     for match in _NUMERIC_TOKEN.finditer(digits):
@@ -845,7 +852,7 @@ def _value_tokens(digits: str, *, false_starts: bool = True, measures: bool = Tr
             bool(tokens)
             and tokens[-1] == token
             and _STUTTER_GAP.fullmatch(digits, previous_end, match.start()) is not None
-            and not (measures and _MEASURE_AFTER.match(digits, match.end()))
+            and (measure is None or measure.match(digits, match.end()) is None)
         )
         # A false start of the value said next ("86, 86,400") is a stutter of
         # its leading part: the longer value stands for both, but only when it
@@ -890,26 +897,34 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
+def _surplus(digits: str, other: str, *, false_starts: bool) -> Counter[str]:
+    """The copies of each value that `digits` carries and `other` lacks.
+
+    The two texts can part a repeat from its measure differently. Such a copy is a
+    surplus only where `other` lacks it with every repeat before a later measure kept.
+    """
+
+    def count(text: str, measure: re.Pattern[str] | None) -> Counter[str]:
+        return Counter(_value_tokens(text, false_starts=false_starts, measure=measure))
+
+    folded = count(digits, None) - count(other, _MEASURE_AFTER)
+    return folded | (count(digits, _MEASURE_AFTER) - count(other, _MEASURE_LATER))
+
+
 def _number_diff(before: str, after: str) -> NumberDiff:
-    spoken = Counter(_numeric_tokens(before))
-    written = Counter(_numeric_tokens(after))
+    said, kept = spoken_values(before), spoken_values(after)
+    spoken = Counter(_value_tokens(said))
+    written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
     # cleaned to "86, 86,400"), so a value is lost only when both sides read
     # alike say so: every false start folded, and none folded. Cleanup drops
     # false starts and writes none, so a value new with none folded is new.
-    said = Counter(_numeric_tokens(before, false_starts=False))
-    kept = Counter(_numeric_tokens(after, false_starts=False))
-    lost = (spoken - written) & (said - kept)
-    # Cleanup can tie a repeat to its measure that the speech parts from it ("five
-    # five, page reports" to "five five-page reports"). Such a copy is new only when
-    # the speech holds fewer in all, repeats included.
-    every = Counter(map(_normalize, _NUMERIC_TOKEN.findall(spoken_values(before))))
-    folded = Counter(_numeric_tokens(after, false_starts=False, measures=False))
-    new = (folded - said) | (kept - every)
+    lost = _surplus(said, kept, false_starts=True) & _surplus(said, kept, false_starts=False)
+    new = _surplus(kept, said, false_starts=False)
     return NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],
-        added=list((kept & new).elements()),
+        added=list((Counter(_value_tokens(kept, false_starts=False)) & new).elements()),
         checked=sum(spoken.values()),
     )
 

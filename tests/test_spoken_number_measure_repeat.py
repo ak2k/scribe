@@ -127,3 +127,21 @@ def test_readme_names_the_measures_a_count_is_kept_before() -> None:
         if verify_numbers(f"ten ten-{word} plans", f"10-{word} plans").reduced
     }
     assert known == set(_MEASURE_WORDS)
+
+
+def test_a_count_that_cleanup_keeps_apart_from_its_measure_is_not_reduced() -> None:
+    kept = [
+        ("five five, uh, page reports", "five five, page reports"),
+        ("five five uh page reports", "five five\npage reports"),
+        ("two two-year-old kids", "two, two years old kids"),
+        ("three three-foot boards", "three, three feet long boards"),
+        ("two thousand, two thousand-year-old trees", "2000, 2000 year old trees"),
+    ]
+    assert {row: diff for row in kept if (diff := verify_numbers(*row)).reduced} == {}
+
+
+def test_a_stutter_elsewhere_hides_no_lost_or_invented_count() -> None:
+    lost = verify_numbers("fifty fifty-page reports, split fifty fifty", "50-page reports, 50/50")
+    assert (lost.missing, lost.reduced, lost.added) == ([], ["50"], [])
+    new = verify_numbers("a fifty page report, split fifty fifty", "fifty 50-page reports, 50/50")
+    assert (new.missing, new.reduced, new.added) == ([], [], ["50"])
