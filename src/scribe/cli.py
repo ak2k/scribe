@@ -2876,7 +2876,8 @@ def disputes_command(
     counts them: fillers and repeats aside, a number written in words as one, a
     contraction as the words it stands for. A stretch where the transcript
     holds a filler is not listed, and words a later fill from the same
-    reference put in are listed only with the fill. Entries are
+    reference put in are listed only with the fill; after more than one
+    fill, so are the words any of them put in. Entries are
     ranked by band, then by time. A: words missing on one side, which is a
     reading 5 or more words shorter than the other as the pick counts them,
     fillers and repeats aside; a pick guarded or restored; a fill or

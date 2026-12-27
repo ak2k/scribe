@@ -1676,7 +1676,8 @@ def test_the_docs_and_the_header_say_how_a_stretch_is_counted_and_which_are_left
         "A stretch's words are counted as the pick counts them: fillers and repeats aside, "
         "a number written in words as one, a contraction as the words it stands for. A stretch "
         "where the transcript holds a filler is not listed, and words a later fill from the same "
-        "reference put in are listed only with the fill."
+        "reference put in are listed only with the fill; after more than one fill, so are the "
+        "words any of them put in."
     )
     assert counted in readme
     assert counted in described
@@ -1868,3 +1869,21 @@ def test_words_said_twice_in_a_stretch_are_told_apart_by_the_times_of_the_fill(
     )
 
     assert _stretches(filled) == left
+
+
+@pytest.mark.parametrize("second", ["fills-nothing", "fills-another-hole"])
+def test_a_second_fill_from_another_reference_leaves_the_first_ones_words_out(second: str) -> None:
+    talk = "we ship if possible I think so too then we go on with what they said and stop"
+    both = _timed(*talk.split())
+    said = [word for at, word in enumerate(both) if at not in {*range(4, 8), *range(13, 16)}]
+    picked = _picked(said, both)
+    picked.engine.params["pick_reference"] = "parakeet-mlx tdt-v3"
+    first = _parakeet([*both[:13], *both[16:]], "tdt-v3")
+    other = _parakeet(both if second == "fills-another-hole" else first.words, "tdt-v2")
+
+    once, _ = fill_holes(picked, first)
+    twice, _ = fill_holes(once, other)
+
+    assert twice.engine.params["fill_reference"] == "parakeet-mlx tdt-v2"
+    left = [] if second == "fills-another-hole" else [(13.0, 15.5, "what they said")]
+    assert _stretches(twice) == left

@@ -98,8 +98,9 @@ again. A stretch's words are counted as the pick counts them: fillers and
 repeats aside, a number written in words as one, a contraction as the words it
 stands for. A stretch where the transcript holds a filler is not listed, and
 words a later fill from the same reference put in are listed only with the
-fill. No recorded spot is left out; entries are ranked so the likeliest errors
-come first:
+fill; after more than one fill, so are the words any of them put in. No
+recorded spot is left out; entries are ranked so the likeliest errors come
+first:
 
 - A, words missing on one side: a reading 5 or more words shorter than the other as the pick counts them, fillers and repeats aside; a guarded or restored pick; a filled or unresolved span; a stretch of 3 or more words only the reference heard.
 - B, the pick was unsure or gave no answer.

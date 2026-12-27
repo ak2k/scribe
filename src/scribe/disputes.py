@@ -84,7 +84,8 @@ STRETCHES_COUNTED = (
     "A stretch's words are counted as the pick counts them: fillers and repeats aside, "
     "a number written in words as one, a contraction as the words it stands for. A stretch "
     "where the transcript holds a filler is not listed, and words a later fill from the same "
-    "reference put in are listed only with the fill."
+    "reference put in are listed only with the fill; after more than one fill, so are the words "
+    "any of them put in."
 )
 QUOTES = "Quotes are the words before cleanup; the reading copy may word them differently."
 FILL_TIMED = (
@@ -445,7 +446,8 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
         unresolved span. B: the pick unsure or failed. C: readings MANY_WORDS
         or more words apart. D: fewer. E: none, the readings differing only
         with the words around them. Every stretch in pick_unheard is in A too,
-        less the words a fill from the pick's reference put in.
+        less the words a fill from the pick's reference put in, or any fill once
+        an earlier one had put words in.
 
     Raises:
         InputValidationError: there is no pick_record, or it, pick_unheard, the
@@ -468,7 +470,10 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
         for index, span in enumerate(fills)
     ]
     # A fill run after the pick can put in words of a stretch, and its own entry quotes them.
-    put_in = runs if filler == reference else []
+    # The record names the last fill's reference and counts its words. Where the runs hold more,
+    # an earlier fill put some in, and its reference, the pick's or not, is not recorded.
+    earlier = counts is not None and sum(counts) != engine.params.get("fill_words", sum(counts))
+    put_in = runs if filler == reference or earlier else []
     entries += [
         _unheard(part, said, heard)
         for stretch in stretches or []
