@@ -1074,3 +1074,12 @@ def test_the_offset_applied_is_not_named_as_another_one(tmp_path: Path, given: s
     assert "merge again with --offset 1.12\n" in first.stderr
     assert "36 mic words dropped as bleed-1 copies, by run length 1/2/3+: 0/36/0" in again.stderr
     assert "merge again" not in again.stderr
+
+
+def test_a_lag_just_under_zero_is_named_without_a_minus_sign(tmp_path: Path) -> None:
+    mic, app_path = _far_pair(tmp_path, [-0.003] * 6)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", "3"])
+
+    assert "the mic repeats the app at offset +0.00 s" in result.stderr
+    assert "merge again with --offset 0.00\n" in result.stderr

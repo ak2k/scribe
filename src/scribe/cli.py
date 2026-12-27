@@ -2475,8 +2475,8 @@ def _report_merge(merged: Merged) -> None:
     ]
     if merged.skew is not None:
         lines.append(
-            f"the mic repeats the app at offset {merged.skew:+.2f} s, not the one applied, so "
-            f"the far side's words may stand as yours; merge again with --offset {merged.skew:.2f}"
+            f"the mic repeats the app at offset {merged.skew:+z.2f} s, not the one applied, so "
+            f"the far side's words may stand as yours; merge again with --offset {merged.skew:z.2f}"
         )
     _warn(*lines)
 
