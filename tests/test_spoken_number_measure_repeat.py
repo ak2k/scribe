@@ -335,3 +335,14 @@ def test_a_cut_between_chunks_parts_no_repeat_from_its_measure() -> None:
             diff = verify_numbers(text, strip_speaker_labels(cleaned, ["A"]))
             found = (diff.missing, diff.reduced, diff.added)
             assert (text, max_words, found) == (text, max_words, ([], [], []))
+
+
+def test_a_letter_or_name_after_the_measure_word_keeps_the_size() -> None:
+    nouns = ["year A-rated bonds", "day A/B tests", "year the-works plans", "page A and B forms"]
+    nouns += ["day The Hague trips", "mile of-road runs"]
+    lost = [(f"We sold five five {noun}.", f"We sold 5-{noun}.") for noun in nouns]
+    assert {row: verify_numbers(*row).reduced for row in lost} == {row: ["5"] for row in lost}
+    same = [(f"We sold five five {noun}.", f"We sold 5 5-{noun}.") for noun in nouns]
+    same += [("At five, five page a nurse.", "At 5 page a nurse.")]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}

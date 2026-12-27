@@ -191,13 +191,14 @@ _FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
 _NUMBER_AFTER = rf"{_MEASURE}{_SCALE_GAP}(?:\d++(?:[.,]\d+)*+|one\b)"
 # After a blank or a filler a measure word can also open a phrase of its own: it comes
 # twice ("5 year over year", "10 month to date"), or a determiner, a pronoun, a title,
-# "of" or "number" follows it ("6, page the doctor"). "US" and "IT" are no pronouns ("US
-# bonds"), "MS" is no title, and "a day a week" is a rate.
+# "of" or "number" follows it ("6, page the doctor"). A capital or a hyphen makes the word
+# a name or part of one ("US bonds", "A-rated bonds"), and "a day a week" is a rate.
 _OWN_PHRASE = (
     rf"(?P<period>{_MEASURE}){_SCALE_JOIN}(?:[a-z]+{_SCALE_JOIN}(?P=period)|to{_SCALE_JOIN}date)\b"
     rf"|{_MEASURE}{_SCALE_GAP}(?:(?:(?:numbers?|no\.?){_SCALE_GAP}|\#)(?:\d|one\b)"
-    rf"|(?:an?\b(?!{_SCALE_GAP}{_MEASURE})|(?:any|every|some)(?:one|body)?|the|this|that|these"
-    r"|those|each|my|your|his|her|its|our|their|me|him|them|you|dr|mrs?|of|(?-i:us|it|Ms))\b)"
+    rf"|(?-i:an?\b(?!{_SCALE_GAP}{_MEASURE})|(?:any|every|some)(?:one|body)?|the|this|that"
+    r"|these|those|each|my|your|his|her|its|our|their|me|him|them|us|it|you|[Dd]r|[Mm]rs?|Ms"
+    r"|of)\b(?![-\u2010\u2011/]\w))"
 )
 _FILLER = re.compile(rf"(?<![ \t,]){_FILLERS}", re.ASCII | re.IGNORECASE)
 # What follows a number that is the size in a measure ("10" in "10-year loans").
