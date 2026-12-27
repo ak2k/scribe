@@ -410,7 +410,7 @@ def _put_in(
     start, end, quote = stretch
     heard = quote.split()
     texts = [(text, word) for word in run for text in word.text.split()]
-    found: list[tuple[tuple[bool, int, int], dict[int, Word]]] = []
+    found: list[tuple[tuple[int, int, int, int], dict[int, Word]]] = []
     # Each place the run's first word can have, those before the stretch included.
     for at in range(1 - len(texts), stop):
         low, high = max(at, 0), min(at + len(texts), len(heard))
@@ -420,9 +420,11 @@ def _put_in(
         places = {low + index: word for index, (_, word) in enumerate(shared)}
         if not _timely(stretch, places):
             continue
-        # Of words said more than once, the run holds those that start the stretch when it does,
-        # or else the last: a fill leaves out the first copies of words the transcript has.
-        rank = (low == 0, len(shared), at)
+        # Of words said more than once, the run holds those that start or end the stretch when it
+        # does, or else those the fill's walk of the hole explains best, and the last of them: it
+        # leaves out the first copies of words the transcript has.
+        ends = (low == 0) + (high == len(heard))
+        rank = (ends, -_unexplained(stretch, places, run, own), len(shared), at)
         found.append((rank, places))
     if found:
         return max(found, key=lambda place: place[0])[1]

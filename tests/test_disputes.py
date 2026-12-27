@@ -2013,3 +2013,29 @@ def test_a_stretch_whose_words_an_earlier_fill_put_in_said_again_is_listed_whole
     assert filled.engine.params["fill_counts"] == json.dumps([count])
     assert recorded == json.dumps([list(whole)])
     assert _stretches(filled) == [whole]
+
+
+@pytest.mark.parametrize(
+    ("we", "left"),
+    [
+        pytest.param(3.0, "but send it back again", id="the-stretch-starts-in-the-hole"),
+        pytest.param(2.6, "but send it back again", id="its-first-word-is-at-the-holes-edge"),
+    ],
+)
+def test_words_said_twice_in_a_stretch_are_left_out_where_the_hole_the_fill_put_them_in_was(
+    we: float, left: str
+) -> None:
+    said = [*_timed("we", "ship", "now"), *_at(("then", 7.0, 7.5), ("leave", 8.0, 8.5))]
+    again = _timed("but", "send", "it", "back", "again", "then", "leave")
+    heard = [
+        *_timed("we", "go", "now"),
+        *_at(("we", we, 3.5), ("send", 4.0, 4.5), ("it", 5.0, 5.5), ("back", 6.0, 6.5)),
+        *_at(*((word.text, 7 + word.start / 4, 7.25 + word.start / 4) for word in again)),
+    ]
+
+    filled, _ = fill_holes(_picked(said, heard), _parakeet(heard))
+
+    whole = [we, 8.25, "we send it back but send it back again"]
+    assert filled.engine.params["pick_unheard"] == json.dumps([whole])
+    assert filled.engine.params["fill_ranges"] == "[[4.0, 6.5]]"
+    assert _stretches(filled) == [(6.5, 8.25, left)]
