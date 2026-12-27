@@ -113,3 +113,17 @@ def test_a_count_lost_before_a_filler_and_its_measure_is_reduced() -> None:
     ]
     diffs = {row: verify_numbers(*row) for row in same}
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+
+
+def test_readme_names_the_measures_a_count_is_kept_before() -> None:
+    *words, last = _MEASURE_WORDS
+    assert (
+        f"The measures it knows are {', '.join(words)} and {last}: in "
+        '"ten ten-minute calls" the repeat still counts once.'
+    ) in " ".join(_README.read_text(encoding="utf-8").split())
+    known = {
+        word
+        for word in (*_MEASURE_WORDS, "minute", "hour", "inch", "pound")
+        if verify_numbers(f"ten ten-{word} plans", f"10-{word} plans").reduced
+    }
+    assert known == set(_MEASURE_WORDS)
