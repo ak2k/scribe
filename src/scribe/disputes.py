@@ -23,7 +23,6 @@ import subprocess
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, replace
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, assert_never
 
@@ -347,31 +346,68 @@ def _unheard(stretch: _Stretch, said: str, heard: str) -> Dispute:
     )
 
 
-def _left_out(stretch: _Stretch, put_in: Sequence[Word]) -> list[_Stretch]:
-    """Return the parts of a stretch that hold no word a fill put in: all of it, if none did.
+def _put_in(stretch: _Stretch, run: Sequence[Word], stop: int) -> dict[int, Word]:
+    """Return the words of a stretch a fill's run put in, by place among its first `stop` words.
 
-    A part shorter than UNHEARD_WORDS is left out, as the pick leaves out such a stretch. The
-    record gives no word's time, so a part's times are bounded by the put-in words beside it.
+    The record times a stretch only as a whole. But a stretch and a run are each unbroken in
+    the reference, so they share every word up to an end of one, and the stretch's first word
+    starts, and its last ends, when it does. A run is broken only where the fill left out a
+    word the transcript has.
     """
     start, end, quote = stretch
     heard = quote.split()
-    held = [
-        (text, word)
-        for word in put_in
-        if start <= word.start and word.end <= end
-        for text in word.text.split()
-    ]
-    # Both are the reference's words in its order. The last block is empty, past both ends.
-    *blocks, _ = SequenceMatcher(
-        None, heard, [text for text, _ in held], autojunk=False
-    ).get_matching_blocks()
-    if not blocks:
+    texts = [(text, word) for word in run for text in word.text.split()]
+    found: list[tuple[tuple[int, int], dict[int, Word]]] = []
+    # Each place the run's first word can have, those before the stretch included.
+    for at in range(1 - len(texts), stop):
+        low, high = max(at, 0), min(at + len(texts), len(heard))
+        shared = texts[low - at : high - at]
+        if high > stop or [text for text, _ in shared] != heard[low:high]:
+            continue
+        first = shared[0][1].start
+        last = max(first, *(word.end for _, word in shared))
+        if first < start or last > end or (low == 0 and first != start):
+            continue
+        # A run put in before the pick can lie beside the stretch and hold its nearest word
+        # said again, so a run that goes on past the stretch shares some length of time with it.
+        partial = len(shared) < min(len(texts), len(heard))
+        if partial and (first == last or (low > 0 and last != end)):
+            continue
+        rank = (len(shared), -at)
+        found.append((rank, {low + index: word for index, (_, word) in enumerate(shared)}))
+    if found:
+        return max(found, key=lambda place: place[0])[1]
+    broken: dict[int, Word] = {}
+    for text, word in reversed(texts):
+        if start <= word.start and word.end <= end:
+            place = next((at for at in reversed(range(stop)) if heard[at] == text), None)
+            if place is None:
+                return {}
+            broken[place], stop = word, place
+    # One word alone can be the stretch's nearest said again, as above.
+    return broken if len(broken) > 1 else {}
+
+
+def _left_out(stretch: _Stretch, runs: Sequence[Sequence[Word]]) -> list[_Stretch]:
+    """Return the parts of a stretch that hold no word a fill's runs put in: all, if none did.
+
+    A part shorter than UNHEARD_WORDS is left out, as the pick leaves out such a stretch. A
+    part's times are bounded by the put-in words beside it.
+    """
+    start, end, quote = stretch
+    heard = quote.split()
+    put_in: dict[int, Word] = {}
+    for run in reversed(runs):
+        if run and run[0].start <= end and start <= max(word.end for word in run):
+            put_in |= _put_in(stretch, run, min(put_in, default=len(heard)))
+    if not put_in:
         return [stretch]
     parts: list[_Stretch] = []
     at, low = 0, start
-    for first, second, size in blocks:
-        parts.append((low, max(low, held[second][1].start), " ".join(heard[at:first])))
-        at, low = first + size, max(low, held[second + size - 1][1].end)
+    for place in sorted(put_in):
+        word = put_in[place]
+        parts.append((low, max(low, word.start), " ".join(heard[at:place])))
+        at, low = place + 1, max(low, word.end)
     parts.append((low, end, " ".join(heard[at:])))
     return [part for part in parts if len(normalized(part[2])) >= UNHEARD_WORDS]
 
@@ -429,7 +465,7 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
         for index, span in enumerate(fills)
     ]
     # A fill run after the pick can put in words of a stretch, and its own entry quotes them.
-    put_in = [word for run in runs for word in run] if filler == reference else []
+    put_in = runs if filler == reference else []
     entries += [
         _unheard(part, said, heard)
         for stretch in stretches or []

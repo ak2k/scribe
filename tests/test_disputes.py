@@ -1728,3 +1728,74 @@ def test_a_stretch_is_measured_in_words_as_the_pick_compares_them(
     picked = _picked([both[0], *both[-3:]], both)
 
     assert picked.engine.params["pick_unheard"] == json.dumps(recorded)
+
+
+def _parakeet(
+    words: Sequence[Word], model: str = "mlx-community/parakeet-tdt-0.6b-v3"
+) -> Transcript:
+    return Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx", model=model),
+        duration=None,
+        text="",
+        words=list(words),
+    )
+
+
+def _at(*timed: tuple[str, float, float]) -> list[Word]:
+    return [Word(text=text, start=start, end=end) for text, start, end in timed]
+
+
+def _stretches(transcript: Transcript) -> list[tuple[float, float, str]]:
+    found = find_disputes(transcript, Path("m.json")).entries
+    return [(entry.start, entry.end, entry.other) for entry in found if entry.kind == "unheard"]
+
+
+@pytest.mark.parametrize(
+    ("last", "after"),
+    [
+        pytest.param(
+            7.5,
+            [("then", 7.5, 7.5), ("start", 7.5, 7.5), ("with", 8.0, 8.5), ("sales", 9.0, 9.5)],
+            id="the-fill-starts-as-the-stretch-ends",
+        ),
+        pytest.param(
+            7.9,
+            [("then", 7.5, 7.5), ("start", 7.5, 7.6), ("with", 7.6, 8.5), ("sales", 9.0, 9.5)],
+            id="the-fill-starts-before-the-stretch-ends",
+        ),
+    ],
+)
+def test_a_stretch_beside_words_a_fill_put_in_before_the_pick_is_listed_whole(
+    last: float, after: list[tuple[str, float, float]]
+) -> None:
+    opening = _timed("when", "can", "we", "start", "then")
+    closing = _at(("again", 10.0, 10.5), ("on", 11.0, 11.5), ("monday", 12.0, 12.5))
+    missed = _at(("we", 5.0, 5.5), ("can", 6.0, 6.5), ("start", 7.0, last), *after)
+    heard = [*opening[:4], *missed, *closing]
+
+    filled, _ = fill_holes(_transcript(words=[*opening, *closing]), _parakeet(heard))
+    recorded = _picked(filled.words, heard).engine.params["pick_unheard"]
+    filled.engine.params["pick_unheard"] = recorded
+
+    assert filled.engine.params["fill_counts"] == "[3]"
+    assert recorded == json.dumps([[5.0, last, "we can start"]])
+    assert _stretches(filled) == [(5.0, last, "we can start")]
+
+
+def test_a_stretch_is_listed_without_the_words_of_a_fill_that_skipped_one_of_them() -> None:
+    quote = "so we all think that they should go home"
+    heard = [
+        word.model_copy(update={"start": word.start + 4, "end": word.end + 4})
+        for word in _timed(*quote.split())
+    ]
+    filled = _transcript(
+        words=[heard[at] for at in (3, 4, 6, 7)],
+        params={
+            "pick_unheard": json.dumps([[4.0, 12.5, quote]]),
+            "fill_ranges": "[[7.0, 11.5]]",
+            "fill_counts": "[4]",
+        },
+    )
+
+    assert _stretches(filled) == [(4.0, 7.0, "so we all")]
