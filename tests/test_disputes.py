@@ -1693,3 +1693,19 @@ def test_the_readme_says_how_a_transcript_picked_before_gets_its_stretches() -> 
         "so give it the one from before that pick, with `--sides-from` the picked one to reuse "
         "its picks, or run `scribe transcribe` again."
     ) in readme
+
+
+def test_a_stretch_the_reference_times_before_the_recording_is_listed_from_its_start() -> None:
+    talk = _timed("so", "nobody", "knew", "then", "we", "stopped")
+    early = [word.model_copy(update={"start": word.start - 0.25}) for word in talk]
+    before = [
+        word.model_copy(update={"start": word.start - 9.0, "end": word.end - 9.0})
+        for word in talk[:3]
+    ]
+
+    for heard, end in ((early, 2.5), ([*before, *talk[3:]], 0.0)):
+        picked = _picked(talk[3:], heard)
+
+        assert picked.engine.params["pick_unheard"] == json.dumps([[0.0, end, "so nobody knew"]])
+        (entry,) = find_disputes(picked, Path("m.json")).entries
+        assert (entry.start, entry.end, entry.other) == (0.0, end, "so nobody knew")

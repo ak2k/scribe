@@ -783,7 +783,7 @@ def unheard(
 
     Returns:
         Each stretch's start, end and words, in order; the end is no earlier than
-        the start.
+        the start, and neither is before 0.
 
     """
     aligned, _, _ = _aligned(transcript, reference)
@@ -810,7 +810,9 @@ def unheard(
         text = _joined(held)
         if len(normalized(text)) >= UNHEARD_WORDS:
             first = held[0].start
-            stretches.append((first, max(first, *(word.end for word in held)), text))
+            end = max(first, *(word.end for word in held))
+            # A recognizer can time a word before 0, and the record's readers refuse such a time.
+            stretches.append((max(0.0, first), max(0.0, end), text))
     return stretches
 
 
@@ -1453,7 +1455,7 @@ def assemble(
         so), then pick_record: each spot as [start, end, transcript words,
         reference words, side], its start and end the transcript words' own, then
         pick_unheard: each stretch `unheard` finds as [start, end, words], its
-        start and end the reference words' own.
+        start and end the reference words' own, from 0 on.
 
     Raises:
         InputValidationError: `transcript`'s own pick_diarized is not true or false.
