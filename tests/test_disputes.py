@@ -2108,3 +2108,34 @@ def test_words_said_twice_in_a_stretch_are_told_apart_by_how_the_fill_writes_the
     )
 
     assert _stretches(filled) == [(8.5, 12.5, "but send it now okay")]
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "recorded"),
+    [
+        pytest.param("5%", "5 uh percent of orders", [], id="before-it"),
+        pytest.param("5%", "5 uh per cent of orders", [], id="before-its-two-words"),
+        pytest.param("5%", "5 per uh cent of orders", [], id="between-its-two-words"),
+        pytest.param("5 %", "5 uh um per cent of orders", [], id="two-before-it"),
+        pytest.param(
+            "5%",
+            "5 uh per cent of all orders",
+            [[6.0, 8.5, "of all orders"]],
+            id="then-three-words",
+        ),
+        pytest.param(
+            "5%",
+            "5 uh per order of ten",
+            [[3.0, 7.5, "uh per order of ten"]],
+            id="before-another-word",
+        ),
+    ],
+)
+def test_a_filler_said_with_the_percent_the_transcript_has_adds_no_word_to_a_stretch(
+    said: str, heard: str, recorded: list[list[float | str]]
+) -> None:
+    talk = ("we shipped", "then we paused")
+
+    picked = _picked(*(_timed(*f"{talk[0]} {side} {talk[1]}".split()) for side in (said, heard)))
+
+    assert picked.engine.params["pick_unheard"] == json.dumps(recorded)

@@ -773,8 +773,15 @@ def _aligned(
     return aligned, said_as, heard_as
 
 
-def _percent(words: Sequence[Word]) -> bool:
-    return "".join(normalized(_joined(words))) == "percent"
+def _percent(words: Sequence[Word]) -> int:
+    """Return how many words from the first say "percent" or "per cent", fillers among them."""
+    for count in range(1, len(words) + 1):
+        said = "".join(normalized(_joined(words[:count])))
+        if said == "percent":
+            return count
+        if not "percent".startswith(said):
+            break
+    return 0
 
 
 def unheard(
@@ -807,8 +814,8 @@ def unheard(
         if run[0] not in taken:
             if before is not None and ("%" in transcript[before].text or before + 1 in signs):
                 # The transcript has the percent of the number before the run ("5%", "5 %"), so
-                # one the reference writes out is not unheard: "percent" or "per cent".
-                low += next((n for n in (1, 2) if _percent(reference[low : low + n])), 0)
+                # one the reference writes out is not unheard.
+                low += _percent(reference[low:high])
             else:
                 while low - 1 in loose:
                     low -= 1
