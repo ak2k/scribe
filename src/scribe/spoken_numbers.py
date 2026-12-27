@@ -170,7 +170,7 @@ _UNIT_WORDS = frozenset(
 )
 # A hyphen to one of these ties a number to its measure. A year can come before the
 # bare word ("the twenty twenty year end"), so only the hyphen ends a pair there.
-_MEASURES = frozenset({"day", "week", "month", "year", "page", "mile", "foot", "dollar"})
+MEASURES = frozenset({"day", "week", "month", "year", "page", "mile", "foot", "dollar"})
 # The worths a bill or a coin has; "twenty one-dollar bills" is no $21 bill.
 _WORTHS = frozenset({"one", "two", "five", "ten", "twenty", "fifty", "hundred"})
 _LAST_HOUR = 12
@@ -473,7 +473,7 @@ def _is_measured(text: str, words: list[_Word], index: int, end: int) -> bool:
     no_count = _at(words, index) == "one" and index > 0 and words[index - 1].text in _ARTICLES
     return (
         not no_count
-        and _at(words, end) in _MEASURES
+        and _at(words, end) in MEASURES
         and _hyphen_after(text, words, end - 1, unspaced=True)
         and _BLANKS_ONLY.fullmatch(text, words[index].end, words[index + 1].start) is not None
     )
