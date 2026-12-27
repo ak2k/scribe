@@ -136,6 +136,8 @@ def test_a_count_that_cleanup_keeps_apart_from_its_measure_is_not_reduced() -> N
         ("two two-year-old kids", "two, two years old kids"),
         ("three three-foot boards", "three, three feet long boards"),
         ("two thousand, two thousand-year-old trees", "2000, 2000 year old trees"),
+        # The last "five" is a false start of the 500, no lost count.
+        ("five five uh page reports, five, five hundred", "five five, page reports, 500"),
     ]
     assert {row: diff for row in kept if (diff := verify_numbers(*row)).reduced} == {}
 
