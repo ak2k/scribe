@@ -89,3 +89,27 @@ def test_a_repeat_before_a_bare_word_that_is_no_measure_is_a_stutter() -> None:
         ("five five day on call shifts", "5 day on call shifts", "5"),
     ]
     assert [verify_numbers(*row[:2]).reduced for row in lost] == [[row[2]] for row in lost]
+
+
+def test_a_count_lost_before_a_filler_and_its_measure_is_reduced() -> None:
+    fillers = ("um", "uh", "er", "like", "you know", "I mean", "uh, you know", "um um")
+    lost = [
+        ("We printed five five uh page reports.", "We printed five page reports."),
+        ("five five, uh, page reports", "5-page reports"),
+        *((f"five five {filler} page reports", "five page reports") for filler in fillers),
+        *((f"five five, {filler}, page reports", "five page reports") for filler in fillers),
+    ]
+    assert {row: verify_numbers(*row).reduced for row in lost} == {row: ["5"] for row in lost}
+    same = [
+        ("five five, uh, page reports", "five five-page reports"),
+        # Repeats that are still stutters: no measure follows the filler.
+        ("six, six, uh, page two", "6, page 2"),
+        ("six six, um, day one", "6, day one"),
+        ("in 2024, 2024, uh, year end results", "in 2024 year end results"),
+        ("in 2024 2024 uh year end results", "in 2024 year end results"),
+        ("up five, five, uh, year over year", "up 5 year over year"),
+        ("six, six, uh, people a day", "6 people a day"),
+        ("at six, six, page the doctor", "at 6, page the doctor"),
+    ]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}

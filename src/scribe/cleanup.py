@@ -184,12 +184,17 @@ _SPOKEN_SIGN = re.compile(
 _SUFFIXES = r"[kK]|M|B|bn"
 _SCALE_JOIN = rf"(?:{_SCALE_GAP}|[-\u2010\u2011])"
 _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
+# The fillers rule 2 of the prompt removes, less "sort of" and "kind of", which before
+# a measure word qualify it.
+_FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
 # What follows a number that is the size in a measure ("10" in "10-year loans"). A
 # blank ties the two less than a hyphen: before it 1900 to 2099 is a calendar year
 # ("2020 year end"), and the word after it can compare periods ("5 year over year",
-# "10 month to date").
+# "10 month to date"). A filler ties them as a blank does, but a word with a number
+# of its own after it is a reference ("6, uh, page 2").
 _MEASURE_AFTER = re.compile(
-    rf"(?<=\d)(?:[-\u2010\u2011]|(?<!\b(?:19|20)\d\d){_SCALE_GAP}"
+    rf"(?:(?<=\d)[-\u2010\u2011]|(?<!\b(?:19|20)\d\d)(?<!\b(?:19|20)\d\d,)"
+    rf"(?:(?<=\d){_SCALE_GAP}|{_FILLERS}(?!{_MEASURE}{_SCALE_GAP}(?:\d|one\b)))"
     rf"(?!(?P<period>{_MEASURE}){_SCALE_JOIN}(?:over|on|to){_SCALE_JOIN}(?:(?P=period)|date)\b))"
     rf"{_MEASURE}",
     re.ASCII | re.IGNORECASE,
