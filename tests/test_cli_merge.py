@@ -978,6 +978,16 @@ def test_a_steady_copy_short_of_a_floor_is_not_warned_of(
     assert "merge again" not in result.stderr
 
 
+def test_the_median_lag_is_named_though_short_runs_were_dropped(tmp_path: Path) -> None:
+    # 12 words dropped in runs of 2, half of the 24 repeated; the mean lag is 1.27.
+    turns = [*[(2, 0.0)] * 6, (8, 1.2), (8, 1.2), (8, 1.4)]
+    mic, app_path = _leaked_turns(tmp_path, turns)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert "merge again with --offset 1.20\n" in result.stderr
+
+
 def test_a_wrong_offset_given_is_warned_of_on_stderr_alone(tmp_path: Path) -> None:
     mic, app_path = _far_pair(tmp_path, [0.06] * 6)
     out = tmp_path / "merged.json"
