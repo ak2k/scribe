@@ -306,3 +306,12 @@ def test_a_count_lost_before_a_filler_and_two_measures_is_reduced() -> None:
     ]
     diffs = {row: verify_numbers(*row) for row in same}
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+
+
+def test_the_same_words_elsewhere_make_no_faithful_cleanup_an_added_count() -> None:
+    faithful = [
+        ("Turn the page. Five five, the, page reports.", "Turn the page. Five five-page reports."),
+        ("Uhm page two. Six six uhm page reports.", "Uhm page two. Six 6-page reports."),
+    ]
+    diffs = {row: verify_numbers(*row) for row in faithful}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}

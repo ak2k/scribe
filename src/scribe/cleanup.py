@@ -20,6 +20,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
+from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -931,20 +932,22 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
-def _size_in(other: str) -> Callable[[str, int], bool]:
-    """Whether a repeat can be the size in a measure once cleanup made one text the other.
+def _size_in(text: str, other: str) -> Callable[[str, int], bool]:
+    """Whether a repeat in `text` can be the size in a measure where the text is `other`.
 
-    A word right before the measure word that is there in `other` as well ("every day") is
-    one cleanup kept, so that measure word belongs to it and not to the repeat.
+    A word right before the measure word ("every day") keeps that word from the repeat,
+    unless cleanup took the two apart: `text` then has the pair more often than `other`.
     """
-    others = f" {' '.join(re.findall(r'\w+', _FILLER.sub(' ', other)))} ".lower()
+
+    def words(part: str) -> list[str]:
+        return re.findall(r"\w+", _FILLER.sub(" ", part).lower())
+
+    parted = Counter(pairwise(words(text))) - Counter(pairwise(words(other)))
 
     def is_size(digits: str, end: int) -> bool:
         later = _MEASURE_LATER.match(digits, end)
-        words = re.findall(r"\w+", _FILLER.sub(" ", later.group()).lower()) if later else []
-        return _is_size(digits, end) or (
-            bool(words) and (len(words) == 1 or f" {' '.join(words[-2:])} " not in others)
-        )
+        said = words(later.group()) if later else []
+        return _is_size(digits, end) or len(said) == 1 or tuple(said[-2:]) in parted
 
     return is_size
 
@@ -970,10 +973,10 @@ def _surplus(
     def once(_text: str, _end: int) -> bool:
         return False
 
-    possible = count(digits, _size_in(other))
+    possible = count(digits, _size_in(digits, other))
     folded = (count(digits, once) - count(other, once)) & (possible - count(other, twice))
     written = count(digits, _is_size) - count(other, _is_size)
-    return folded | (written & (possible - count(other, _size_in(digits))))
+    return folded | (written & (possible - count(other, _size_in(other, digits))))
 
 
 def _number_diff(before: str, after: str) -> NumberDiff:
