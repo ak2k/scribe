@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 from typer.testing import CliRunner
 
-from scribe.cli import app
+from scribe.cli import app, merge
 from scribe.outputs import prove_writable
 from scribe.schema import Engine, Source, Transcript, Word
 from scribe.tracks import merge_tracks
@@ -856,3 +856,158 @@ def test_fill_refuses_an_out_whose_folder_takes_no_new_file_before_filling(
     ), result.stderr
     assert result.stdout == ""
     assert out.read_text(encoding="utf-8") == "previous\n"
+
+
+# Six far-side turns of eight words, no word said twice: (turn's start, its words).
+_FAR_TURNS = [
+    (20.0 * turn, [f"{chr(97 + turn)}{chr(97 + at)}word" for at in range(8)]) for turn in range(6)
+]
+
+
+def _far_pair(tmp_path: Path, lags: list[float]) -> tuple[Path, Path]:
+    """A call whose mic holds a reply to each far-side turn, and that turn's words `lags` late."""
+    far = [(text, at + 0.4 * n) for at, said in _FAR_TURNS for n, text in enumerate(said)]
+    leaked = [
+        (text, at + lag + 0.4 * n)
+        for (at, said), lag in zip(_FAR_TURNS, lags, strict=False)
+        for n, text in enumerate(said)
+    ]
+    replies = [(f"reply{chr(97 + turn)}", at + 12.0) for turn, (at, _) in enumerate(_FAR_TURNS)]
+    mic_said = sorted([*leaked, *replies], key=lambda said: said[1])
+    mic = _write(tmp_path / "call.mic.transcript.json", *mic_said, duration=130.0)
+    return mic, _write(tmp_path / "call.app.json", *far, duration=130.0)
+
+
+@pytest.mark.parametrize("lag", [1.2, -0.8, 0.5, 2.1, -2.1])
+def test_a_mic_that_repeats_the_app_at_another_offset_is_warned_of(
+    tmp_path: Path, lag: float
+) -> None:
+    mic, app_path = _far_pair(tmp_path, [lag] * 6)
+    out = tmp_path / "merged.json"
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 0, result.output
+    # Reported, not acted on: every word stays, and the offset applied is the one given.
+    assert "54 of 54 mic words; 0 mic words dropped" in result.stderr
+    assert Transcript.load(out).engine.params["merge_offset_s"] == 0.0
+    assert f"merge again with --offset {lag:.2f}\n" in result.stderr
+
+    again = runner.invoke(
+        app, ["merge", str(mic), str(app_path), "--offset", f"{lag:.2f}", "--out", str(out)]
+    )
+
+    assert "6 of 54 mic words; 48 mic words dropped" in again.stderr
+    assert "merge again" not in again.stderr
+
+
+@pytest.mark.parametrize(
+    "lags",
+    [
+        pytest.param([], id="no-leak"),
+        pytest.param([0.06] * 6, id="leak-inside-the-window"),
+        pytest.param([1.2, 1.2], id="two-turns-repeated-back"),
+        pytest.param([0.5, 0.9, 1.3, 1.7, 3.0, 4.0], id="repeats-each-with-its-own-delay"),
+        pytest.param([2.4] * 6, id="past-the-offsets-tried"),
+    ],
+)
+def test_a_mic_with_no_steady_copy_of_the_app_is_not_warned_of(
+    tmp_path: Path, lags: list[float]
+) -> None:
+    mic, app_path = _far_pair(tmp_path, lags)
+    out = tmp_path / "merged.json"
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert "merge again" not in result.stderr
+
+
+def _leaked_turns(tmp_path: Path, turns: list[tuple[int, float]]) -> tuple[Path, Path]:
+    """A call of one far-side turn per (words, lag), each heard by the mic `lag` late."""
+    far: list[tuple[str, float]] = []
+    mic_said: list[tuple[str, float]] = []
+    for turn, (count, lag) in enumerate(turns):
+        for n in range(count):
+            text, at = f"{chr(97 + turn)}{chr(97 + n)}word", 20.0 * turn + 0.4 * n
+            far.append((text, at))
+            mic_said.append((text, at + lag))
+        mic_said.append((f"reply{chr(97 + turn)}", 20.0 * turn + 12.0))
+    mic = _write(tmp_path / "call.mic.transcript.json", *mic_said, duration=210.0)
+    return mic, _write(tmp_path / "call.app.json", *far, duration=210.0)
+
+
+@pytest.mark.parametrize(
+    ("turns", "named"),
+    [
+        pytest.param([(7, 1.2), (7, 1.2), (6, 1.2)], "1.20", id="20-words-in-3-runs"),
+        pytest.param([(8, 0.0), *[(8, 1.2)] * 3], "1.20", id="over-twice-what-was-dropped"),
+        pytest.param([*[(8, -0.8)] * 3, *[(8, 1.2)] * 4], "1.20", id="most-words-tried-last"),
+        pytest.param([*[(8, -0.8)] * 4, *[(8, 1.2)] * 3], "-0.80", id="most-words-tried-first"),
+        pytest.param([*[(8, 1.2)] * 3, *[(8, -0.8)] * 3], "-0.80", id="tie-first-tried"),
+    ],
+)
+def test_a_steady_copy_that_meets_every_floor_is_warned_of(
+    tmp_path: Path, turns: list[tuple[int, float]], named: str
+) -> None:
+    mic, app_path = _leaked_turns(tmp_path, turns)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert result.exit_code == 0, result.output
+    assert f"merge again with --offset {named}\n" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        pytest.param([(6, 1.2)] * 3, id="18-words-in-3-runs"),
+        pytest.param([(12, 1.2)] * 2, id="24-words-in-2-runs"),
+        pytest.param([(2, 1.2)] * 10, id="20-words-in-runs-of-2"),
+        pytest.param([*[(8, 0.0)] * 2, *[(8, 1.2)] * 3], id="not-twice-what-was-dropped"),
+    ],
+)
+def test_a_steady_copy_short_of_a_floor_is_not_warned_of(
+    tmp_path: Path, turns: list[tuple[int, float]]
+) -> None:
+    mic, app_path = _leaked_turns(tmp_path, turns)
+
+    result = runner.invoke(app, ["merge", str(mic), str(app_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "merge again" not in result.stderr
+
+
+def test_a_wrong_offset_given_is_warned_of_on_stderr_alone(tmp_path: Path) -> None:
+    mic, app_path = _far_pair(tmp_path, [0.06] * 6)
+    out = tmp_path / "merged.json"
+    runner.invoke(app, ["merge", str(mic), str(app_path), "--out", str(out)])
+    unwarned = Transcript.load(out).engine.params
+
+    # Offsets tried around 3 s would miss 0.06 s: the ones tried are counted from zero.
+    result = runner.invoke(
+        app, ["merge", str(mic), str(app_path), "--offset", "3", "--out", str(out)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr.splitlines()[1:] == [
+        "scribe: the mic repeats the app at offset +0.06 s, not the one applied, so the far "
+        "side's words may stand as yours; merge again with --offset 0.06"
+    ]
+    assert Transcript.load(out).engine.params.keys() == unwarned.keys()
+
+
+def test_the_readme_and_the_help_say_another_offset_is_reported_and_not_applied() -> None:
+    readme = " ".join((FIXTURES.parents[1] / "README.md").read_text().split())
+    help_text = " ".join((merge.__doc__ or "").split())
+
+    assert (
+        "When the microphone's words repeat the call app's at a steady offset other than the "
+        "one applied, `merge` prints a second line naming that offset and does not apply it."
+    ) in readme
+    assert (
+        "When MIC words repeat APP words at a steady offset other than the one applied, "
+        "a second stderr line names it; merge does not apply it."
+    ) in help_text
+    assert "The offset applied is never measured from the words" in help_text
+    assert "stderr has one summary line" in help_text
