@@ -937,8 +937,8 @@ def _leaked_turns(tmp_path: Path, turns: list[tuple[int, float]]) -> tuple[Path,
             far.append((text, at))
             mic_said.append((text, at + lag))
         mic_said.append((f"reply{chr(97 + turn)}", 20.0 * turn + 12.0))
-    mic = _write(tmp_path / "call.mic.transcript.json", *mic_said, duration=210.0)
-    return mic, _write(tmp_path / "call.app.json", *far, duration=210.0)
+    mic = _write(tmp_path / "call.mic.transcript.json", *mic_said, duration=330.0)
+    return mic, _write(tmp_path / "call.app.json", *far, duration=330.0)
 
 
 @pytest.mark.parametrize(
@@ -983,8 +983,8 @@ def test_a_steady_copy_short_of_a_floor_is_not_warned_of(
 
 
 def test_the_median_lag_is_named_though_short_runs_were_dropped(tmp_path: Path) -> None:
-    # 12 words dropped in runs of 2, half of the 24 repeated; the mean lag is 1.27.
-    turns = [*[(2, 0.0)] * 6, (8, 1.2), (8, 1.2), (8, 1.4)]
+    # 26 words dropped in runs of 2, more than the 24 repeated; the mean lag is 1.27.
+    turns = [*[(2, 0.0)] * 13, (8, 1.2), (8, 1.2), (8, 1.4)]
     mic, app_path = _leaked_turns(tmp_path, turns)
 
     result = runner.invoke(app, ["merge", str(mic), str(app_path)])
@@ -1092,12 +1092,16 @@ def _far_pair_by_word(tmp_path: Path, lags: list[float]) -> tuple[Path, Path]:
     return mic, _write(tmp_path / "call.app.json", *far, duration=130.0)
 
 
-@pytest.mark.parametrize("given", ["1.12", "1.124", "1.13"])
-def test_the_offset_applied_is_not_named_as_another_one(tmp_path: Path, given: str) -> None:
-    # Every third word is 0.3 s later than the two before it: the median lag is 1.12, and merging
-    # at each of these drops the same runs of 2, which do not count for the offset applied.
-    lags = [1.12, 1.12, 1.42, 1.12, 1.12, 1.42, 1.12, 1.12] * 6
-    mic, app_path = _far_pair_by_word(tmp_path, lags)
+@pytest.mark.parametrize(
+    ("given", "lag", "third"),
+    [("1.12", 1.12, 1.42), ("1.124", 1.12, 1.42), ("1.13", 1.12, 1.42), ("1.12", 1.124, 1.372)],
+)
+def test_the_offset_applied_is_not_named_as_another_one(
+    tmp_path: Path, given: str, lag: float, third: float
+) -> None:
+    # Every third word is later than the two before it: `lag` is the median, named as 1.12, and
+    # merging at `given` drops only runs of 2, which do not count for the offset applied.
+    mic, app_path = _far_pair_by_word(tmp_path, [lag, lag, third, lag, lag, third, lag, lag] * 6)
 
     first = runner.invoke(app, ["merge", str(mic), str(app_path)])
     again = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", given])
