@@ -1709,3 +1709,22 @@ def test_a_stretch_the_reference_times_before_the_recording_is_listed_from_its_s
         assert picked.engine.params["pick_unheard"] == json.dumps([[0.0, end, "so nobody knew"]])
         (entry,) = find_disputes(picked, Path("m.json")).entries
         assert (entry.start, entry.end, entry.other) == (0.0, end, "so nobody knew")
+
+
+@pytest.mark.parametrize(
+    ("dropped", "recorded"),
+    [
+        pytest.param("it's fine", [[1.0, 2.5, "it's fine"]], id="a-contraction-as-its-words"),
+        pytest.param("I uh agree", [], id="a-filler-as-none"),
+        pytest.param("no no no", [], id="a-repeat-once"),
+        pytest.param("one hundred twenty", [], id="a-number-as-one"),
+    ],
+)
+def test_a_stretch_is_measured_in_words_as_the_pick_compares_them(
+    dropped: str, recorded: list[list[float | str]]
+) -> None:
+    both = _timed("okay", *dropped.split(), "then", "we", "stopped")
+
+    picked = _picked([both[0], *both[-3:]], both)
+
+    assert picked.engine.params["pick_unheard"] == json.dumps(recorded)
