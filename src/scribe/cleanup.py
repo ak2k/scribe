@@ -229,7 +229,7 @@ _TIE = re.compile(
 # number before ("five five, page reports" cleaned to "five five-page reports").
 _MEASURE_LATER = re.compile(rf"(?:(?!\n\s*\n)\D)*?\b{_ANY_MEASURE}", re.ASCII | re.IGNORECASE)
 # The end of a calendar year said twice, and the word that goes with a year across a
-# blank ("2020 year end"). "2,000" and "2000 year old" hold no year.
+# blank ("2020 year end"). "2,000" and "2020 year old" hold no year.
 _YEAR_TWICE = re.compile(
     rf"(?P<when>\b(?:in|since|by|during|until|till|from|after|before|through){_SCALE_GAP}"
     rf"(?:[a-z]+{_SCALE_GAP})?)?"
@@ -240,6 +240,10 @@ _YEARS_SHOWN = 48
 _CALENDAR_WORD = re.compile(
     rf"(?:{_SCALE_GAP}|{_FILLERS})(?:day|week|month|year)\b(?!{_SCALE_JOIN}old\b)",
     re.ASCII | re.IGNORECASE,
+)
+# The one phrase in which "two thousand" said twice is a year: anywhere else it is a count.
+_PERIOD_END = re.compile(
+    rf"(?:{_SCALE_GAP}|{_FILLERS})(?:month|year){_SCALE_JOIN}end\b", re.ASCII | re.IGNORECASE
 )
 _SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
 # `digitize` reads a bare "hundred" after a number across blanks only, so it gets a
@@ -883,7 +887,11 @@ def _is_size(digits: str, end: int) -> bool:
         return False
     # A blank ties a number less than a hyphen: the repeat can be a calendar year.
     year = _YEAR_TWICE.search(digits, max(0, end - _YEARS_SHOWN), end)
-    return year is None or (year["when"] is None and _CALENDAR_WORD.match(digits, end) is None)
+    if year is None:
+        return True
+    if year["year"].endswith("00"):
+        return _PERIOD_END.match(digits, end) is None
+    return year["when"] is None and _CALENDAR_WORD.match(digits, end) is None
 
 
 def _never_size(_digits: str, _end: int) -> bool:
@@ -983,13 +991,17 @@ def _tie_sizes(digits: str, other: str) -> str:
     return _SIZE_AFTER.sub(tie, digits)
 
 
-def _ties(digits: str) -> Counter[tuple[str, str]]:
-    """How often each value stands before each measure word, less every stutter."""
+def _ties(digits: str, *, hyphen: bool = False) -> Counter[tuple[str, str]]:
+    """How often each value stands before each measure word, less every stutter.
+
+    With `hyphen`, only where a hyphen joins the two.
+    """
     return Counter(
         (number.value, _measure(tie))
         for number in _numbers(digits)
         if (tie := _TIE.match(digits, number.end)) is not None
         and (not number.repeats or _is_size(digits, number.end))
+        and not (hyphen and digits[number.end] not in "-\u2010\u2011")
     )
 
 
@@ -998,24 +1010,31 @@ def _measure(match: re.Match[str]) -> str:
     return "foot" if word == "feet" else word
 
 
-def _measures_later(digits: str, end: int) -> Iterator[str]:
+def _measures_later(digits: str, end: int, *, hyphen: bool = False) -> Iterator[str]:
+    if hyphen:
+        tie = _TIE.match(digits, end)
+        yield from [_measure(tie)] if tie else []
+        return
     while (later := _MEASURE_LATER.match(digits, end)) is not None:
         yield _measure(later)
         end = later.end()
 
 
-def _size_in(text: str, other: str) -> Callable[[str, int], bool]:
+def _size_in(text: str, other: str, *, hyphen: bool = False) -> Callable[[str, int], bool]:
     """Whether a repeat in `text` can be the size in a measure where the text is `other`.
 
     It can where `other` ties its value to a measure word that follows it here. Each tie
     that `other` has more than `text` stands for one repeat, so a stutter elsewhere gets none.
+    With `hyphen`, the word comes next here and `other` has the hyphen: the repeat then is
+    a size, also where the words alone read as a year ("2020 2020 page binders").
     """
-    left = _ties(other) - _ties(text)
+    left = _ties(other, hyphen=hyphen) - _ties(text)
     sizes: set[int] = set()
     for number in _numbers(text):
         if not number.repeats:
             continue
-        ties = ((number.value, measure) for measure in _measures_later(text, number.end))
+        later = _measures_later(text, number.end, hyphen=hyphen)
+        ties = ((number.value, measure) for measure in later)
         if _is_size(text, number.end):
             sizes.add(number.end)
         elif (tie := next((tie for tie in ties if left[tie] > 0), None)) is not None:
@@ -1050,7 +1069,9 @@ def _surplus(
     folded = (count(digits, _never_size) - count(other, _never_size)) & (
         possible - count(other, twice)
     )
-    written = count(digits, _is_size) - count(other, _is_size)
+    written = count(digits, _size_in(digits, other, hyphen=True)) - count(
+        other, _size_in(other, digits, hyphen=True)
+    )
     return folded | (written & (possible - count(other, _size_in(other, digits))))
 
 

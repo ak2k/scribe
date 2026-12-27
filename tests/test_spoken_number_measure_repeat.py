@@ -412,3 +412,32 @@ def test_a_stutter_before_a_reference_hides_no_invented_count_of_another_turn() 
     two = "We need five five, page reports. At five, five, page Kim."
     assert verify_numbers(two, "We need 5 5-page reports. At 5, page Kim.").added == []
     assert verify_numbers(two, "We need 5 5-page reports. At 5, page Kim. Send 5.").added == ["5"]
+
+
+def test_a_count_of_two_thousand_is_no_calendar_year() -> None:
+    lost = {
+        (f"{start} {pair} {noun}.", f"{start} {size}{join}{noun}."): size
+        for pair, size in (
+            ("two thousand two thousand", "2000"),
+            ("nineteen hundred, nineteen hundred", "1900"),
+        )
+        for start in ("They fit in", "We sold", "After")
+        for noun in ("page binders", "day passes", "year leases", "mile trips", "month plans")
+        for join in "- "
+    }
+    # The hyphen that cleanup writes tells a size in the range of years from a year.
+    lost["They fit in 2020 2020 page binders.", "They fit in 2020-page binders."] = "2020"
+    lost["We sold 1950, 1950, uh, day passes.", "We sold 1950-day passes."] = "1950"
+    lost["since 2020 2020 year old trees", "since 2020-year-old trees"] = "2020"
+    assert {row: verify_numbers(*row).reduced for row in lost} == {
+        row: [size] for row, size in lost.items()
+    }
+    stutters = [
+        ("by the two thousand, two thousand year end", "by the 2000 year end"),
+        ("our 2024, 2024 year plan", "our 2024 year plan"),
+        ("in 2020, 2020 page views; a 2020 page book", "in 2020 page views; a 2020-page book"),
+    ]
+    diffs = {row: verify_numbers(*row) for row in stutters}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+    invented = "in 2020, 2020 page views", "in 2020 page views. A 2020-page book is due."
+    assert verify_numbers(*invented).added == ["2020"]
