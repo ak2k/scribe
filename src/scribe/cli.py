@@ -2396,9 +2396,11 @@ def merge(
     --me, unless it is the far side leaking into the microphone: a MIC word
     goes when an APP word of the same text, not already answering for
     another, starts within 0.25 s of it once --offset is taken off (rule
-    bleed-1). The offset is never measured from the words: stems recorded
-    together sit well inside 0.25 s, so the default 0 fits them, and stems
-    from elsewhere need their offset given. Nothing is retimed. The result
+    bleed-1). The offset applied is never measured from the words: stems
+    recorded together sit well inside 0.25 s, so the default 0 fits them, and
+    stems from elsewhere need their offset given. When MIC words repeat APP
+    words at a steady offset other than the one applied, a second stderr line
+    names it; merge does not apply it. Nothing is retimed. The result
     keeps each input's fill ranges that still hold its words, apart, for
     `cleanup --curated`, but not their pick records: each input's own
     disputes list stays the place to read those.
@@ -2407,7 +2409,7 @@ def merge(
     line before the summary names the wordless side. That side was muted or
     missed by the recording, as when the call app's audio was not captured.
 
-    stdout is the path written; stderr is one summary line, naming the offset
+    stdout is the path written; stderr has one summary line, naming the offset
     applied. Exit 2, before anything is written: an --offset that is not a
     finite number; a --me that reads like a speaker label; an input that is
     unreadable, not a transcript, merged already or without a duration; MIC
@@ -2470,6 +2472,11 @@ def _report_merge(merged: Merged) -> None:
         f"words; {len(merged.dropped)} mic words dropped as {BLEED_RULE} copies, by run length "
         f"1/2/3+: {runs}; offset {merged.offset:+.3f} s, from --offset"
     )
+    if merged.skew is not None:
+        _warn(
+            f"the mic repeats the app at offset {merged.skew:+.2f} s, not the one applied, so "
+            f"the far side's words may stand as yours; merge again with --offset {merged.skew:.2f}"
+        )
 
 
 def _report_fill(fill: Fill) -> None:

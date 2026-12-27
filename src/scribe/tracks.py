@@ -11,6 +11,7 @@ from __future__ import annotations
 import bisect
 import heapq
 import json
+import statistics
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import groupby
@@ -32,6 +33,11 @@ BLEED_RULE = "bleed-1"
 BLEED_WINDOW_S = 0.25
 # Two stems of one call differ in length by their start and stop skew, not by seconds.
 MAX_SKEW_S = 2.0
+# Another offset is reported only past these floors: someone repeating the far side back makes
+# one run at a delay of its own, while skewed stems make many runs at one delay.
+SKEW_RUN = 3
+SKEW_MIN_WORDS = 20  # DIVERGE: chosen, not measured on a real skewed pair
+SKEW_MIN_RUNS = 3  # DIVERGE: chosen, not measured on a real skewed pair
 DEFAULT_ME = "Me"
 # A merged transcript's track indexes, in the order `tracks` lists them.
 MIC, APP = 0, 1
@@ -61,11 +67,15 @@ class Dropped:
 
 @dataclass(frozen=True)
 class Merged:
-    """The merged transcript, the offset applied, and the mic words dropped."""
+    """The merged transcript, the offset applied, the mic words dropped, and any other offset seen.
+
+    `skew` is an offset the mic repeats the app at that is not the one applied; reported only.
+    """
 
     transcript: Transcript
     offset: float
     dropped: tuple[Dropped, ...]
+    skew: float | None = None
 
 
 def _sorted(words: Sequence[Word]) -> tuple[list[Word], list[int], int]:
@@ -120,6 +130,31 @@ def count_runs(dropped: Sequence[Dropped]) -> tuple[int, int, int]:
     lengths = [drop.run for drop in dropped]
     alone, paired = lengths.count(1), lengths.count(2)
     return alone, paired, len(lengths) - alone - paired
+
+
+def _skew(mic: Sequence[Word], app: Sequence[Word], *, applied: int) -> float | None:
+    """How much later the mic repeats the app's words, at the offset tried that pairs the most.
+
+    None unless an offset tried is past the floors and pairs more than twice `applied`, the
+    words the offset applied dropped in runs of SKEW_RUN or more. Both lists must be in start
+    order.
+    """
+    steps = round(MAX_SKEW_S / BLEED_WINDOW_S)
+    lags: list[float] = []
+    for step in range(-steps, steps + 1):
+        pairs = _pairs(mic, app, shift=step * BLEED_WINDOW_S, window=BLEED_WINDOW_S)
+        copies = sorted(pairs)
+        held = [at for at, run in zip(copies, _runs(copies), strict=True) if run >= SKEW_RUN]
+        # Within a run the index and the position rise together; a gap changes their difference.
+        runs = len({at - position for position, at in enumerate(held)})
+        if (
+            len(held) >= SKEW_MIN_WORDS
+            and runs >= SKEW_MIN_RUNS
+            and len(held) > 2 * applied
+            and len(held) > len(lags)
+        ):
+            lags = [mic[at].start - app[pairs[at]].start for at in held]
+    return statistics.median(lags) if lags else None
 
 
 def _union(mic: TrackFile, app: TrackFile, key: str) -> str | None:
@@ -230,4 +265,5 @@ def merge_tracks(
             Track(role="app", source=app.transcript.source, transcript_sha256=app.sha256),
         ],
     )
-    return Merged(transcript, offset, dropped)
+    skew = _skew(mic_words, app_words, applied=longer)
+    return Merged(transcript, offset, dropped, skew)
