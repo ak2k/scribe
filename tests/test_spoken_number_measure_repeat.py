@@ -508,3 +508,17 @@ def test_a_kept_count_and_a_stutter_before_two_measures_report_nothing() -> None
     # The count is still listed when cleanup drops it.
     lost = [(f"{count[0]} {said}", f"We sold 5-year 2024 bonds. {kept}") for said, kept in stutters]
     assert {row: verify_numbers(*row).reduced for row in lost} == {row: ["5"] for row in lost}
+
+
+def test_a_hyphen_added_to_a_single_number_makes_no_stutter_elsewhere_a_size() -> None:
+    same = [
+        ("A five year 2024 bond. At five, five years in.", "A 5-year 2024 bond. At 5 years in."),
+        ("Six, six day two. A six day 24/7 pass.", "6, day 2. A 6-day 24/7 pass."),
+        ("A six day 24/7 pass. Six, six, uh, day two.", "A 6-day 24/7 pass. 6, day 2."),
+        ("A five page the-works memo. Five, five pages.", "A 5-page the-works memo. 5 pages."),
+        ("A five uh year 2024 bond. At five, five years in.", "A 5-year 2024 bond. At 5 years in."),
+        # The hyphen that cleanup drops shows no new size either.
+        ("A five-year 2024 bond. At five, five years in.", "A 5 year 2024 bond. At 5, 5 years in."),
+    ]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}

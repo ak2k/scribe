@@ -982,7 +982,9 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
-def _ties(digits: str, *, hyphen: bool = False) -> Counter[tuple[str, str]]:
+def _ties(
+    digits: str, *, hyphen: bool = False, pattern: re.Pattern[str] = _TIE
+) -> Counter[tuple[str, str]]:
     """How often each value stands before each measure word, less every stutter.
 
     With `hyphen`, only where a hyphen joins the two.
@@ -990,7 +992,7 @@ def _ties(digits: str, *, hyphen: bool = False) -> Counter[tuple[str, str]]:
     return Counter(
         (number.value, _measure(tie))
         for number in _numbers(digits)
-        if (tie := _TIE.match(digits, number.end)) is not None
+        if (tie := pattern.match(digits, number.end)) is not None
         and (not number.repeats or _is_size(digits, number.end))
         and not (hyphen and digits[number.end] not in "-\u2010\u2011")
     )
@@ -1017,7 +1019,9 @@ def _size_in(text: str, other: str, *, hyphen: bool = False) -> Callable[[str, i
     With `hyphen`, the word comes next here and `other` has the hyphen: the repeat then is
     a size, also where the words alone read as a year ("2020 2020 page binders").
     """
-    left = _ties(other, hyphen=hyphen) - _ties(text)
+    # A hyphen can also join a number that is no repeat to its word, whatever follows the two.
+    written = _ties(text, pattern=_MEASURE_NEXT if hyphen else _TIE)
+    left = _ties(other, hyphen=hyphen) - written
     sizes: set[int] = set()
     for number in _numbers(text):
         if not number.repeats:
