@@ -1683,3 +1683,13 @@ def test_the_docs_and_the_header_say_how_a_stretch_is_counted_and_which_are_left
     assert counted in header
     older = render_disputes(find_disputes(_transcript(), Path("m.json")))
     assert "A stretch's words" not in older
+
+
+def test_the_readme_says_how_a_transcript_picked_before_gets_its_stretches() -> None:
+    readme = " ".join((Path(__file__).parents[1] / "README.md").read_text().split())
+
+    assert (
+        "gets them when it is picked again. `scribe pick` refuses a transcript picked before, "
+        "so give it the one from before that pick, with `--sides-from` the picked one to reuse "
+        "its picks, or run `scribe transcribe` again."
+    ) in readme
