@@ -24,7 +24,7 @@ from scribe.schema import Engine, Source, Track, Transcript, Word
 from scribe.vote import word_key
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
     from pathlib import Path
 
 BLEED_RULE = "bleed-1"
@@ -132,15 +132,18 @@ def count_runs(dropped: Sequence[Dropped]) -> tuple[int, int, int]:
     return alone, paired, len(lengths) - alone - paired
 
 
-def _skew(mic: Sequence[Word], app: Sequence[Word], *, applied: int) -> float | None:
+def _skew(
+    mic: Sequence[Word], app: Sequence[Word], *, applied: int, dropped: Collection[int]
+) -> float | None:
     """How much later the mic repeats the app's words, at the offset tried that pairs the most.
 
-    None unless an offset tried is past the floors and pairs more than twice `applied`, the
-    words the offset applied dropped in runs of SKEW_RUN or more. Both lists must be in start
-    order.
+    An offset tried counts when it is past the floors, pairs more than twice `applied`, the
+    words the offset applied dropped in runs of SKEW_RUN or more, and gives a lag that drops a
+    mic word not in `dropped`, the indexes the offset applied dropped. None when none counts.
+    Both lists must be in start order.
     """
     steps = round(MAX_SKEW_S / BLEED_WINDOW_S)
-    lags: list[float] = []
+    most, skew = 0, None
     for step in range(-steps, steps + 1):
         pairs = _pairs(mic, app, shift=step * BLEED_WINDOW_S, window=BLEED_WINDOW_S)
         copies = sorted(pairs)
@@ -151,10 +154,14 @@ def _skew(mic: Sequence[Word], app: Sequence[Word], *, applied: int) -> float | 
             len(held) >= SKEW_MIN_WORDS
             and runs >= SKEW_MIN_RUNS
             and len(held) > 2 * applied
-            and len(held) > len(lags)
+            and len(held) > most
         ):
-            lags = [mic[at].start - app[pairs[at]].start for at in held]
-    return statistics.median(lags) if lags else None
+            lag = statistics.median(mic[at].start - app[pairs[at]].start for at in held)
+            # Merged again at as it is named, to two decimals.
+            again = _pairs(mic, app, shift=round(lag, 2), window=BLEED_WINDOW_S)
+            if not again.keys() <= set(dropped):
+                most, skew = len(held), lag
+    return skew
 
 
 def _union(mic: TrackFile, app: TrackFile, key: str) -> str | None:
@@ -265,10 +272,5 @@ def merge_tracks(
             Track(role="app", source=app.transcript.source, transcript_sha256=app.sha256),
         ],
     )
-    skew = _skew(mic_words, app_words, applied=longer)
-    if skew is not None:
-        # Reported only when merging again at it, to the two decimals named, drops a word kept here.
-        again = _pairs(mic_words, app_words, shift=round(skew, 2), window=BLEED_WINDOW_S)
-        if again.keys() <= set(copies):
-            skew = None
+    skew = _skew(mic_words, app_words, applied=longer, dropped=copies)
     return Merged(transcript, offset, dropped, skew)

@@ -1276,3 +1276,21 @@ def test_a_second_line_that_fits_stderr_follows_the_path(tmp_path: Path) -> None
         "scribe: the mic repeats the app at offset +1.20 s, not the one applied, so the far "
         "side's words may stand as yours; merge again with --offset 1.20",
     ]
+
+
+# The offset with the most words is tried first at sign 1, and last at sign -1.
+@pytest.mark.parametrize(("sign", "named"), [(1, "0.54"), (-1, "-0.54")])
+def test_an_offset_that_drops_nothing_more_does_not_hide_one_that_does(
+    tmp_path: Path, sign: int, named: str
+) -> None:
+    # 0.25 s pairs 24 words of a median lag of 0, the offset applied, and 0.5 s pairs 21.
+    lags = [0.0, 0.0, 0.3, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, *[0.54] * 7] * 3
+    # Reversed too at sign -1, so that no mic word starts before the one it followed.
+    mic, app_path = _far_pair_by_word(tmp_path, [sign * lag for lag in lags][::sign])
+
+    first = runner.invoke(app, ["merge", str(mic), str(app_path)])
+    again = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", named])
+
+    assert "21 mic words dropped" in first.stderr
+    assert f"merge again with --offset {named}\n" in first.stderr
+    assert "27 mic words dropped" in again.stderr
