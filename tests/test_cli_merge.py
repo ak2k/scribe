@@ -9,6 +9,7 @@ import resource
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, override
@@ -1051,7 +1052,34 @@ def test_a_stderr_reader_that_leaves_after_one_line_does_not_fail_the_merge(
 
     assert stopped.value.code == 0
     assert capsys.readouterr().out == f"{out}\n"
-    assert reader.getvalue().endswith(b"merge again with --offset 1.20\n")
+    assert reader.getvalue().startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+
+
+def test_a_stderr_pipe_with_room_for_the_summary_alone_does_not_fail_the_merge(
+    tmp_path: Path,
+) -> None:
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    out = tmp_path / "merged.json"
+    reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    # Filled once to learn its size, then again but for 200 bytes; the two lines take 298.
+    size = os.write(writer, bytes(1 << 20))
+    os.read(reader, size)
+    os.write(writer, bytes(size - 200))
+    argv = [sys.executable, "-c", "from scribe.cli import app; app()", "merge", mic, app_path]
+
+    # S603: this interpreter, a constant program and test-chosen paths. A run of its own, as a
+    # line still held when the interpreter ends changes the exit code.
+    result = subprocess.run(  # noqa: S603
+        [*argv, "--out", out], stdout=subprocess.PIPE, stderr=writer, check=False
+    )
+    os.close(writer)
+    said = os.read(reader, size).lstrip(b"\0")
+    os.close(reader)
+
+    assert (result.returncode, result.stdout) == (0, f"{out}\n".encode())
+    assert said.startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said.count(b"\n") == 1
 
 
 @pytest.mark.parametrize("given", ["1.12", "1.124"])
