@@ -42,3 +42,27 @@ def test_readme_says_a_count_before_its_measure_is_no_repeat() -> None:
         "A number said twice running counts once, as a stutter, unless the second is the "
         'size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 there.'
     ) in " ".join(_README.read_text(encoding="utf-8").split())
+
+
+def test_a_repeat_that_only_cleanup_ties_to_its_measure_is_not_added() -> None:
+    faithful = [
+        ("five five, uh, page reports", "five five-page reports"),
+        ("three three er month terms", "three 3-month terms"),
+        ("fifty fifty, like, mile runs", "fifty fifty-mile runs"),
+        ("five five, page reports", "five five-page reports"),
+        ("five five - page reports", "five five-page reports"),
+        ("five five\npage reports", "five five-page reports"),
+        ("five five p- page reports", "five five-page reports"),
+        ("two two years old kids", "two two-year-old kids"),
+        ("for 2024, 2024, year end results", "for 2024, 2024 year end results"),
+    ]
+    diffs = {row: verify_numbers(*row) for row in faithful}
+    assert {row: diff.added for row, diff in diffs.items() if diff.drifted} == {}
+    invented = [
+        # More copies than were said, listed in the order of the cleaned text.
+        ("five, five reports of a page", "five five-page reports, five more", ["5"]),
+        ("five page reports", "five 5-page reports, nine", ["5", "9"]),
+        # A stutter that no measure follows does not cover for a new number.
+        ("We hired five, five people, half remote.", "We hired five people, five remote.", ["5"]),
+    ]
+    assert [verify_numbers(*row[:2]).added for row in invented] == [row[2] for row in invented]
