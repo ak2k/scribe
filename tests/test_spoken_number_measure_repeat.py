@@ -460,3 +460,25 @@ def test_a_hyphen_before_a_comparison_of_periods_leaves_a_stutter() -> None:
     assert {row: verify_numbers(*row[:2]).reduced for row in lost} == {
         row: [row[2]] for row in lost
     }
+
+
+def test_a_hyphen_to_the_measure_shows_a_size_before_another_number() -> None:
+    nouns = ["year 2024 bonds", "day two dog walks", "day 24/7 passes", "year the Fed bonds"]
+    lost = [(f"We sold five five {noun}.", f"We sold 5-{noun}.") for noun in nouns]
+    assert {row: verify_numbers(*row).reduced for row in lost} == {row: ["5"] for row in lost}
+    same = [(f"We sold five five {noun}.", f"We sold 5 5-{noun}.") for noun in nouns]
+    same += [(f"We sold five five-{noun}.", f"We sold 5 5 {noun}.") for noun in nouns]
+    same += [(f"We sold five five uhm {noun}.", f"We sold 5 5-{noun}.") for noun in nouns]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+    # The hyphen has to be new: here the size comes from words said in another turn.
+    invented = [
+        (f"{said}\n\n{pages} are due.", f"{kept}\n\nFive 5-page summaries are due.")
+        for said, kept in (
+            ("See chapter five, five page two.", "See chapter 5, page 2."),
+            ("At five, five page the doctor.", "At 5 page the doctor."),
+        )
+        for pages in ("Summaries of five pages", "Five-page summaries")
+    ]
+    invented.append(("At five, five page Kim.", "At 5, page Kim. Write a 5-page memo."))
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}

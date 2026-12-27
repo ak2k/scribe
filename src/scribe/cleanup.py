@@ -20,6 +20,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
+from functools import lru_cache
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -189,18 +190,11 @@ _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 _FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
 # A number after a measure word makes a reference of the two ("6, page 2 for details"),
 # unless that number is a percentage or itself the size of what follows ("3 day 2 person
-# trips"). A hyphen or one of these words shows that; `_tie_sizes` adds the hyphen.
+# trips"). A hyphen or one of these words shows that, or a hyphen before the measure word.
 _REFERENCE = (
     rf"(?:feet|{'|'.join(sorted(MEASURES))})s?{_SCALE_GAP}(?:\d++(?:[.,]\d+)*+|one\b)"
     r"(?! ?%|[-\u2010\u2011][a-z]|[ \t\u00a0-]+(?:night|hour|minute|person"
     rf"|{'|'.join(sorted(MEASURES))})\b)"
-)
-_SIZE_AFTER = re.compile(
-    rf"(?P<reference>\b{_MEASURE}{_SCALE_GAP}(?P<number>\d+|one)){_SCALE_GAP}(?P<word>[a-z]+)\b",
-    re.ASCII | re.IGNORECASE,
-)
-_HYPHEN_WORD = re.compile(
-    r"\b(\d+|one)[-\u2010\u2011]([a-z]+)\b(?![-\u2010\u2011])", re.ASCII | re.IGNORECASE
 )
 # A comparison of periods has no size, also after a hyphen ("5-year over year").
 _PERIODS = (
@@ -212,8 +206,7 @@ _PERIODS = (
 # capital or a hyphen makes the word a name or part of one ("US bonds", "A-rated bonds"),
 # and "a day a week" is a rate.
 _OWN_PHRASE = (
-    rf"{_PERIODS}"
-    rf"|{_MEASURE}{_SCALE_GAP}(?:(?:(?:numbers?|no\.?){_SCALE_GAP}|\#)(?:\d|one\b)"
+    rf"{_MEASURE}{_SCALE_GAP}(?:(?:(?:numbers?|no\.?){_SCALE_GAP}|\#)(?:\d|one\b)"
     rf"|(?-i:an?\b(?!{_SCALE_GAP}{_MEASURE})|(?:any|every|some)(?:one|body)?|the|this|that"
     r"|these|those|each|my|your|his|her|its|our|their|me|him|them|us|it|you|[Dd]r|[Mm]rs?|Ms"
     r"|of)\b(?![-\u2010\u2011/]\w))"
@@ -223,14 +216,19 @@ _HYPHEN_MEASURE = re.compile(
     rf"(?<=\d)[-\u2010\u2011](?!{_PERIODS}){_MEASURE}", re.ASCII | re.IGNORECASE
 )
 _BLANK_MEASURE = re.compile(
-    rf"(?:(?<=\d){_SCALE_GAP}|{_FILLERS})(?!{_REFERENCE}|{_OWN_PHRASE}){_MEASURE}",
+    rf"(?:(?<=\d){_SCALE_GAP}|{_FILLERS})(?!{_PERIODS}|{_REFERENCE}|{_OWN_PHRASE}){_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
 # The same measure in any form ("5 pages", "3 feet").
-_ANY_MEASURE = rf"(?!{_REFERENCE}|{_OWN_PHRASE})(?P<measure>feet|{'|'.join(sorted(MEASURES))})s?\b"
+_ANY_MEASURE = rf"(?!{_PERIODS})(?P<measure>feet|{'|'.join(sorted(MEASURES))})s?\b"
 _TIE = re.compile(
-    rf"(?:(?<=\d)(?:[-\u2010\u2011]|{_SCALE_GAP})|{_FILLERS}){_ANY_MEASURE}",
+    rf"(?:(?<=\d)[-\u2010\u2011]|(?:(?<=\d){_SCALE_GAP}|{_FILLERS})(?!{_REFERENCE}|{_OWN_PHRASE}))"
+    rf"{_ANY_MEASURE}",
     re.ASCII | re.IGNORECASE,
+)
+# The other text can tie the number to a measure word next to it whatever follows the two.
+_MEASURE_NEXT = re.compile(
+    rf"(?:(?<=\d){_SCALE_JOIN}|{_FILLERS}){_ANY_MEASURE}", re.ASCII | re.IGNORECASE
 )
 # A measure word before the next number, in the same turn: the other text can tie it to the
 # number before ("five five, page reports" cleaned to "five five-page reports").
@@ -915,7 +913,9 @@ class _Number:
     repeats: bool
 
 
-def _numbers(digits: str) -> list[_Number]:
+# One comparison reads each of its two texts many times.
+@lru_cache(maxsize=2)
+def _numbers(digits: str) -> tuple[_Number, ...]:
     numbers: list[_Number] = []
     for match in _NUMERIC_TOKEN.finditer(digits):
         value = _normalize(match.group())
@@ -925,7 +925,7 @@ def _numbers(digits: str) -> list[_Number]:
             and _STUTTER_GAP.fullmatch(digits, numbers[-1].end, match.start()) is not None
         )
         numbers.append(_Number(value, match.start(), match.end(), repeats))
-    return numbers
+    return tuple(numbers)
 
 
 def _value_tokens(
@@ -982,22 +982,6 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
-def _tie_sizes(digits: str, other: str) -> str:
-    """Hyphenate "2 meal" in "3 day 2 meal plans" where `other` writes "2-meal"."""
-
-    def pair(number: str, word: str) -> tuple[str, str]:
-        return "1" if number.lower() == "one" else number, word.lower()
-
-    tied = {pair(*match.group(1, 2)) for match in _HYPHEN_WORD.finditer(other)}
-
-    def tie(match: re.Match[str]) -> str:
-        if pair(*match.group("number", "word")) not in tied:
-            return match.group()
-        return f"{match['reference']}-{match['word']}"
-
-    return _SIZE_AFTER.sub(tie, digits)
-
-
 def _ties(digits: str, *, hyphen: bool = False) -> Counter[tuple[str, str]]:
     """How often each value stands before each measure word, less every stutter.
 
@@ -1017,14 +1001,12 @@ def _measure(match: re.Match[str]) -> str:
     return "foot" if word == "feet" else word
 
 
-def _measures_later(digits: str, end: int, *, hyphen: bool = False) -> Iterator[str]:
-    if hyphen:
-        tie = _TIE.match(digits, end)
-        yield from [_measure(tie)] if tie else []
-        return
-    while (later := _MEASURE_LATER.match(digits, end)) is not None:
-        yield _measure(later)
-        end = later.end()
+def _measures_after(digits: str, end: int, *, later: bool) -> Iterator[str]:
+    """The measure word next to the number ending there, or with `later` each one after it."""
+    pattern = _MEASURE_LATER if later else _MEASURE_NEXT
+    while (word := pattern.match(digits, end)) is not None:
+        yield _measure(word)
+        end = word.end()
 
 
 def _size_in(text: str, other: str, *, hyphen: bool = False) -> Callable[[str, int], bool]:
@@ -1040,8 +1022,8 @@ def _size_in(text: str, other: str, *, hyphen: bool = False) -> Callable[[str, i
     for number in _numbers(text):
         if not number.repeats:
             continue
-        later = _measures_later(text, number.end, hyphen=hyphen)
-        ties = ((number.value, measure) for measure in later)
+        after = _measures_after(text, number.end, later=not hyphen)
+        ties = ((number.value, measure) for measure in after)
         if _is_size(text, number.end):
             sizes.add(number.end)
         elif (tie := next((tie for tie in ties if left[tie] > 0), None)) is not None:
@@ -1084,7 +1066,6 @@ def _surplus(
 
 def _number_diff(before: str, after: str) -> NumberDiff:
     said, kept = spoken_values(before), spoken_values(after)
-    said, kept = _tie_sizes(said, kept), _tie_sizes(kept, said)
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
