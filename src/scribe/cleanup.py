@@ -202,10 +202,10 @@ _FILLER = re.compile(rf"(?<![ \t,]){_FILLERS}", re.ASCII | re.IGNORECASE)
 # What follows a number that is the size in a measure ("10" in "10-year loans").
 _HYPHEN_MEASURE = re.compile(rf"(?<=\d)[-\u2010\u2011]{_MEASURE}", re.ASCII | re.IGNORECASE)
 # A number after the measure word makes it a reference ("6 page 2"), unless a word goes
-# with that number ("3 day 2 person trips"); after a filler it always does.
+# with that number ("3 day 2 person trips"); after a filler, only a hyphen shows that.
 _BLANK_MEASURE = re.compile(
     rf"(?:(?<=\d){_SCALE_GAP}(?!{_NUMBER_AFTER}(?!{_SCALE_JOIN}[a-z]))"
-    rf"|{_FILLERS}(?!{_NUMBER_AFTER}))(?!{_OWN_PHRASE}){_MEASURE}",
+    rf"|{_FILLERS}(?!{_NUMBER_AFTER}(?![-\u2010\u2011][a-z])))(?!{_OWN_PHRASE}){_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
 # A measure word before the next number, in the same turn: the other text can tie it to the

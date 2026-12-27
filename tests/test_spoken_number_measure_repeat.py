@@ -289,3 +289,20 @@ def test_a_measure_word_of_another_phrase_hides_no_lost_or_invented_count() -> N
     ]
     diffs = {row: verify_numbers(*row) for row in faithful}
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+
+
+def test_a_count_lost_before_a_filler_and_two_measures_is_reduced() -> None:
+    lost = [
+        ("We booked three three, uh, day two-night trips.", "We booked 3-day 2-night trips."),
+        ("three three um day two\u2011night trips", "3-day 2-night trips"),
+        ("three three, uh, day one-night trips", "3-day one-night trips"),
+        ("three three, uh, week 12-class courses", "3-week 12-class courses"),
+    ]
+    assert {row: verify_numbers(*row).reduced for row in lost} == {row: ["3"] for row in lost}
+    same = [
+        ("six, six, uh, page 12-13", "6, page 12-13"),
+        ("six, six, uh, page 12", "6, page 12"),
+        ("three three day two - person trips", "three 3-day two-person trips"),
+    ]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
