@@ -28,11 +28,13 @@ from typing import TYPE_CHECKING, Annotated, Literal, assert_never
 
 from pydantic import AfterValidator, ConfigDict, Json, NonNegativeInt, TypeAdapter, ValidationError
 
+from scribe.coverage import GUARD_S, MATCH_S
 from scribe.curated import fill_ranges
 from scribe.errors import InputValidationError, ToolMissingError
 from scribe.gaps import run_ffmpeg
 from scribe.pick import GUARDED_DROP, UNHEARD_WORDS, Side, normalized, surplus
 from scribe.schema import FiniteFloat
+from scribe.vote import is_filler, word_key
 from scribe.writers import escape_markdown, hms
 
 if TYPE_CHECKING:
@@ -347,13 +349,63 @@ def _unheard(stretch: _Stretch, said: str, heard: str) -> Dispute:
     )
 
 
-def _put_in(stretch: _Stretch, run: Sequence[Word], stop: int) -> dict[int, Word]:
+def _timely(stretch: _Stretch, places: Mapping[int, Word]) -> bool:
+    """Whether a run's words can be those at `places` of a stretch, by the stretch's times.
+
+    The record times a stretch only as a whole: its first word starts, and its last ends, when
+    it does.
+    """
+    start, end, quote = stretch
+    first = min(word.start for word in places.values())
+    last = max(first, *(word.end for word in places.values()))
+    if first < start or last > end:
+        return False
+    if (0 in places and first != start) or (len(quote.split()) - 1 in places and last != end):
+        return False
+    # A run put in before the pick can lie beside the stretch, and hold its nearest words said
+    # again at the instant the stretch starts or ends.
+    return first != last or first not in {start, end}
+
+
+def _unexplained(
+    stretch: _Stretch, places: Mapping[int, Word], run: Sequence[Word], own: Sequence[Word]
+) -> int:
+    """Count the words of a stretch the fill treated otherwise, had `run` put in those at `places`.
+
+    `coverage.fill_holes` walks the reference's words in a hole, each using up one copy of it
+    among `own`, the transcript's own words, near the hole. A run goes from the first word with
+    no copy left to the last, so each word before it, after it or left out of it has a copy, and
+    its first has none. Words the stretch's times do not put in the hole are not counted.
+    """
+    start, end, quote = stretch
+    opens = max((word.end for word in own if word.start < run[0].start), default=0.0)
+    closes = min((word.start for word in own if word.start >= run[0].start), default=math.inf)
+    copies = Counter(
+        word_key(word.text) for word in own if opens - MATCH_S <= word.start <= closes + MATCH_S
+    )
+    heard = quote.split()
+    # The first word of a stretch that starts at the edge of the hole is not in it.
+    low = 0 if start >= opens + GUARD_S else 1 if start >= opens else min(places)
+    high = len(heard) if end <= closes - GUARD_S else max(places) + 1
+    count = 0
+    for place in range(low, high):
+        key = word_key(heard[place])
+        copied = is_filler(key) or copies[key] > 0
+        copies[key] -= 1
+        if place not in places:
+            count += not copied
+        elif places[place] is run[0]:
+            count += copied
+    return count
+
+
+def _put_in(
+    stretch: _Stretch, run: Sequence[Word], stop: int, own: Sequence[Word]
+) -> dict[int, Word]:
     """Return the words of a stretch a fill's run put in, by place among its first `stop` words.
 
-    The record times a stretch only as a whole. But a stretch and a run are each unbroken in
-    the reference, so they share every word up to an end of one, and the stretch's first word
-    starts, and its last ends, when it does. A run is broken only where the fill left out a
-    word the transcript has.
+    A stretch and a run are each unbroken in the reference, so they share every word up to an
+    end of one. A run is broken only where the fill left out a word the transcript has.
     """
     start, end, quote = stretch
     heard = quote.split()
@@ -365,20 +417,13 @@ def _put_in(stretch: _Stretch, run: Sequence[Word], stop: int) -> dict[int, Word
         shared = texts[low - at : high - at]
         if not shared or high > stop or [text for text, _ in shared] != heard[low:high]:
             continue
-        first = shared[0][1].start
-        last = max(first, *(word.end for _, word in shared))
-        if first < start or last > end:
-            continue
-        if (low == 0 and first != start) or (high == len(heard) and last != end):
-            continue
-        # A run put in before the pick can lie beside the stretch, and hold its nearest word
-        # said again at the instant the stretch starts or ends.
-        if first == last and first in {start, end}:
+        places = {low + index: word for index, (_, word) in enumerate(shared)}
+        if not _timely(stretch, places):
             continue
         # Of words said more than once, the run holds those that start the stretch when it does,
         # or else the last: a fill leaves out the first copies of words the transcript has.
         rank = (low == 0, len(shared), at)
-        found.append((rank, {low + index: word for index, (_, word) in enumerate(shared)}))
+        found.append((rank, places))
     if found:
         return max(found, key=lambda place: place[0])[1]
     broken: dict[int, Word] = {}
@@ -388,11 +433,16 @@ def _put_in(stretch: _Stretch, run: Sequence[Word], stop: int) -> dict[int, Word
             if place is None:
                 return {}
             broken[place], stop = word, place
-    # One word alone can be the stretch's nearest said again, as above.
-    return broken if len(broken) > 1 else {}
+    # Such a run can also lie beside the stretch, and hold words of it said again.
+    fits = (
+        len(broken) > 1 and _timely(stretch, broken) and not _unexplained(stretch, broken, run, own)
+    )
+    return broken if fits else {}
 
 
-def _left_out(stretch: _Stretch, runs: Sequence[Sequence[Word]]) -> list[_Stretch]:
+def _left_out(
+    stretch: _Stretch, runs: Sequence[Sequence[Word]], own: Sequence[Word]
+) -> list[_Stretch]:
     """Return the parts of a stretch that hold no word a fill's runs put in: all, if none did.
 
     A part shorter than UNHEARD_WORDS is left out, as the pick leaves out such a stretch. A
@@ -403,7 +453,7 @@ def _left_out(stretch: _Stretch, runs: Sequence[Sequence[Word]]) -> list[_Stretc
     put_in: dict[int, Word] = {}
     for run in reversed(runs):
         if run and run[0].start <= end and start <= max(word.end for word in run):
-            put_in |= _put_in(stretch, run, min(put_in, default=len(heard)))
+            put_in |= _put_in(stretch, run, min(put_in, default=len(heard)), own)
     if not put_in:
         return [stretch]
     parts: list[_Stretch] = []
@@ -474,10 +524,12 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
     # an earlier fill put some in, and its reference, the pick's or not, is not recorded.
     earlier = counts is not None and sum(counts) != engine.params.get("fill_words", sum(counts))
     put_in = runs if filler == reference or earlier else []
+    inserted = {id(word) for run in runs for word in run}
+    own = [word for word in words if id(word) not in inserted]
     entries += [
         _unheard(part, said, heard)
         for stretch in stretches or []
-        for part in _left_out(stretch, put_in)
+        for part in _left_out(stretch, put_in, own)
     ]
     entries += [
         _span(

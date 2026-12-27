@@ -1791,7 +1791,11 @@ def test_a_stretch_is_listed_without_the_words_of_a_fill_that_skipped_one_of_the
         for word in _timed(*quote.split())
     ]
     filled = _transcript(
-        words=[heard[at] for at in (3, 4, 6, 7)],
+        words=[
+            *_timed("so", "we", "all", "they"),
+            *(heard[at] for at in (3, 4, 6, 7)),
+            *_at(("home", 13.0, 13.5)),
+        ],
         params={
             "pick_unheard": json.dumps([[4.0, 12.5, quote]]),
             "fill_ranges": "[[7.0, 11.5]]",
@@ -1963,3 +1967,49 @@ def test_a_stretch_beside_a_fill_of_its_last_word_alone_is_listed_whole(end: flo
     )
 
     assert _stretches(filled) == [(5.0, 7.9, "we can start"), (6.0, 7.5, "they will start")]
+
+
+@pytest.mark.parametrize(
+    ("said", "missed", "count"),
+    [
+        pytest.param(
+            "where can we start then",
+            "we 5 5.5, can 6 6.5, start 7 7.9, then 7.5 7.5, can 7.5 7.6, start 7.6 7.8, "
+            "with 8 8.5, sales 9 9.5",
+            4,
+            id="its-last-two",
+        ),
+        pytest.param(
+            "where can we start now then",
+            "we 6 6.3, can 6.4 6.6, start 6.7 6.9, now 7 7.9, then 7.5 7.5, can 7.5 7.6, "
+            "start 7.6 7.8, with 8 8.5",
+            3,
+            id="two-before-its-last",
+        ),
+        pytest.param(
+            "where can we all start then",
+            "we 5.6 5.9, can 6 6.3, all 6.4 6.8, start 7 7.5, then 7.5 7.5, can 7.5 7.5, "
+            "start 7.5 7.5, with 8 8.5",
+            3,
+            id="two-of-no-length-apart-in-it",
+        ),
+    ],
+)
+def test_a_stretch_whose_words_an_earlier_fill_put_in_said_again_is_listed_whole(
+    said: str, missed: str, count: int
+) -> None:
+    opening = _timed(*said.split())
+    closing = _at(("again", 10.0, 10.5), ("on", 11.0, 11.5), ("monday", 12.0, 12.5))
+    timed = [word.split() for word in missed.split(", ")]
+    late = _at(*((text, float(start), float(end)) for text, start, end in timed))
+    dropped = late[: len(opening) - 2]
+    whole = (dropped[0].start, dropped[-1].end, " ".join(word.text for word in dropped))
+    heard = [*_timed("when", *said.split()[1:-1]), *late, *closing]
+
+    filled, _ = fill_holes(_transcript(words=[*opening, *closing]), _parakeet(heard))
+    recorded = _picked(filled.words, heard).engine.params["pick_unheard"]
+    filled.engine.params["pick_unheard"] = recorded
+
+    assert filled.engine.params["fill_counts"] == json.dumps([count])
+    assert recorded == json.dumps([list(whole)])
+    assert _stretches(filled) == [whole]
