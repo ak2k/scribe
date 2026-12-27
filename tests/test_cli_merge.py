@@ -1055,17 +1055,24 @@ def test_a_stderr_reader_that_leaves_after_one_line_does_not_fail_the_merge(
     assert reader.getvalue().startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
 
 
+def _pipe_with_room(free: int) -> tuple[int, int]:
+    """The two ends of a pipe that takes `free` more bytes and refuses the next at once."""
+    reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    # Filled once to learn its size.
+    size = os.write(writer, bytes(1 << 20))
+    os.read(reader, size)
+    os.write(writer, bytes(size - free))
+    return reader, writer
+
+
 def test_a_stderr_pipe_with_room_for_the_summary_alone_does_not_fail_the_merge(
     tmp_path: Path,
 ) -> None:
     mic, app_path = _far_pair(tmp_path, [1.2] * 6)
     out = tmp_path / "merged.json"
-    reader, writer = os.pipe()
-    os.set_blocking(writer, False)
-    # Filled once to learn its size, then again but for 200 bytes; the two lines take 298.
-    size = os.write(writer, bytes(1 << 20))
-    os.read(reader, size)
-    os.write(writer, bytes(size - 200))
+    # The two lines take 298 bytes.
+    reader, writer = _pipe_with_room(200)
     argv = [sys.executable, "-c", "from scribe.cli import app; app()", "merge", mic, app_path]
 
     # S603: this interpreter, a constant program and test-chosen paths. A run of its own, as a
@@ -1074,12 +1081,29 @@ def test_a_stderr_pipe_with_room_for_the_summary_alone_does_not_fail_the_merge(
         [*argv, "--out", out], stdout=subprocess.PIPE, stderr=writer, check=False
     )
     os.close(writer)
-    said = os.read(reader, size).lstrip(b"\0")
+    said = os.read(reader, 1 << 20).lstrip(b"\0")
     os.close(reader)
 
     assert (result.returncode, result.stdout) == (0, f"{out}\n".encode())
     assert said.startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
     assert said.count(b"\n") == 1
+
+
+def test_a_line_that_did_not_fit_stderr_costs_no_later_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    reader, writer = _pipe_with_room(200)
+    with os.fdopen(writer, "w", encoding="utf-8") as stderr:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        app(["merge", str(mic), str(app_path)], standalone_mode=False)
+        os.read(reader, 1 << 20)
+        # As call-finish and call-sweep do, which run the merge in their own process.
+        stderr.write("a later line\n")
+    said = os.read(reader, 1 << 20)
+    os.close(reader)
+
+    assert said == b"a later line\n"
 
 
 def _far_pair_by_word(tmp_path: Path, lags: list[float]) -> tuple[Path, Path]:

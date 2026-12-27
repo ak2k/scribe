@@ -2480,7 +2480,8 @@ def _report_merge(merged: Merged) -> None:
             f"the mic repeats the app at offset {merged.skew:+z.2f} s, not the one applied, so "
             f"the far side's words may stand as yours; merge again with --offset {merged.skew:z.2f}"
         )
-    _drop_unwritable_stderr()
+    # call-finish and call-sweep go on in this process, and their own lines need stderr.
+    _drop_unwritable_stderr(restore=True)
 
 
 def _report_fill(fill: Fill) -> None:
@@ -5344,10 +5345,11 @@ def _voices_after_turns(turns_path: Path) -> None:
         _drop_unwritable_stderr()
 
 
-def _drop_unwritable_stderr() -> None:
+def _drop_unwritable_stderr(*, restore: bool = False) -> None:
     """Point stderr at /dev/null when a flush of it fails.
 
-    The line it holds would fail again at interpreter shutdown, which exits 120.
+    The line it holds would fail again at interpreter shutdown, which exits 120. With `restore`,
+    stderr is put back once that line is gone, so later lines are still tried.
     """
     stream = sys.stderr
     # A process started with no stderr has None here, and nothing waits to be written.
@@ -5358,6 +5360,7 @@ def _drop_unwritable_stderr() -> None:
             stream.flush()
         except OSError:
             descriptor = stream.fileno()
+            kept = os.dup(descriptor) if restore else None
             devnull = os.open(os.devnull, os.O_WRONLY)
             # A closed stderr's descriptor is the lowest free one, so /dev/null can open there.
             if devnull != descriptor:
@@ -5366,6 +5369,9 @@ def _drop_unwritable_stderr() -> None:
                 finally:
                     os.close(devnull)
             stream.flush()
+            if kept is not None:
+                os.dup2(kept, descriptor)
+                os.close(kept)
 
 
 def _turns_to_apply(path: Path) -> Path:
