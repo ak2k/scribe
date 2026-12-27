@@ -465,7 +465,7 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
     holds when the number check finds the same values in the two sides as in
     the text uncut, so a unit, a sign or a spaced symbol stays with its number
     ("twenty five | dollars", "minus | five", "$ | twenty"), and a repeat it
-    counts once stays in one piece. It reads the text as written, since a line
+    could count once stays in one piece. It reads the text as written, since a line
     break already parts "twenty" from a "five" after it. The piece is read from
     its first word: read from inside a value, its end can read differently
     ("point one four ... nine | thirty" as "9:30"). The digitized text has to
@@ -485,12 +485,16 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
         # A false start reads as a value of its own: the number check takes it
         # as said on either side of a cut, and a cut after it lets the value it
         # starts fit a piece whole.
-        spoken, head, tail = (
-            _numeric_tokens(part, false_starts=False) for part in (whole, before, after)
-        )
-        return spoken == head + tail and (
-            digitize(whole) == digitize(before) + text[left:right] + digitize(after)
-        )
+        values = [spoken_values(part) for part in (whole, before, after)]
+        # A repeat also stays whole where it is the size in a measure: the paragraph
+        # break of a cut parts the two, and the number check then reads one more value.
+        for is_size in (_is_size, _never_size):
+            spoken, head, tail = (
+                _value_tokens(part, false_starts=False, is_size=is_size) for part in values
+            )
+            if spoken != head + tail:
+                return False
+        return digitize(whole) == digitize(before) + text[left:right] + digitize(after)
 
     def beyond(stop: int) -> int:
         return min(stop + _NUMBER_WINDOW, len(words))
@@ -835,10 +839,6 @@ def spoken_values(text: str) -> str:
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
 
 
-def _numeric_tokens(text: str, *, false_starts: bool = True) -> list[str]:
-    return _value_tokens(spoken_values(text), false_starts=false_starts)
-
-
 def _scale(token: str) -> int:
     """The scale of a number's whole part: 0 below a thousand, 1 thousand, 2 million."""
     return (len(re.sub(r"\D", "", token.partition(".")[0])) - 1) // 3
@@ -871,6 +871,10 @@ def _is_size(digits: str, end: int) -> bool:
     # A blank ties a number less than a hyphen: the repeat can be a calendar year.
     year = _YEAR_TWICE.search(digits, max(0, end - _YEARS_SHOWN), end)
     return year is None or (year["when"] is None and _CALENDAR_WORD.match(digits, end) is None)
+
+
+def _never_size(_digits: str, _end: int) -> bool:
+    return False
 
 
 def _value_tokens(
@@ -970,11 +974,10 @@ def _surplus(
     def count(text: str, is_size: Callable[[str, int], object]) -> Counter[str]:
         return Counter(_value_tokens(text, false_starts=false_starts, is_size=is_size))
 
-    def once(_text: str, _end: int) -> bool:
-        return False
-
     possible = count(digits, _size_in(digits, other))
-    folded = (count(digits, once) - count(other, once)) & (possible - count(other, twice))
+    folded = (count(digits, _never_size) - count(other, _never_size)) & (
+        possible - count(other, twice)
+    )
     written = count(digits, _is_size) - count(other, _is_size)
     return folded | (written & (possible - count(other, _size_in(other, digits))))
 

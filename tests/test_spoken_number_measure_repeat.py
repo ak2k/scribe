@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scribe.cleanup import verify_numbers
+from scribe.cleanup import CleanupRequest, clean, strip_speaker_labels, verify_numbers
+from scribe.schema import Turn
+from tests.cleanup_fakes import FakeBackend
 
 _README = Path(__file__).resolve().parent.parent / "README.md"
 # Not "dollar": the amount fold reads it into its number ("$5") before this check.
@@ -315,3 +317,21 @@ def test_the_same_words_elsewhere_make_no_faithful_cleanup_an_added_count() -> N
     ]
     diffs = {row: verify_numbers(*row) for row in faithful}
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+
+
+def test_a_cut_between_chunks_parts_no_repeat_from_its_measure() -> None:
+    # The count, its measure and any word between them fit the ceiling.
+    texts = [
+        ("We need five five page reports.", 3),
+        ("We need five five, uh, page reports today.", 4),
+        ("We need five five-page reports.", 3),
+        ("At six, six page the doctor right away.", 3),
+        ("See section six, six page two for details.", 3),
+    ]
+    for text, fewest in texts:
+        for max_words in range(fewest, 8):
+            request = CleanupRequest(turns=[Turn(speaker="A", start=0, end=1, text=text)])
+            cleaned = clean(request, FakeBackend(), max_words=max_words).text
+            diff = verify_numbers(text, strip_speaker_labels(cleaned, ["A"]))
+            found = (diff.missing, diff.reduced, diff.added)
+            assert (text, max_words, found) == (text, max_words, ([], [], []))
