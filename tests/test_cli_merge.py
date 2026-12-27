@@ -1159,3 +1159,66 @@ def test_a_lag_just_under_zero_is_named_without_a_minus_sign(tmp_path: Path) -> 
 
     assert "the mic repeats the app at offset +0.00 s" in result.stderr
     assert "merge again with --offset 0.00\n" in result.stderr
+
+
+def _run_merge(
+    tmp_path: Path, stderr: int, *, shared: bool = False, limit: str = "pass"
+) -> tuple[int | None, bytes]:
+    """The exit code of a merge that has a second line to say, None for a hang, and its stdout.
+
+    `shared` sends stdout to `stderr` too; `limit` is run once the program is loaded.
+    """
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    program = f"import os, resource; from scribe.cli import app; {limit}; app()"
+    argv = [sys.executable, "-c", program, "merge", mic, app_path, "--out", os.devnull]
+    stdout = tmp_path / "stdout"
+    with stdout.open("wb") as own:
+        try:
+            # S603: this interpreter, a program of this module's and test-chosen paths.
+            code = subprocess.run(  # noqa: S603
+                argv, stdout=stderr if shared else own, stderr=stderr, check=False, timeout=30
+            ).returncode
+        except subprocess.TimeoutExpired:
+            code = None
+    return code, stdout.read_bytes()
+
+
+# The summary takes 151 bytes, the path 10 and the second line 147.
+def test_a_pipe_shared_by_stdout_and_stderr_gets_the_path_when_the_second_line_does_not_fit(
+    tmp_path: Path,
+) -> None:
+    reader, writer = _pipe_with_room(300)
+
+    code, _ = _run_merge(tmp_path, writer, shared=True)
+    os.close(writer)
+    said = os.read(reader, 1 << 20).lstrip(b"\0").splitlines()
+    os.close(reader)
+
+    assert code == 0
+    assert said[0].startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said[1:] == [os.devnull.encode()]
+
+
+def test_a_file_shared_by_stdout_and_stderr_gets_the_path_when_the_second_line_does_not_fit(
+    tmp_path: Path,
+) -> None:
+    shared, size = tmp_path / "shared", 1 << 16
+    shared.write_bytes(bytes(size - 200))
+
+    with shared.open("ab") as log:
+        limit = f"resource.setrlimit(resource.RLIMIT_FSIZE, ({size}, {size}))"
+        code, _ = _run_merge(tmp_path, log.fileno(), shared=True, limit=limit)
+    said = shared.read_bytes().lstrip(b"\0").splitlines()
+
+    assert code == 0
+    assert said[0].startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said[1] == os.devnull.encode()
+
+
+def test_a_path_that_stdout_refuses_does_not_cost_the_second_line(tmp_path: Path) -> None:
+    said = tmp_path / "stderr"
+    with said.open("wb") as log:
+        code, _ = _run_merge(tmp_path, log.fileno(), limit="os.close(1)")
+
+    assert code == 1
+    assert "merge again with --offset 1.20\n" in said.read_text()

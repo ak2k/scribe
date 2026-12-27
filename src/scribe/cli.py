@@ -2460,7 +2460,11 @@ def merge(
         if not side.transcript.words:
             _warn(f"{role} {side.path} has no words; merged the other side's words alone")
     _report_merge(merged)
-    typer.echo(str(plan["--out"]))
+    # The path goes first: the offset line may use up the room left in an output they share.
+    try:
+        typer.echo(str(plan["--out"]))
+    finally:
+        _report_skew(merged)
 
 
 def _report_merge(merged: Merged) -> None:
@@ -2472,6 +2476,9 @@ def _report_merge(merged: Merged) -> None:
         f"words; {len(merged.dropped)} mic words dropped as {BLEED_RULE} copies, by run length "
         f"1/2/3+: {runs}; offset {merged.offset:+.3f} s, from --offset"
     )
+
+
+def _report_skew(merged: Merged) -> None:
     if merged.skew is None:
         return
     # A stderr with no room or no reader left for this line must not fail a merge already written.
