@@ -368,6 +368,8 @@ warning; alone it does not change the exit code, but beside a number cleanup
 added it reads as a changed number and exits 3. A number cleanup added with
 none missing or reduced (as "about half" cleaned to "about 50%") also exits 3,
 with a `new after cleanup` warning.
+A number said twice running counts once, as a stutter, unless the second is the
+size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 there.
 Exit 2 is a bad input or a backend failure. `--max-budget-usd` is the ceiling for ONE
 call, and there is one call per chunk, with a floor near $0.10 a call.
 

@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from scribe.claude_cli import DEFAULT_MODEL, Completion
 from scribe.errors import InputValidationError
 from scribe.schema import Turn
-from scribe.spoken_numbers import digitize, ends_in_quantifier
+from scribe.spoken_numbers import MEASURES, digitize, ends_in_quantifier
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -183,6 +183,10 @@ _SPOKEN_SIGN = re.compile(
 # has no such key.
 _SUFFIXES = r"[kK]|M|B|bn"
 _SCALE_JOIN = rf"(?:{_SCALE_GAP}|[-\u2010\u2011])"
+# What follows a number that is the size in a measure ("10" in "10-year loans").
+_MEASURE_AFTER = re.compile(
+    rf"(?<=\d){_SCALE_JOIN}(?:{'|'.join(sorted(MEASURES))})\b", re.ASCII | re.IGNORECASE
+)
 _SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
 # `digitize` reads a bare "hundred" after a number across blanks only, so it gets a
 # blank for that hyphen, also after a decimal in words ("two point five-hundred").
@@ -823,11 +827,13 @@ def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
     for match in _NUMERIC_TOKEN.finditer(digits):
         token = _normalize(match.group())
         # Speech disfluency repeats a value ("six, six, six"); cleanup removing
-        # the stutter is not a dropped number, so a repeat counts once.
+        # the stutter is not a dropped number, so a repeat counts once. Not before a
+        # measure: in "ten ten-year loans" the first number counts the loans.
         stutter = (
             bool(tokens)
             and tokens[-1] == token
             and _STUTTER_GAP.fullmatch(digits, previous_end, match.start()) is not None
+            and _MEASURE_AFTER.match(digits, match.end()) is None
         )
         # A false start of the value said next ("86, 86,400") is a stutter of
         # its leading part: the longer value stands for both, but only when it
