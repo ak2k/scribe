@@ -363,7 +363,7 @@ def _put_in(stretch: _Stretch, run: Sequence[Word], stop: int) -> dict[int, Word
     for at in range(1 - len(texts), stop):
         low, high = max(at, 0), min(at + len(texts), len(heard))
         shared = texts[low - at : high - at]
-        if high > stop or [text for text, _ in shared] != heard[low:high]:
+        if not shared or high > stop or [text for text, _ in shared] != heard[low:high]:
             continue
         first = shared[0][1].start
         last = max(first, *(word.end for _, word in shared))

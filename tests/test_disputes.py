@@ -1916,3 +1916,20 @@ def test_the_percent_the_transcript_has_on_its_number_is_in_no_stretch(
     picked = _picked(*(_timed(*f"{talk[0]} {side} {talk[1]}".split()) for side in (said, heard)))
 
     assert picked.engine.params["pick_unheard"] == json.dumps(recorded)
+
+
+@pytest.mark.parametrize(
+    ("quote", "text"),
+    [pytest.param("", "so", id="a-stretch"), pytest.param("so we go", " ", id="a-fill")],
+)
+def test_a_stretch_or_a_fill_of_blank_words_takes_nothing_out(quote: str, text: str) -> None:
+    filled = _transcript(
+        words=_timed(text),
+        params={
+            "pick_unheard": json.dumps([[0.0, 0.5, quote]]),
+            "fill_ranges": "[[0.0, 0.5]]",
+            "fill_counts": "[1]",
+        },
+    )
+
+    assert _stretches(filled) == [(0.0, 0.5, quote)]
