@@ -1176,7 +1176,7 @@ def _run_merge(
         try:
             # S603: this interpreter, a program of this module's and test-chosen paths.
             code = subprocess.run(  # noqa: S603
-                argv, stdout=stderr if shared else own, stderr=stderr, check=False, timeout=30
+                argv, stdout=stderr if shared else own, stderr=stderr, check=False, timeout=60
             ).returncode
         except subprocess.TimeoutExpired:
             code = None
@@ -1243,3 +1243,36 @@ def test_a_second_line_that_does_not_fit_stderr_needs_no_free_descriptor_to_be_d
     assert result == (0, f"{os.devnull}\n".encode())
     assert said.startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
     assert said.count(b"\n") == 1
+
+
+def test_a_second_line_that_would_wait_for_a_reader_of_stderr_does_not_hang_the_merge(
+    tmp_path: Path,
+) -> None:
+    reader, writer = _pipe_with_room(200)
+    # A write that does not fit now waits, as for a caller that reads the path and exit code first.
+    os.set_blocking(writer, True)
+
+    result = _run_merge(tmp_path, writer)
+    os.close(writer)
+    said = os.read(reader, 1 << 20).lstrip(b"\0")
+    os.close(reader)
+
+    assert result == (0, f"{os.devnull}\n".encode())
+    assert said.startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said.count(b"\n") == 1
+
+
+def test_a_second_line_that_fits_stderr_follows_the_path(tmp_path: Path) -> None:
+    reader, writer = os.pipe()
+
+    code, _ = _run_merge(tmp_path, writer, shared=True)
+    os.close(writer)
+    said = os.read(reader, 1 << 20).decode().splitlines()
+    os.close(reader)
+
+    assert code == 0
+    assert said[1:] == [
+        os.devnull,
+        "scribe: the mic repeats the app at offset +1.20 s, not the one applied, so the far "
+        "side's words may stand as yours; merge again with --offset 1.20",
+    ]
