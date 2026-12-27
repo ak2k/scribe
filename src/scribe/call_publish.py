@@ -75,6 +75,12 @@ def _logger() -> BoundLogger:
     return structlog.get_logger(__name__)  # pyright: ignore[reportAny]  # structlog.get_logger is Any
 
 
+def _tell(write: Callable[..., object], event: str, **fields: object) -> None:
+    # A log nobody reads any more (a closed stream or pipe) must not change what a run does.
+    with contextlib.suppress(OSError, ValueError):
+        write(event, **fields)
+
+
 class StemRecord(BaseModel):
     """One stem as the sidecar describes it."""
 
@@ -207,12 +213,84 @@ def _measure(path: Path, run: Runner) -> _Measured:
     )
 
 
-def _staging(final: Path) -> Path:
+def _open_staging(final: Path) -> tuple[Path, int]:
     # Per run and created exclusively, so no other run's staged bytes can be
-    # verified, overwritten or installed as this run's.
+    # verified, overwritten or installed as this run's. Read-only, since a sync
+    # client can wait for a file somebody holds open to write.
     part = final.with_name(f"{final.name}.{os.getpid()}-{secrets.token_hex(4)}{PART}")
-    os.close(os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    return part, os.open(part, os.O_CREAT | os.O_EXCL | os.O_RDONLY, 0o644)
+
+
+def _staging(final: Path) -> Path:
+    part, descriptor = _open_staging(final)
+    os.close(descriptor)
     return part
+
+
+def _path_of(descriptor: int) -> Path:
+    # Where an open file is now, also after a folder above it was moved.
+    if sys.platform == "darwin":
+        name = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+        return Path(os.fsdecode(name.split(b"\0", 1)[0]))
+    return Path(f"/proc/self/fd/{descriptor}").readlink()
+
+
+def _is_inside(path: Path, folder: os.stat_result) -> bool:
+    # By file, not by name: a volume can take one name in two cases.
+    real = path.resolve()
+    return any(os.path.samestat(each.stat(), folder) for each in (real, *real.parents))
+
+
+def _stem_staging(final: Path, home: Path) -> tuple[Path, int]:
+    # A sync client can give a file its item id as soon as it sees it, an empty one
+    # too, so a stem enters the folder only complete, by the rename that names it.
+    # That rename needs one volume.
+    folder = final.parent.stat()
+    try:
+        if home.stat().st_dev == folder.st_dev:
+            if _is_inside(home, folder):
+                raise PublishError(
+                    f"cannot stage {final.name}: the state folder {home} is inside"
+                    f" {final.parent}; set XDG_STATE_HOME to a folder outside it"
+                )
+            return _open_staging(home / final.name)
+    except OSError as exc:
+        reason = exc.strerror or exc
+        raise PublishError(f"cannot stage {final.name} in {home}: {reason}") from exc
+    _tell(_logger().warning, "staging a stem beside its name", folder=str(final.parent))
+    return _open_staging(final)
+
+
+@contextlib.contextmanager
+def _staged_stem(final: Path, home: Path) -> Generator[Path]:
+    """Yield a new .part file for a stem; at the end remove it unless it was installed.
+
+    Raises:
+        PublishError: the file cannot be removed, and no other error ended the work.
+    """
+    part, descriptor = _stem_staging(final, home)
+    left: OSError | None = None
+    try:
+        yield part
+    finally:
+        # The open file gives its path, since a moved folder takes the file along.
+        with contextlib.suppress(OSError):
+            part = _path_of(descriptor)
+        os.close(descriptor)
+        # An installed file has its final name here, or " (deleted)" after its staging name.
+        if part.suffix == PART:
+            try:
+                part.unlink(missing_ok=True)
+            except OSError as exc:
+                left = exc
+                _tell(
+                    _logger().error,
+                    "cannot remove a staged copy",
+                    path=str(part),
+                    error=str(exc),
+                )
+    if left is not None:
+        raise PublishError(f"cannot remove the staged copy {part}: {left.strerror or left}")
 
 
 def _write_json(path: Path, text: str) -> None:
@@ -231,7 +309,7 @@ def _write_json(path: Path, text: str) -> None:
 
 
 def copy_stem(source: Path, part: Path) -> None:
-    """Copy a stem's bytes to its .part name in the publish folder."""
+    """Copy a stem's bytes to its .part name."""
     shutil.copyfile(source, part)
 
 
@@ -280,6 +358,20 @@ def _sync_folder(folder: Path) -> None:
         try:
             os.fsync(descriptor)
         finally:
+            os.close(descriptor)
+
+
+@contextlib.contextmanager
+def _opened_folder(folder: Path) -> Generator[int | None]:
+    # None where no folder is opened, or where this one cannot be.
+    descriptor: int | None = None
+    if _SYNCS_FOLDERS:
+        with contextlib.suppress(OSError):
+            descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        yield descriptor
+    finally:
+        if descriptor is not None:
             os.close(descriptor)
 
 
@@ -337,7 +429,31 @@ def install_final(part: Path, final: Path, platform: str = sys.platform) -> None
             raise OSError(code, os.strerror(code), str(final))
         return
     os.link(part, final)
-    part.unlink()
+    # The link is the install, so a staging name that cannot be removed fails nothing here:
+    # _staged_stem tries it again, and reports it.
+    with contextlib.suppress(OSError):
+        part.unlink()
+
+
+def _check_folder(final: Path, folder: os.stat_result) -> None:
+    # A stem staged elsewhere would also enter a folder put in the place of its own.
+    if not os.path.samestat(final.parent.stat(), folder):
+        raise PublishError(f"{final.parent} was replaced while {final.name} was published")
+
+
+def _install(part: Path, final: Path, folder: os.stat_result) -> None:
+    _check_folder(final, folder)
+    try:
+        install_final(part, final)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        # Two mounts of one filesystem share a st_dev, and no rename or link crosses them.
+        # A copy made beside the name instead would be seen before it is complete.
+        raise PublishError(
+            f"cannot move {final.name} from {part.parent} into {final.parent}, which is on another"
+            " mount; set XDG_STATE_HOME to a folder on that mount, outside the publish folder"
+        ) from exc
 
 
 @cache
@@ -397,7 +513,9 @@ def publish(
     and a source is held in `published/` beside it, never deleted, once both
     copies and the sidecar are in place. A run after one that stopped partway
     finishes its work. Runs wait on one lock in `state` (scribe's state
-    directory) and give up after `lock_timeout`. A given `held` dict receives,
+    directory) and give up after `lock_timeout`. No stem is copied while `state`
+    is inside `to`, unless on another volume, and none is published where `to` is
+    another mount of the volume `state` is on. A given `held` dict receives,
     for each side whose source was held, that file's device and inode.
     """
     base, number = _split(mic, far)
@@ -415,10 +533,12 @@ def publish(
             measured: dict[Side, _Measured] = {s: _measure(sources[s], probe) for s in SIDES}
             name = base + _suffix(number)
             _write_sidecar(folder / f"{name}.json", measured, machine)
-            _logger().info("call sidecar written", call=name, folder=str(folder), moved=False)
+            _tell(
+                _logger().info, "call sidecar written", call=name, folder=str(folder), moved=False
+            )
             return folder / mic.name, folder / far.name
         receipt = folder / f"{base}{_suffix(number)}.published.json"
-        return _publish_into(target, base, number, sources, receipt, probe, machine, held)
+        return _publish_into(target, base, number, sources, receipt, probe, machine, home, held)
 
 
 def _publish_into(
@@ -429,9 +549,11 @@ def _publish_into(
     receipt: Path,
     probe: Runner,
     machine: str,
+    home: Path,
     held: dict[Side, tuple[int, int]] | None = None,
 ) -> tuple[Path, Path]:
-    if not target.is_dir():
+    folder = _lstat(target)
+    if folder is None or not stat.S_ISDIR(folder.st_mode):
         raise NotFoundError(f"no folder {target} to publish into")
     measured: dict[Side, _Measured] = {
         side: _measure(sources[side], probe) for side in SIDES if sources[side].exists()
@@ -444,7 +566,7 @@ def _publish_into(
     finals = slot.finals
     log = _logger().bind(call=slot.sidecar.stem, folder=str(target))
     if all(step == "done" for step in slot.steps.values()) and slot.sidecar.exists():
-        log.info("call already published")
+        _tell(log.info, "call already published")
         return finals["mic"], finals["app"]
     for side in SIDES:
         if slot.steps[side] == "done":
@@ -454,12 +576,13 @@ def _publish_into(
         measured[side] = replace(measured[side], record=named)
 
     copying: list[Side] = [side for side in SIDES if slot.steps[side] == "copy"]
-    _move(copying, sources, finals, measured)
+    with _opened_folder(target) as opened:
+        _move(copying, sources, finals, measured, home, folder, opened)
     _write_sidecar(slot.sidecar, measured, machine)
     _sync_folder(target)
     leaving: list[Side] = [side for side in SIDES if slot.steps[side] != "done"]
     if not leaving:
-        log.info("call sidecar written", moved=False)
+        _tell(log.info, "call sidecar written", moved=False)
         return finals["mic"], finals["app"]
     # Another run can install its own pair between this run's check and rename,
     # so a source goes only while its own bytes sit at the final it names.
@@ -478,12 +601,16 @@ def _publish_into(
         try:
             identity = _hold(sources[side])
         except OSError as exc:
-            # TRY400: an expected, recovered failure; a traceback would add nothing.
-            log.error("cannot hold a published source", path=str(sources[side]), error=str(exc))  # noqa: TRY400
+            _tell(
+                log.error,
+                "cannot hold a published source",
+                path=str(sources[side]),
+                error=str(exc),
+            )
         else:
             if held is not None:
                 held[side] = identity
-    log.info("call published", copied=copying)
+    _tell(log.info, "call published", copied=copying)
     return finals["mic"], finals["app"]
 
 
@@ -524,7 +651,8 @@ def reinstall_held(
     Return the sides installed. Runs wait on the `publish` lock.
 
     Raises:
-        PublishError: the receipt is unreadable, or a stem could not be installed.
+        PublishError: the receipt is unreadable, a stem could not be installed, or the
+            staged copy of an installed one could not be removed.
     """
     base = _RECEIPT_BASE.fullmatch(receipt.name.removesuffix(RECEIPT_SUFFIX))
     if base is None:
@@ -544,10 +672,9 @@ def reinstall_held(
             held = _held_original(receipt.parent / HELD, base, side, stems[side].md5)
             if held is None:
                 continue
-            _own_slot(receipt, ticket, side)
-            if not _install_again(held, final, stems[side].md5):
+            if not _install_again(held, side, receipt, ticket, home):
                 continue
-            _logger().info("call stem installed again", side=side, path=str(final))
+            _tell(_logger().info, "call stem installed again", side=side, path=str(final))
             installed.append(side)
     return installed
 
@@ -684,7 +811,7 @@ def _delete_held(
             if confirmed_last and md5 == md5s[side] and _unchanged(now, info):
                 os.unlink(asides[side], dir_fd=descriptor)
                 del asides[side]
-                _logger().info("call held original deleted", side=side, path=str(held[side]))
+                _tell(_logger().info, "call held original deleted", side=side, path=str(held[side]))
                 deleted.append(held[side])
     except OSError as exc:
         raise PublishError(
@@ -874,14 +1001,24 @@ def _own_slot(receipt: Path, ticket: Receipt, side: Side) -> None:
         raise PublishError(f"{sidecar} names another recording than {receipt}")
 
 
-def _install_again(held: Path, final: Path, md5: str) -> bool:
-    part: Path | None = None
+def _install_again(held: Path, side: Side, receipt: Path, ticket: Receipt, home: Path) -> bool:
+    stem = ticket.mic if side == "mic" else ticket.app
+    final = Path(stem.path)
     try:
-        part = _staging(final)
-        copy_stem(held, part)
-        if _digest(part)[1] != md5:
-            raise PublishError(f"the copy of {held} for {final} does not match its receipt")
-        install_final(part, final)
+        folder = final.parent.stat()
+        _own_slot(receipt, ticket, side)
+        with _staged_stem(final, home) as part:
+            copy_stem(held, part)
+            if _digest(part)[1] != stem.md5:
+                raise PublishError(f"the copy of {held} for {final} does not match its receipt")
+            # Both ways of installing keep the staged file's inode.
+            inode = part.stat().st_ino
+            _install(part, final, folder)
+            try:
+                _check_folder(final, folder)
+            except PublishError:
+                _uninstall({side: inode}, {side: final}, None)
+                raise
     except FileExistsError:
         # Something other than a publish put a file at the name after the check; it stays.
         return False
@@ -890,9 +1027,6 @@ def _install_again(held: Path, final: Path, md5: str) -> bool:
     except ValueError as exc:
         # A receipt path holding a NUL byte, which the message leaves out.
         raise PublishError(f"a path in the receipt names no file: {exc}") from exc
-    finally:
-        if part is not None:
-            part.unlink(missing_ok=True)
     return True
 
 
@@ -987,47 +1121,67 @@ def _same_content(final: Path, source: StemRecord) -> bool:
         raise PublishError(f"cannot read {final}: {exc.strerror or exc}") from exc
 
 
+def _followed(final: Path, inode: int, opened: int | None) -> Path:
+    # A folder moved after an install took that stem along.
+    if opened is not None:
+        with contextlib.suppress(OSError):
+            path = _path_of(opened) / final.name
+            if path.stat().st_ino == inode:
+                return path
+    return final
+
+
+def _uninstall(
+    installed: Mapping[Side, int], finals: Mapping[Side, Path], opened: int | None
+) -> None:
+    # A final name is never left for one side only. Only a final this run
+    # installed goes, and only while it is still that file; its source is
+    # still in place.
+    for side, inode in installed.items():
+        final = _followed(finals[side], inode, opened)
+        try:
+            if final.stat().st_ino == inode:
+                final.unlink()
+        except OSError as undo:
+            _tell(_logger().error, "cannot take a stem back", path=str(final), error=str(undo))
+
+
 def _move(
     copying: list[Side],
     sources: Mapping[Side, Path],
     finals: Mapping[Side, Path],
     measured: Mapping[Side, _Measured],
+    home: Path,
+    folder: os.stat_result,
+    opened: int | None,
 ) -> None:
     parts: dict[Side, Path] = {}
     installed: dict[Side, int] = {}
     try:
-        for side in copying:
-            parts[side] = _staging(finals[side])
-            copy_stem(sources[side], parts[side])
-            if _digest(parts[side]) != (measured[side].record.size, measured[side].record.md5):
-                raise PublishError(f"the copy of {sources[side]} does not match it")
-        for side in copying:
-            _stamp_times(parts[side], measured[side])
-        for side in copying:
-            if finals[side].exists():
-                raise InputValidationError(f"{finals[side]} appeared while publishing")
-            # Both ways of installing keep the staged file's inode.
-            inode = parts[side].stat().st_ino
-            try:
-                install_final(parts[side], finals[side])
-            except FileExistsError as exc:
-                raise InputValidationError(f"{finals[side]} appeared while publishing") from exc
-            installed[side] = inode
+        with contextlib.ExitStack() as staged:
+            for side in copying:
+                parts[side] = staged.enter_context(_staged_stem(finals[side], home))
+                copy_stem(sources[side], parts[side])
+                if _digest(parts[side]) != (measured[side].record.size, measured[side].record.md5):
+                    raise PublishError(f"the copy of {sources[side]} does not match it")
+            for side in copying:
+                _stamp_times(parts[side], measured[side])
+            for side in copying:
+                if finals[side].exists():
+                    raise InputValidationError(f"{finals[side]} appeared while publishing")
+                # Both ways of installing keep the staged file's inode.
+                inode = parts[side].stat().st_ino
+                try:
+                    _install(parts[side], finals[side], folder)
+                except FileExistsError as exc:
+                    raise InputValidationError(f"{finals[side]} appeared while publishing") from exc
+                installed[side] = inode
+            # The sidecar goes only beside the stems.
+            for side in SIDES:
+                _check_folder(finals[side], folder)
     except (OSError, AppError) as exc:
-        # A final name is never left for one side only. Only a final this run
-        # installed goes, and only while it is still that file; its source is
-        # still in place.
-        for side, inode in installed.items():
-            try:
-                if finals[side].stat().st_ino == inode:
-                    finals[side].unlink()
-            except OSError as undo:
-                _logger().error("cannot take a stem back", path=str(finals[side]), error=str(undo))
-        # Only this run's own staged files; another run's are not ours to remove.
-        for part in parts.values():
-            with contextlib.suppress(OSError):
-                part.unlink(missing_ok=True)
+        _uninstall(installed, finals, opened)
         if isinstance(exc, AppError):
             raise
-        folder = next(iter(finals.values())).parent
-        raise PublishError(f"cannot publish into {folder}: {exc.strerror or exc}") from exc
+        target = finals["mic"].parent
+        raise PublishError(f"cannot publish into {target}: {exc.strerror or exc}") from exc
