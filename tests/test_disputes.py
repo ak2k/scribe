@@ -1529,3 +1529,88 @@ def test_the_docs_say_which_stretches_only_one_engine_heard_are_listed() -> None
         "The pick also records each stretch of UNHEARD_WORDS or more words only the "
         "reference recognizer heard, and each becomes an entry too."
     ) in module
+
+
+@pytest.mark.parametrize(
+    ("talk", "dropped", "recorded", "left"),
+    [
+        pytest.param(
+            "we ship and test it and I think so too then we go on",
+            range(5, 10),
+            [[5.0, 9.5, "and I think so too"]],
+            [],
+            id="all-but-its-first-word",
+        ),
+        pytest.param(
+            "so we ship it today but nobody told us we then we go on",
+            range(5, 10),
+            [[5.0, 9.5, "but nobody told us we"]],
+            [],
+            id="all-but-its-last-word",
+        ),
+        pytest.param(
+            "so we ship it today and nobody told them so far we then we go on and stop",
+            range(5, 12),
+            [[5.0, 11.5, "and nobody told them so far we"]],
+            [],
+            id="words-left-on-each-side-are-not-one-stretch",
+        ),
+        pytest.param(
+            "so we ship and test it when we ship and nobody told them so far then you go on",
+            range(7, 15),
+            [[7.0, 14.5, "we ship and nobody told them so far"]],
+            [(7.0, 10.0, "we ship and")],
+            id="three-words-left-before",
+        ),
+        pytest.param(
+            "well we could ship it but nobody told them so far we could ship then you go on",
+            range(6, 14),
+            [[6.0, 13.5, "nobody told them so far we could ship"]],
+            [(10.5, 13.5, "we could ship")],
+            id="three-words-left-after",
+        ),
+    ],
+)
+def test_a_stretch_a_later_fill_put_in_partly_is_listed_without_those_words(
+    talk: str,
+    dropped: range,
+    recorded: list[list[float | str]],
+    left: list[tuple[float, float, str]],
+) -> None:
+    both = _timed(*talk.split())
+    said = [word for at, word in enumerate(both) if at not in dropped]
+    picked = _picked(said, both)
+    reference = Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx", model="mlx-community/parakeet-tdt-0.6b-v3"),
+        duration=None,
+        text="",
+        words=both,
+    )
+
+    filled, _ = fill_holes(picked, reference)
+
+    assert filled.engine.params["pick_unheard"] == json.dumps(recorded)
+    found = find_disputes(filled, Path("m.json")).entries
+    assert [entry.kind for entry in found].count("fill") == 1
+    assert [
+        (entry.start, entry.end, entry.other) for entry in found if entry.kind == "unheard"
+    ] == left
+
+
+def test_a_stretch_keeps_the_words_a_fill_put_in_at_another_time() -> None:
+    filled = _transcript(
+        words=[Word(text="so", start=20.0, end=20.5), Word(text="be it", start=21.0, end=21.5)],
+        params={
+            "pick_unheard": '[[4.0, 6.5, "so be it"]]',
+            "fill_ranges": "[[20.0, 21.5]]",
+            "fill_counts": "[2]",
+        },
+    )
+
+    found = find_disputes(filled, Path("m.json")).entries
+
+    assert [(entry.start, entry.end, entry.other, entry.delivered) for entry in found] == [
+        (4.0, 6.5, "so be it", ""),
+        (20.0, 21.5, "", "so be it"),
+    ]

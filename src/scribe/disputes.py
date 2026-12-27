@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, assert_never
 
@@ -236,22 +237,22 @@ def _counts(transcript: Transcript, path: Path, ranges: int) -> list[int] | None
 
 def _filled(
     words: Sequence[Word], path: Path, index: int, span: tuple[float, float], count: int | None
-) -> list[str]:
+) -> list[Word]:
     start, end = span
     if count is None:
         # Time alone cannot tell the word that closed the hole from the fill's
         # own words when it lies inside the span, or at its end with no length.
-        return [word.text for word in words if start <= word.start and word.end <= end]
+        return [word for word in words if start <= word.start and word.end <= end]
     # The fill put its words in as one run, just before the word that closed the
     # hole, the first starting at the span's start.
     first = next((at for at, word in enumerate(words) if word.start >= start), len(words))
-    held = words[first : first + count]
+    held = list(words[first : first + count])
     if len(held) < count:
         raise InputValidationError(
             f"{path} has a fill_counts of {count} for range {index} of fill_ranges, but only "
             f"{len(held)} words start at or after it"
         )
-    return [word.text for word in held]
+    return held
 
 
 def _started(words: Sequence[Word], span: tuple[float, float]) -> list[str]:
@@ -340,6 +341,35 @@ def _unheard(stretch: _Stretch, said: str, heard: str) -> Dispute:
     )
 
 
+def _left_out(stretch: _Stretch, put_in: Sequence[Word]) -> list[_Stretch]:
+    """Return the parts of a stretch that hold no word a fill put in: all of it, if none did.
+
+    A part shorter than UNHEARD_WORDS is left out, as the pick leaves out such a stretch. The
+    record gives no word's time, so a part's times are bounded by the put-in words beside it.
+    """
+    start, end, quote = stretch
+    heard = quote.split()
+    held = [
+        (text, word)
+        for word in put_in
+        if start <= word.start and word.end <= end
+        for text in word.text.split()
+    ]
+    # Both are the reference's words in its order. The last block is empty, past both ends.
+    *blocks, _ = SequenceMatcher(
+        None, heard, [text for text, _ in held], autojunk=False
+    ).get_matching_blocks()
+    if not blocks:
+        return [stretch]
+    parts: list[_Stretch] = []
+    at, low = 0, start
+    for first, second, size in blocks:
+        parts.append((low, max(low, held[second][1].start), " ".join(heard[at:first])))
+        at, low = first + size, max(low, held[second + size - 1][1].end)
+    parts.append((low, end, " ".join(heard[at:])))
+    return [part for part in parts if len(normalized(part[2])) >= UNHEARD_WORDS]
+
+
 def _credited(fill: str, heard: str, span: tuple[float, float], rows: Sequence[_Row]) -> str:
     """Name the engine(s) a fill's words may have come from, once the pick ran over them.
 
@@ -370,7 +400,7 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
         unresolved span. B: the pick unsure or failed. C: readings MANY_WORDS
         or more words apart. D: fewer. E: none, the readings differing only
         with the words around them. Every stretch in pick_unheard is in A too,
-        less those inside a span a fill from the pick's reference filled.
+        less the words a fill from the pick's reference put in.
 
     Raises:
         InputValidationError: there is no pick_record, or it, pick_unheard, the
@@ -388,22 +418,26 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
     counts = _counts(transcript, path, len(fills))
     stretches = _pick_unheard(transcript, path)
     entries = [_spot(row, said, heard) for row in rows]
-    # A fill run after the pick put in every word of a stretch its span holds, and quotes them.
-    put_in = fills if filler == reference else []
+    runs = [
+        _filled(words, path, index, span, None if counts is None else counts[index])
+        for index, span in enumerate(fills)
+    ]
+    # A fill run after the pick can put in words of a stretch, and its own entry quotes them.
+    put_in = [word for run in runs for word in run] if filler == reference else []
     entries += [
-        _unheard(stretch, said, heard)
+        _unheard(part, said, heard)
         for stretch in stretches or []
-        if not any(start <= stretch[0] and stretch[1] <= end for start, end in put_in)
+        for part in _left_out(stretch, put_in)
     ]
     entries += [
         _span(
             "fill",
-            _filled(words, path, index, span, None if counts is None else counts[index]),
+            [word.text for word in run],
             span,
             _credited(_name(filler), heard, span, rows),
             said,
         )
-        for index, span in enumerate(fills)
+        for span, run in zip(fills, runs, strict=True)
     ]
     entries += [
         _span("unresolved", _started(words, span), span, "", "")
