@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
+import io
 import os
 import resource
 import shutil
 import signal
 import stat
+import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 import pytest
 from typer.testing import CliRunner
@@ -20,7 +23,7 @@ from scribe.tracks import merge_tracks
 from tests.cleanup_fakes import patch_backend
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Buffer, Generator
 
     from scribe.outputs import OutputPlan
     from scribe.tracks import Merged, TrackFile
@@ -1021,3 +1024,31 @@ def test_the_readme_and_the_help_say_another_offset_is_reported_and_not_applied(
     ) in help_text
     assert "The offset applied is never measured from the words" in help_text
     assert "stderr has one summary line" in help_text
+
+
+class _OneLineReader(io.BytesIO):
+    """A stderr whose reader closes the pipe once it holds a whole line."""
+
+    @override
+    def write(self, data: Buffer, /) -> int:
+        if b"\n" in self.getvalue():
+            raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
+        return super().write(data)
+
+
+def test_a_stderr_reader_that_leaves_after_one_line_does_not_fail_the_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    out = tmp_path / "merged.json"
+    reader = _OneLineReader()
+    monkeypatch.setattr(
+        sys, "stderr", io.TextIOWrapper(reader, encoding="utf-8", write_through=True)
+    )
+
+    with pytest.raises(SystemExit) as stopped:
+        app(["merge", str(mic), str(app_path), "--out", str(out)])
+
+    assert stopped.value.code == 0
+    assert capsys.readouterr().out == f"{out}\n"
+    assert reader.getvalue().endswith(b"merge again with --offset 1.20\n")

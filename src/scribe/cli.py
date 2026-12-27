@@ -586,8 +586,9 @@ def transcribe(
     typer.echo(str(plan["--out"]))
 
 
-def _warn(message: str) -> None:
-    typer.echo(f"scribe: {_one_line(message)}", err=True)
+def _warn(*messages: str) -> None:
+    # One write: a reader that leaves after the first line cannot fail the lines after it.
+    typer.echo("\n".join(f"scribe: {_one_line(message)}" for message in messages), err=True)
 
 
 def _kept_as_is(out: Path) -> str | None:
@@ -2467,16 +2468,17 @@ def _report_merge(merged: Merged) -> None:
     words = merged.transcript.words
     kept = sum(word.track == MIC for word in words)
     runs = "/".join(str(count) for count in count_runs(merged.dropped))
-    _warn(
+    lines = [
         f"merged {len(words) - kept} app words and {kept} of {kept + len(merged.dropped)} mic "
         f"words; {len(merged.dropped)} mic words dropped as {BLEED_RULE} copies, by run length "
         f"1/2/3+: {runs}; offset {merged.offset:+.3f} s, from --offset"
-    )
+    ]
     if merged.skew is not None:
-        _warn(
+        lines.append(
             f"the mic repeats the app at offset {merged.skew:+.2f} s, not the one applied, so "
             f"the far side's words may stand as yours; merge again with --offset {merged.skew:.2f}"
         )
+    _warn(*lines)
 
 
 def _report_fill(fill: Fill) -> None:
