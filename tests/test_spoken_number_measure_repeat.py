@@ -66,3 +66,26 @@ def test_a_repeat_that_only_cleanup_ties_to_its_measure_is_not_added() -> None:
         ("We hired five, five people, half remote.", "We hired five people, five remote.", ["5"]),
     ]
     assert [verify_numbers(*row[:2]).added for row in invented] == [row[2] for row in invented]
+
+
+def test_a_repeat_before_a_bare_word_that_is_no_measure_is_a_stutter() -> None:
+    stutters = [
+        # A calendar year before the bare word.
+        ("By the twenty twenty, twenty twenty year end we grew.", "By the 2020 year end we grew."),
+        ("in twenty twenty, twenty twenty year over year growth", "in 2020 year over year growth"),
+        ("in 2024, 2024 year to date", "in 2024 year to date"),
+        ("since 1998 1998 month end", "since 1998 month end"),
+        # A word that opens a comparison of periods.
+        ("up five, five year over year", "up 5 year over year"),
+        ("up five, five week-on-week", "up 5 week-on-week"),
+        ("we closed ten, ten month to date", "we closed 10 month to date"),
+    ]
+    assert {row: diff for row in stutters if (diff := verify_numbers(*row)).reduced} == {}
+    lost = [
+        ("two thousand, two thousand-year-old trees", "2000-year-old trees", "2000"),
+        ("2024 2024\u2010page reports", "2024\u2010page reports", "2024"),
+        ("2024 2024\u2011page reports", "2024\u2011page reports", "2024"),
+        ("2100 2100 day streaks", "2100 day streaks", "2100"),
+        ("five five day on call shifts", "5 day on call shifts", "5"),
+    ]
+    assert [verify_numbers(*row[:2]).reduced for row in lost] == [[row[2]] for row in lost]

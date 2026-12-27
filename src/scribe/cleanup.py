@@ -183,9 +183,16 @@ _SPOKEN_SIGN = re.compile(
 # has no such key.
 _SUFFIXES = r"[kK]|M|B|bn"
 _SCALE_JOIN = rf"(?:{_SCALE_GAP}|[-\u2010\u2011])"
-# What follows a number that is the size in a measure ("10" in "10-year loans").
+_MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
+# What follows a number that is the size in a measure ("10" in "10-year loans"). A
+# blank ties the two less than a hyphen: before it 1900 to 2099 is a calendar year
+# ("2020 year end"), and the word after it can compare periods ("5 year over year",
+# "10 month to date").
 _MEASURE_AFTER = re.compile(
-    rf"(?<=\d){_SCALE_JOIN}(?:{'|'.join(sorted(MEASURES))})\b", re.ASCII | re.IGNORECASE
+    rf"(?<=\d)(?:[-\u2010\u2011]|(?<!\b(?:19|20)\d\d){_SCALE_GAP}"
+    rf"(?!(?P<period>{_MEASURE}){_SCALE_JOIN}(?:over|on|to){_SCALE_JOIN}(?:(?P=period)|date)\b))"
+    rf"{_MEASURE}",
+    re.ASCII | re.IGNORECASE,
 )
 _SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
 # `digitize` reads a bare "hundred" after a number across blanks only, so it gets a
