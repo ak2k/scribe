@@ -590,6 +590,25 @@ def _warn(message: str) -> None:
     typer.echo(f"scribe: {_one_line(message)}", err=True)
 
 
+def _warn_or_drop(message: str) -> None:
+    """Print a line that a stderr with no room or no reader loses, which must fail nothing.
+
+    It goes past the stream's buffer: a line held there fails again at interpreter shutdown,
+    which exits 120.
+    """
+    stream = sys.stderr
+    # A process started with no stderr has None here.
+    if stream is None:
+        return
+    with suppress(OSError, ValueError):
+        try:
+            descriptor = stream.fileno()
+        except io.UnsupportedOperation:
+            _warn(message)
+            return
+        os.write(descriptor, f"scribe: {_one_line(message)}\n".encode())
+
+
 def _kept_as_is(out: Path) -> str | None:
     """Say in one line why the cross-check must leave `out` as written; None if it may."""
     # The fill and the pick swap a temporary file in over --out, which would
@@ -2479,16 +2498,11 @@ def _report_merge(merged: Merged) -> None:
 
 
 def _report_skew(merged: Merged) -> None:
-    if merged.skew is None:
-        return
-    # A stderr with no room or no reader left for this line must not fail a merge already written.
-    with suppress(OSError, ValueError):
-        _warn(
+    if merged.skew is not None:
+        _warn_or_drop(
             f"the mic repeats the app at offset {merged.skew:+z.2f} s, not the one applied, so "
             f"the far side's words may stand as yours; merge again with --offset {merged.skew:z.2f}"
         )
-    # call-finish and call-sweep go on in this process, and their own lines need stderr.
-    _drop_unwritable_stderr(restore=True)
 
 
 def _report_fill(fill: Fill) -> None:
@@ -5352,11 +5366,10 @@ def _voices_after_turns(turns_path: Path) -> None:
         _drop_unwritable_stderr()
 
 
-def _drop_unwritable_stderr(*, restore: bool = False) -> None:
+def _drop_unwritable_stderr() -> None:
     """Point stderr at /dev/null when a flush of it fails.
 
-    The line it holds would fail again at interpreter shutdown, which exits 120. With `restore`,
-    stderr is put back once that line is gone, so later lines are still tried.
+    The line it holds would fail again at interpreter shutdown, which exits 120.
     """
     stream = sys.stderr
     # A process started with no stderr has None here, and nothing waits to be written.
@@ -5367,7 +5380,6 @@ def _drop_unwritable_stderr(*, restore: bool = False) -> None:
             stream.flush()
         except OSError:
             descriptor = stream.fileno()
-            kept = os.dup(descriptor) if restore else None
             devnull = os.open(os.devnull, os.O_WRONLY)
             # A closed stderr's descriptor is the lowest free one, so /dev/null can open there.
             if devnull != descriptor:
@@ -5376,9 +5388,6 @@ def _drop_unwritable_stderr(*, restore: bool = False) -> None:
                 finally:
                     os.close(devnull)
             stream.flush()
-            if kept is not None:
-                os.dup2(kept, descriptor)
-                os.close(kept)
 
 
 def _turns_to_apply(path: Path) -> Path:

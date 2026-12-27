@@ -1222,3 +1222,24 @@ def test_a_path_that_stdout_refuses_does_not_cost_the_second_line(tmp_path: Path
 
     assert code == 120
     assert "merge again with --offset 1.20\n" in said.read_text()
+
+
+def test_a_second_line_that_does_not_fit_stderr_needs_no_free_descriptor_to_be_dropped(
+    tmp_path: Path,
+) -> None:
+    reader, writer = _pipe_with_room(200)
+    # Every descriptor below the lowest free one is taken, so a limit one above leaves that one,
+    # which the merge needs to write its output.
+    limit = (
+        "free = os.open(os.devnull, os.O_RDONLY); os.close(free); "
+        "resource.setrlimit(resource.RLIMIT_NOFILE, (free + 1, free + 1))"
+    )
+
+    result = _run_merge(tmp_path, writer, limit=limit)
+    os.close(writer)
+    said = os.read(reader, 1 << 20).lstrip(b"\0")
+    os.close(reader)
+
+    assert result == (0, f"{os.devnull}\n".encode())
+    assert said.startswith(b"scribe: merged 48 app words and 54 of 54 mic words")
+    assert said.count(b"\n") == 1
