@@ -982,19 +982,27 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
-def _ties(
-    digits: str, *, hyphen: bool = False, pattern: re.Pattern[str] = _TIE
-) -> Counter[tuple[str, str]]:
-    """How often each value stands before each measure word, less every stutter.
+def _tie(
+    digits: str, number: _Number, *, hyphen: bool = False, pattern: re.Pattern[str] = _TIE
+) -> re.Match[str] | None:
+    """The measure word the number stands before, unless it is a stutter.
 
     With `hyphen`, only where a hyphen joins the two.
     """
+    tie = pattern.match(digits, number.end)
+    if tie is None or (number.repeats and not _is_size(digits, number.end)):
+        return None
+    return None if hyphen and digits[number.end] not in "-\u2010\u2011" else tie
+
+
+def _ties(
+    digits: str, *, hyphen: bool = False, pattern: re.Pattern[str] = _TIE
+) -> Counter[tuple[str, str]]:
+    """How often each value stands before each measure word, as `_tie` finds them."""
     return Counter(
         (number.value, _measure(tie))
         for number in _numbers(digits)
-        if (tie := pattern.match(digits, number.end)) is not None
-        and (not number.repeats or _is_size(digits, number.end))
-        and not (hyphen and digits[number.end] not in "-\u2010\u2011")
+        if (tie := _tie(digits, number, hyphen=hyphen, pattern=pattern)) is not None
     )
 
 
@@ -1011,14 +1019,45 @@ def _measures_after(digits: str, end: int, *, later: bool) -> Iterator[str]:
         end = word.end()
 
 
+def _phrases(digits: str) -> dict[tuple[str, str], list[_Number]]:
+    """The numbers of each value before each measure word, in order.
+
+    The word comes next, or later in the turn where the number is a repeat.
+    """
+    phrases: dict[tuple[str, str], list[_Number]] = {}
+    for number in _numbers(digits):
+        measure = next(_measures_after(digits, number.end, later=number.repeats), None)
+        if measure is not None:
+            phrases.setdefault((number.value, measure), []).append(number)
+    return phrases
+
+
+def _twins(text: str, other: str) -> dict[int, _Number]:
+    """The number of `other` in the same phrase, for the end of each number in `text`.
+
+    Cleanup keeps the order of what was said. So where both texts have a value as often
+    before a measure word, the first is the first there, and so on.
+    """
+    theirs = _phrases(other)
+    return {
+        number.end: twin
+        for phrase, ours in _phrases(text).items()
+        if len(ours) == len(theirs.get(phrase, ()))
+        for number, twin in zip(ours, theirs[phrase], strict=True)
+    }
+
+
 def _size_in(text: str, other: str, *, hyphen: bool = False) -> Callable[[str, int], bool]:
     """Whether a repeat in `text` can be the size in a measure where the text is `other`.
 
-    It can where `other` ties its value to a measure word that follows it here. Each tie
-    that `other` has more than `text` stands for one repeat, so a stutter elsewhere gets none.
+    It can where `other` ties the number of the same phrase to its measure word. Where the
+    phrases do not pair up, it can where `other` ties its value to a measure word that
+    follows it here: each tie that `other` has more than `text` stands for one repeat, so a
+    stutter elsewhere gets none.
     With `hyphen`, the word comes next here and `other` has the hyphen: the repeat then is
     a size, also where the words alone read as a year ("2020 2020 page binders").
     """
+    twins = _twins(text, other)
     # A hyphen can also join a number that is no repeat to its word, whatever follows the two.
     written = _ties(text, pattern=_MEASURE_NEXT if hyphen else _TIE)
     left = _ties(other, hyphen=hyphen) - written
@@ -1028,8 +1067,14 @@ def _size_in(text: str, other: str, *, hyphen: bool = False) -> Callable[[str, i
             continue
         after = _measures_after(text, number.end, later=not hyphen)
         ties = ((number.value, measure) for measure in after)
+        twin = twins.get(number.end)
+        if hyphen and _MEASURE_NEXT.match(text, number.end) is None:
+            twin = None
         if _is_size(text, number.end):
             sizes.add(number.end)
+        elif twin is not None:
+            if _tie(other, twin, hyphen=hyphen) is not None:
+                sizes.add(number.end)
         elif (tie := next((tie for tie in ties if left[tie] > 0), None)) is not None:
             left[tie] -= 1
             sizes.add(number.end)

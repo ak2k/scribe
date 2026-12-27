@@ -522,3 +522,39 @@ def test_a_hyphen_added_to_a_single_number_makes_no_stutter_elsewhere_a_size() -
     ]
     diffs = {row: verify_numbers(*row) for row in same}
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+
+
+def test_a_count_is_compared_with_the_same_phrase_of_the_other_text() -> None:
+    same = [
+        # Cleanup drops the hyphen of one phrase and ties the count of another to its measure.
+        (
+            "A five-page 2024 memo. We sold five five page 2024 bonds.",
+            "A 5 page 2024 memo. We sold 5 5-page 2024 bonds.",
+        ),
+        (
+            "We sold five, five page US bonds. A five-page 2024 memo.",
+            "We sold 5 5-page US bonds. A 5 page 2024 memo.",
+        ),
+        (
+            "A five-page 2024 memo. We sold five five, page US bonds.",
+            "A 5 page 2024 memo. We sold 5 5 page US bonds.",
+        ),
+        (
+            "A five-year 2024 note. We sold five five, uh, year the Fed bonds.",
+            "A 5 year 2024 note. We sold 5 5-year the Fed bonds.",
+        ),
+    ]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+    # The same words with a stutter in the first phrase: the count of the second is new.
+    invented = [
+        (
+            "At five, five page 2024. A five-page 2024 memo.",
+            "At 5 page 2024. Five 5-page 2024 memos.",
+        ),
+        (
+            "A five-page 2024 memo. At five, five page 2024.",
+            "Five 5-page 2024 memos. At 5 page 2024.",
+        ),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
