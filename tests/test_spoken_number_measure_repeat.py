@@ -346,3 +346,26 @@ def test_a_letter_or_name_after_the_measure_word_keeps_the_size() -> None:
     same += [("At five, five page a nurse.", "At 5 page a nurse.")]
     diffs = {row: verify_numbers(*row) for row in same}
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+
+
+def test_a_numbered_reference_inside_a_sentence_leaves_a_stutter() -> None:
+    tails = ["for details", "and page three", "shows the plan", "today", "- see below", "of it"]
+    same = [
+        (f"See section six, six {word} {number} {tail}.", f"See section 6, {word} {number} {tail}.")
+        for tail in tails
+        for word, number in (("page", "two"), ("day", "one"), ("week", "12"))
+    ]
+    # A hyphen in either text shows that the number sizes the word after it.
+    same.append(("three three day two meal plans", "three 3-day 2-meal plans"))
+    same.append(("three three-day two-meal plans", "three 3 day 2 meal plans"))
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+    lost = [
+        ("three three day two meal plans", "3-day 2-meal plans", "3"),
+        ("three three day one meal plans", "3-day 1-meal plans", "3"),
+        ("three three day two night trips", "3 day 2 night trips", "3"),
+        ("five five year 3% notes", "5 year 3% notes", "5"),
+    ]
+    assert {row: verify_numbers(*row[:2]).reduced for row in lost} == {
+        row: [row[2]] for row in lost
+    }

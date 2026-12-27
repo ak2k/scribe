@@ -189,6 +189,21 @@ _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 # a measure word qualify it.
 _FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
 _NUMBER_AFTER = rf"{_MEASURE}{_SCALE_GAP}(?:\d++(?:[.,]\d+)*+|one\b)"
+# A number after a measure word makes a reference of the two ("6, page 2 for details"),
+# unless that number is a percentage or itself the size of what follows ("3 day 2 person
+# trips"). A hyphen or one of these words shows that; `_tie_sizes` adds the hyphen.
+_REFERENCE = (
+    rf"(?:feet|{'|'.join(sorted(MEASURES))})s?{_SCALE_GAP}(?:\d++(?:[.,]\d+)*+|one\b)"
+    r"(?! ?%|[-\u2010\u2011][a-z]|[ \t\u00a0-]+(?:night|hour|minute|person"
+    rf"|{'|'.join(sorted(MEASURES))})\b)"
+)
+_SIZE_AFTER = re.compile(
+    rf"(?P<reference>\b{_MEASURE}{_SCALE_GAP}(?P<number>\d+|one)){_SCALE_GAP}(?P<word>[a-z]+)\b",
+    re.ASCII | re.IGNORECASE,
+)
+_HYPHEN_WORD = re.compile(
+    r"\b(\d+|one)[-\u2010\u2011]([a-z]+)\b(?![-\u2010\u2011])", re.ASCII | re.IGNORECASE
+)
 # After a blank or a filler a measure word can also open a phrase of its own: it comes
 # twice ("5 year over year", "10 month to date"), or a determiner, a pronoun, a title,
 # "of" or "number" follows it ("6, page the doctor"). A capital or a hyphen makes the word
@@ -203,10 +218,9 @@ _OWN_PHRASE = (
 _FILLER = re.compile(rf"(?<![ \t,]){_FILLERS}", re.ASCII | re.IGNORECASE)
 # What follows a number that is the size in a measure ("10" in "10-year loans").
 _HYPHEN_MEASURE = re.compile(rf"(?<=\d)[-\u2010\u2011]{_MEASURE}", re.ASCII | re.IGNORECASE)
-# A number after the measure word makes it a reference ("6 page 2"), unless a word goes
-# with that number ("3 day 2 person trips"); after a filler, only a hyphen shows that.
+# After a filler, only a hyphen shows that a number after the measure word is a size.
 _BLANK_MEASURE = re.compile(
-    rf"(?:(?<=\d){_SCALE_GAP}(?!{_NUMBER_AFTER}(?!{_SCALE_JOIN}[a-z]))"
+    rf"(?:(?<=\d){_SCALE_GAP}(?!{_REFERENCE})"
     rf"|{_FILLERS}(?!{_NUMBER_AFTER}(?![-\u2010\u2011][a-z])))(?!{_OWN_PHRASE}){_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
@@ -937,6 +951,22 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
+def _tie_sizes(digits: str, other: str) -> str:
+    """Hyphenate "2 meal" in "3 day 2 meal plans" where `other` writes "2-meal"."""
+
+    def pair(number: str, word: str) -> tuple[str, str]:
+        return "1" if number.lower() == "one" else number, word.lower()
+
+    tied = {pair(*match.group(1, 2)) for match in _HYPHEN_WORD.finditer(other)}
+
+    def tie(match: re.Match[str]) -> str:
+        if pair(*match.group("number", "word")) not in tied:
+            return match.group()
+        return f"{match['reference']}-{match['word']}"
+
+    return _SIZE_AFTER.sub(tie, digits)
+
+
 def _size_in(text: str, other: str) -> Callable[[str, int], bool]:
     """Whether a repeat in `text` can be the size in a measure where the text is `other`.
 
@@ -985,6 +1015,7 @@ def _surplus(
 
 def _number_diff(before: str, after: str) -> NumberDiff:
     said, kept = spoken_values(before), spoken_values(after)
+    said, kept = _tie_sizes(said, kept), _tie_sizes(kept, said)
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
