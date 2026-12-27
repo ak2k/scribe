@@ -20,6 +20,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
+from functools import lru_cache
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,10 +28,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from scribe.claude_cli import DEFAULT_MODEL, Completion
 from scribe.errors import InputValidationError
 from scribe.schema import Turn
-from scribe.spoken_numbers import digitize, ends_in_quantifier
+from scribe.spoken_numbers import MEASURES, digitize, ends_in_quantifier
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
     from datetime import datetime
     from pathlib import Path
 
@@ -183,6 +184,72 @@ _SPOKEN_SIGN = re.compile(
 # has no such key.
 _SUFFIXES = r"[kK]|M|B|bn"
 _SCALE_JOIN = rf"(?:{_SCALE_GAP}|[-\u2010\u2011])"
+_MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
+# The fillers rule 2 of the prompt removes, less "sort of" and "kind of", which before
+# a measure word qualify it.
+_FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
+# A number after a measure word makes a reference of the two ("6, page 2 for details"),
+# unless that number is a percentage or itself the size of what follows ("3 day 2 person
+# trips"). A hyphen or one of these words shows that, or a hyphen before the measure word.
+_REFERENCE = (
+    rf"(?:feet|{'|'.join(sorted(MEASURES))})s?{_SCALE_GAP}(?:\d++(?:[.,]\d+)*+|one\b)"
+    r"(?! ?%|[-\u2010\u2011][a-z]|[ \t\u00a0-]+(?:night|hour|minute|person"
+    rf"|{'|'.join(sorted(MEASURES))})\b)"
+)
+# A comparison of periods has no size, also after a hyphen ("5-year over year").
+_PERIODS = (
+    rf"(?P<period>{_MEASURE}){_SCALE_JOIN}(?:(?:over|on|upon|by|after|to|for|in|against|versus"
+    rf"|vs){_SCALE_JOIN}(?P=period)|to{_SCALE_JOIN}date)\b"
+)
+# After a blank or a filler a measure word can also open another phrase of its own: a
+# determiner, a pronoun, a title, "of" or "number" follows it ("6, page the doctor"). A
+# capital or a hyphen makes the word a name or part of one ("US bonds", "A-rated bonds"),
+# and "a day a week" is a rate.
+_OWN_PHRASE = (
+    rf"{_MEASURE}{_SCALE_GAP}(?:(?:(?:numbers?|no\.?){_SCALE_GAP}|\#)(?:\d|one\b)"
+    rf"|(?-i:an?\b(?!{_SCALE_GAP}{_MEASURE})|(?:any|every|some)(?:one|body)?|the|this|that"
+    r"|these|those|each|my|your|his|her|its|our|their|me|him|them|us|it|you|[Dd]r|[Mm]rs?|Ms"
+    r"|of)\b(?![-\u2010\u2011/]\w))"
+)
+# What follows a number that is the size in a measure ("10" in "10-year loans").
+_HYPHEN_MEASURE = re.compile(
+    rf"(?<=\d)[-\u2010\u2011](?!{_PERIODS}){_MEASURE}", re.ASCII | re.IGNORECASE
+)
+_BLANK_MEASURE = re.compile(
+    rf"(?:(?<=\d){_SCALE_GAP}|{_FILLERS})(?!{_PERIODS}|{_REFERENCE}|{_OWN_PHRASE}){_MEASURE}",
+    re.ASCII | re.IGNORECASE,
+)
+# The same measure in any form ("5 pages", "3 feet").
+_ANY_MEASURE = rf"(?!{_PERIODS})(?P<measure>feet|{'|'.join(sorted(MEASURES))})s?\b"
+_TIE = re.compile(
+    rf"(?:(?<=\d)[-\u2010\u2011]|(?:(?<=\d){_SCALE_GAP}|{_FILLERS})(?!{_REFERENCE}|{_OWN_PHRASE}))"
+    rf"{_ANY_MEASURE}",
+    re.ASCII | re.IGNORECASE,
+)
+# The other text can tie the number to a measure word next to it whatever follows the two.
+_MEASURE_NEXT = re.compile(
+    rf"(?:(?<=\d){_SCALE_JOIN}|{_FILLERS}){_ANY_MEASURE}", re.ASCII | re.IGNORECASE
+)
+# A measure word before the next number, in the same turn: the other text can tie it to the
+# number before ("five five, page reports" cleaned to "five five-page reports").
+_MEASURE_LATER = re.compile(rf"(?:(?!\n\s*\n)\D)*?\b{_ANY_MEASURE}", re.ASCII | re.IGNORECASE)
+# The end of a calendar year said twice, and the word that goes with a year across a
+# blank ("2020 year end"). "2,000" and "2020 year old" hold no year.
+_YEAR_TWICE = re.compile(
+    rf"(?P<when>\b(?:in|since|by|during|until|till|from|after|before|through){_SCALE_GAP}"
+    rf"(?:[a-z]+{_SCALE_GAP})?)?"
+    r"(?P<year>(?:19|20)\d\d)(?:[ \t,/-]+(?P=year))+,*\Z",
+    re.ASCII | re.IGNORECASE,
+)
+_YEARS_SHOWN = 48
+_CALENDAR_WORD = re.compile(
+    rf"(?:{_SCALE_GAP}|{_FILLERS})(?:day|week|month|year)\b(?!{_SCALE_JOIN}old\b)",
+    re.ASCII | re.IGNORECASE,
+)
+# The one phrase in which "two thousand" said twice is a year: anywhere else it is a count.
+_PERIOD_END = re.compile(
+    rf"(?:{_SCALE_GAP}|{_FILLERS})(?:month|year){_SCALE_JOIN}end\b", re.ASCII | re.IGNORECASE
+)
 _SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
 # `digitize` reads a bare "hundred" after a number across blanks only, so it gets a
 # blank for that hyphen, also after a decimal in words ("two point five-hundred").
@@ -420,7 +487,7 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
     holds when the number check finds the same values in the two sides as in
     the text uncut, so a unit, a sign or a spaced symbol stays with its number
     ("twenty five | dollars", "minus | five", "$ | twenty"), and a repeat it
-    counts once stays in one piece. It reads the text as written, since a line
+    could count once stays in one piece. It reads the text as written, since a line
     break already parts "twenty" from a "five" after it. The piece is read from
     its first word: read from inside a value, its end can read differently
     ("point one four ... nine | thirty" as "9:30"). The digitized text has to
@@ -440,12 +507,16 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
         # A false start reads as a value of its own: the number check takes it
         # as said on either side of a cut, and a cut after it lets the value it
         # starts fit a piece whole.
-        spoken, head, tail = (
-            _numeric_tokens(part, false_starts=False) for part in (whole, before, after)
-        )
-        return spoken == head + tail and (
-            digitize(whole) == digitize(before) + text[left:right] + digitize(after)
-        )
+        values = [spoken_values(part) for part in (whole, before, after)]
+        # A repeat also stays whole where it is the size in a measure: the paragraph
+        # break of a cut parts the two, and the number check then reads one more value.
+        for is_size in (_is_size, _never_size):
+            spoken, head, tail = (
+                _value_tokens(part, false_starts=False, is_size=is_size) for part in values
+            )
+            if spoken != head + tail:
+                return False
+        return digitize(whole) == digitize(before) + text[left:right] + digitize(after)
 
     def beyond(stop: int) -> int:
         return min(stop + _NUMBER_WINDOW, len(words))
@@ -790,10 +861,6 @@ def spoken_values(text: str) -> str:
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
 
 
-def _numeric_tokens(text: str, *, false_starts: bool = True) -> list[str]:
-    return _value_tokens(spoken_values(text), false_starts=false_starts)
-
-
 def _scale(token: str) -> int:
     """The scale of a number's whole part: 0 below a thousand, 1 thousand, 2 million."""
     return (len(re.sub(r"\D", "", token.partition(".")[0])) - 1) // 3
@@ -817,18 +884,61 @@ def _begins(start: str, value: str) -> bool:
     return value.startswith(start)
 
 
-def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
+def _is_size(digits: str, end: int) -> bool:
+    """Whether the repeat ending there is the size in a measure, so no stutter."""
+    if _HYPHEN_MEASURE.match(digits, end):
+        return True
+    if _BLANK_MEASURE.match(digits, end) is None:
+        return False
+    # A blank ties a number less than a hyphen: the repeat can be a calendar year.
+    year = _YEAR_TWICE.search(digits, max(0, end - _YEARS_SHOWN), end)
+    if year is None:
+        return True
+    if year["year"].endswith("00"):
+        return _PERIOD_END.match(digits, end) is None
+    return year["when"] is None and _CALENDAR_WORD.match(digits, end) is None
+
+
+def _never_size(_digits: str, _end: int) -> bool:
+    return False
+
+
+@dataclass(frozen=True)
+class _Number:
+    """A number in a text, and whether it says the number before it again."""
+
+    value: str
+    start: int
+    end: int
+    repeats: bool
+
+
+# One comparison reads each of its two texts many times.
+@lru_cache(maxsize=2)
+def _numbers(digits: str) -> tuple[_Number, ...]:
+    numbers: list[_Number] = []
+    for match in _NUMERIC_TOKEN.finditer(digits):
+        value = _normalize(match.group())
+        repeats = (
+            bool(numbers)
+            and numbers[-1].value == value
+            and _STUTTER_GAP.fullmatch(digits, numbers[-1].end, match.start()) is not None
+        )
+        numbers.append(_Number(value, match.start(), match.end(), repeats))
+    return tuple(numbers)
+
+
+def _value_tokens(
+    digits: str, *, false_starts: bool = True, is_size: Callable[[str, int], object] = _is_size
+) -> list[str]:
     tokens: list[str] = []
     previous_end = 0
-    for match in _NUMERIC_TOKEN.finditer(digits):
-        token = _normalize(match.group())
+    for number in _numbers(digits):
+        token = number.value
         # Speech disfluency repeats a value ("six, six, six"); cleanup removing
-        # the stutter is not a dropped number, so a repeat counts once.
-        stutter = (
-            bool(tokens)
-            and tokens[-1] == token
-            and _STUTTER_GAP.fullmatch(digits, previous_end, match.start()) is not None
-        )
+        # the stutter is not a dropped number, so a repeat counts once. Not before a
+        # measure: in "ten ten-year loans" the first number counts the loans.
+        stutter = number.repeats and not is_size(digits, number.end)
         # A false start of the value said next ("86, 86,400") is a stutter of
         # its leading part: the longer value stands for both, but only when it
         # adds two or more characters to the number ("2, 25%" is two values).
@@ -837,14 +947,14 @@ def _value_tokens(digits: str, *, false_starts: bool = True) -> list[str]:
             and bool(tokens)
             and len(token.removesuffix("%")) >= len(tokens[-1]) + 2
             and _begins(tokens[-1], token)
-            and _FALSE_START_GAP.fullmatch(digits, previous_end, match.start()) is not None
-            and not digits.startswith(_ONE_WORD, match.end())
+            and _FALSE_START_GAP.fullmatch(digits, previous_end, number.start) is not None
+            and not digits.startswith(_ONE_WORD, number.end)
         )
         if false_start:
             tokens[-1] = token
         elif not stutter:
             tokens.append(token)
-        previous_end = match.end()
+        previous_end = number.end
     return tokens
 
 
@@ -872,20 +982,141 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
+def _tie(digits: str, number: _Number, *, hyphen: bool = False) -> re.Match[str] | None:
+    """The measure word the number stands before, unless it is a stutter.
+
+    With `hyphen`, only where a hyphen joins the two.
+    """
+    tie = _TIE.match(digits, number.end)
+    if tie is None or (number.repeats and not _is_size(digits, number.end)):
+        return None
+    return None if hyphen and digits[number.end] not in "-\u2010\u2011" else tie
+
+
+def _ties(digits: str, *, hyphen: bool = False) -> Counter[tuple[str, str]]:
+    """How often each value stands before each measure word, as `_tie` finds them."""
+    return Counter(
+        (number.value, _measure(tie))
+        for number in _numbers(digits)
+        if (tie := _tie(digits, number, hyphen=hyphen)) is not None
+    )
+
+
+def _measure(match: re.Match[str]) -> str:
+    word = match["measure"].lower()
+    return "foot" if word == "feet" else word
+
+
+def _measures_after(digits: str, end: int, *, later: bool) -> Iterator[str]:
+    """The measure word next to the number ending there, or with `later` each one after it."""
+    pattern = _MEASURE_LATER if later else _MEASURE_NEXT
+    while (word := pattern.match(digits, end)) is not None:
+        yield _measure(word)
+        end = word.end()
+
+
+def _phrases(digits: str) -> dict[tuple[str, str], list[_Number]]:
+    """The numbers of each value by the first measure word after them in the turn, in order."""
+    phrases: dict[tuple[str, str], list[_Number]] = {}
+    for number in _numbers(digits):
+        measure = next(_measures_after(digits, number.end, later=True), None)
+        if measure is not None:
+            phrases.setdefault((number.value, measure), []).append(number)
+    return phrases
+
+
+def _twins(text: str, other: str) -> dict[int, _Number]:
+    """The number of `other` in the same phrase, for the end of each number in `text`.
+
+    Cleanup keeps the order of what was said. So where both texts have a value as often
+    before a measure word, the first is the first there, and so on.
+    """
+    theirs = _phrases(other)
+    return {
+        number.end: twin
+        for phrase, ours in _phrases(text).items()
+        if len(ours) == len(theirs.get(phrase, ()))
+        for number, twin in zip(ours, theirs[phrase], strict=True)
+    }
+
+
+def _size_in(text: str, other: str, *, hyphen: bool = False) -> Callable[[str, int], bool]:
+    """Whether a repeat in `text` can be the size in a measure where the text is `other`.
+
+    It can where `other` ties the number of the same phrase to its measure word. Where the
+    phrases do not pair up, it can where `other` ties its value to a measure word that
+    follows it here: each tie that `other` has more than `text` stands for one repeat, so a
+    stutter elsewhere gets none.
+    With `hyphen`, the word comes next here and `other` has the hyphen: the repeat then is
+    a size, also where the words alone read as a year ("2020 2020 page binders").
+    """
+    twins = _twins(text, other)
+    left = _ties(other, hyphen=hyphen) - _ties(text)
+    sizes: set[int] = set()
+    for number in _numbers(text):
+        if not number.repeats:
+            continue
+        after = _measures_after(text, number.end, later=not hyphen)
+        ties = ((number.value, measure) for measure in after)
+        twin = twins.get(number.end)
+        if hyphen and _MEASURE_NEXT.match(text, number.end) is None:
+            twin = None
+        if _is_size(text, number.end):
+            sizes.add(number.end)
+        elif twin is not None:
+            if _tie(other, twin, hyphen=hyphen) is not None:
+                sizes.add(number.end)
+        elif (tie := next((tie for tie in ties if left[tie] > 0), None)) is not None:
+            left[tie] -= 1
+            sizes.add(number.end)
+
+    def is_size(_digits: str, end: int) -> bool:
+        return end in sizes
+
+    return is_size
+
+
+def _surplus(
+    digits: str,
+    other: str,
+    *,
+    false_starts: bool,
+    twice: Callable[[str, int], object] = _is_size,
+) -> Counter[str]:
+    """The copies of each value that `digits` carries and `other` lacks.
+
+    A repeat before a measure can be a count or a stutter, and cleanup can part it from
+    the measure or tie the two. So a copy is a surplus where every repeat counted once
+    says so and no repeat that `twice` keeps in `other` covers it, or where the repeats
+    that are sizes for certain say so and no repeat that can be a size in `other` covers it.
+    """
+
+    def count(text: str, is_size: Callable[[str, int], object]) -> Counter[str]:
+        return Counter(_value_tokens(text, false_starts=false_starts, is_size=is_size))
+
+    possible = count(digits, _size_in(digits, other))
+    folded = (count(digits, _never_size) - count(other, _never_size)) & (
+        possible - count(other, twice)
+    )
+    certain = count(digits, _size_in(digits, other, hyphen=True))
+    return folded | (certain - count(other, _size_in(other, digits)))
+
+
 def _number_diff(before: str, after: str) -> NumberDiff:
-    spoken = Counter(_numeric_tokens(before))
-    written = Counter(_numeric_tokens(after))
+    said, kept = spoken_values(before), spoken_values(after)
+    spoken = Counter(_value_tokens(said))
+    written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
     # cleaned to "86, 86,400"), so a value is lost only when both sides read
     # alike say so: every false start folded, and none folded. Cleanup drops
-    # false starts and writes none, so a value new with none folded is new.
-    said = Counter(_numeric_tokens(before, false_starts=False))
-    kept = Counter(_numeric_tokens(after, false_starts=False))
-    lost = (spoken - written) & (said - kept)
+    # false starts and writes none, so a value new with none folded is new. It drops
+    # stutters too, so a spoken repeat covers two copies apart only when a hyphen ties it.
+    lost = _surplus(said, kept, false_starts=True) & _surplus(said, kept, false_starts=False)
+    new = _surplus(kept, said, false_starts=False, twice=_HYPHEN_MEASURE.match)
     return NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],
-        added=list((kept - said).elements()),
+        added=list((Counter(_value_tokens(kept, false_starts=False)) & new).elements()),
         checked=sum(spoken.values()),
     )
 
