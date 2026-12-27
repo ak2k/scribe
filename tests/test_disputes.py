@@ -20,7 +20,7 @@ from hypothesis import strategies as st
 from typer.testing import CliRunner
 
 from scribe import disputes
-from scribe.cli import app
+from scribe.cli import app, disputes_command
 from scribe.coverage import fill_holes
 from scribe.disputes import find_disputes, render_disputes
 from scribe.errors import InputValidationError
@@ -1324,3 +1324,176 @@ def test_a_new_clips_directory_gets_the_mode_mkdir_would_give(
     assert result.exit_code == 0, result.output
     assert len(fake.calls) == 1
     assert stat.S_IMODE(clips.stat().st_mode) == 0o750
+
+
+def test_a_stretch_of_three_words_only_the_reference_heard_is_listed_first() -> None:
+    talk = (
+        "we ship on friday if that is possible I think so too "
+        "then we review every number again on monday with all of them"
+    )
+    both = _timed(*talk.split())
+    # Only the reference heard "I think so too" and "every number"; only the
+    # transcript's engine heard "with all of them"; "today" is a spot.
+    said = [word for at, word in enumerate(both) if at not in {*range(8, 12), 15, 16}]
+    said[3] = both[3].model_copy(update={"text": "today"})
+    heard = both[:20]
+    reference = Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx", model="mlx-community/parakeet-tdt-0.6b-v3"),
+        duration=None,
+        text="",
+        words=heard,
+    )
+    spots = find_spots(said, heard)
+    sides: list[Side] = ["transcript"] * len(spots)
+    picked = assemble(_transcript(words=said), reference, spots, sides, {})
+
+    found = find_disputes(picked, Path("m.json"))
+
+    assert [(entry.band, entry.start, entry.end, entry.other) for entry in found.entries] == [
+        ("A", 8.0, 11.5, "I think so too"),
+        ("D", 3.0, 3.5, "friday"),
+    ]
+    first, _ = _numbered(render_disputes(found))
+    assert first == (
+        "1. 00:00:08\N{EN DASH}00:00:12 \N{MIDDLE DOT} xai-stt heard nothing; "
+        'not in the transcript, from parakeet-mlx: "I think so too"'
+    )
+
+
+def _picked(said: Sequence[Word], heard: Sequence[Word]) -> Transcript:
+    reference = Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx"),
+        duration=None,
+        text="",
+        words=list(heard),
+    )
+    spots = find_spots(said, heard)
+    sides: list[Side] = ["transcript"] * len(spots)
+    return assemble(_transcript(words=said), reference, spots, sides, {})
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "recorded"),
+    [
+        pytest.param(
+            _timed("we", "had", "twenty", "people", "here"),
+            _timed("we", "had", "twenty-five", "of", "the", "old", "people", "here"),
+            [[3.0, 5.5, "of the old"]],
+            id="a-word-a-match-holds-is-left-out",
+        ),
+        pytest.param(
+            _timed("we", "stay"),
+            [
+                Word(text="we", start=0.0, end=0.5),
+                Word(text="can", start=3.0, end=2.0),
+                Word(text="not", start=4.0, end=2.0),
+                Word(text="go", start=5.0, end=2.0),
+                Word(text="stay", start=6.0, end=6.5),
+            ],
+            [[3.0, 3.0, "can not go"]],
+            id="the-end-is-no-earlier-than-the-start",
+        ),
+        pytest.param(
+            _timed("fifty", "%", "okay"),
+            _timed("fifty", "percent", "of", "them", "okay"),
+            [],
+            id="a-percent-apart-is-aligned-as-the-spots-are",
+        ),
+        pytest.param(
+            _timed("it", "grew", "then"),
+            _timed("it", "grew", "fifty", "%", "overall", "then"),
+            [[2.0, 4.5, "fifty % overall"]],
+            id="a-percent-apart-inside-is-quoted-and-counted",
+        ),
+        pytest.param(
+            _timed("so", "um", "yes"),
+            _timed("so", "we", "need", "to", "go", "yes"),
+            [],
+            id="a-run-with-a-transcript-word-is-not-one",
+        ),
+        pytest.param(
+            _timed("five", "a-b"),
+            _timed("b-c-a", "know", "twenty", "c", "b-c-a"),
+            [],
+            id="words-a-spot-quotes-are-left-out",
+        ),
+    ],
+)
+def test_the_pick_records_the_stretches_only_the_reference_heard(
+    said: list[Word], heard: list[Word], recorded: list[list[float | str]]
+) -> None:
+    assert _picked(said, heard).engine.params.get("pick_unheard") == json.dumps(recorded)
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        "not json",
+        '[["1.0", 2.0, "a b c"]]',
+        '[[-1.0, 2.0, "a b c"]]',
+        '[[3.0, 2.0, "a b c"]]',
+        "[[1.0, 2.0]]",
+    ],
+)
+def test_a_malformed_pick_unheard_exits_2_and_names_the_key(tmp_path: Path, recorded: str) -> None:
+    path = tmp_path / "talk.json"
+    _transcript(params={"pick_unheard": recorded}).dump(path)
+
+    result = _invoke(path)
+
+    assert result.exit_code == 2, result.output
+    assert "malformed pick_unheard" in result.output
+
+
+def test_the_header_names_the_stretches_only_where_the_pick_recorded_them() -> None:
+    recorded = _transcript(params={"pick_unheard": "[]"})
+
+    header = render_disputes(find_disputes(recorded, Path("m.json")))
+
+    assert (
+        "Listed: every spot where the pick compared the two recognizers' readings, "
+        "every span the fill filled or flagged, and every stretch of 3 or more words "
+        "only the reference recognizer heard."
+    ) in header.splitlines()
+    assert (
+        "Not listed: shorter stretches only one recognizer heard and stretches only the "
+        "transcript's recognizer heard (unless the fill filled or flagged them), and words "
+        "both got wrong the same way. Unlisted text is unverified."
+    ) in header.splitlines()
+    older = render_disputes(find_disputes(_transcript(), Path("m.json"))).splitlines()
+    assert LISTED in older
+    assert UNLISTED in older
+
+
+def test_the_docs_say_which_stretches_only_one_engine_heard_are_listed() -> None:
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    described = " ".join(str(disputes_command.__doc__).split())
+    module = " ".join(str(disputes.__doc__).split())
+
+    assert (
+        "It also lists every stretch of 3 or more words only the reference recognizer "
+        "(Parakeet) heard, with its time and words, where the transcript's pick recorded them; "
+        "a transcript picked by an earlier scribe gets them when it is picked again."
+    ) in readme
+    assert "a stretch of 3 or more words only the reference heard." in readme
+    assert (
+        "Not listed: shorter stretches only one engine heard and stretches only the "
+        "transcript's engine heard, unless the fill filled or flagged them, and words both "
+        "got wrong the same way. Unlisted text is unverified."
+    ) in readme
+    assert (
+        "So is every stretch of 3 or more words only the reference recognizer heard, where "
+        "the transcript's pick recorded them."
+    ) in described
+    assert "unresolved span; or such a stretch." in described
+    assert (
+        "Not listed: shorter stretches only one engine heard and stretches only the "
+        "transcript's engine heard, unless the fill filled or flagged them"
+    ) in described
+    assert (
+        "The pick also records each stretch of UNHEARD_WORDS or more words only the "
+        "reference recognizer heard, and each becomes an entry too."
+    ) in module
