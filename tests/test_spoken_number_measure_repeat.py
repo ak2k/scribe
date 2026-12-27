@@ -558,3 +558,46 @@ def test_a_count_is_compared_with_the_same_phrase_of_the_other_text() -> None:
         ),
     ]
     assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+
+
+def test_a_comma_that_cleanup_puts_before_a_measure_word_hides_no_lost_count() -> None:
+    bonds = "We sold five five year 2024 bonds. A five year 2024 note.", "A 5 year 2024 note."
+    lost = [
+        (f"{bonds[0]} {said}", f"We sold 5-year 2024 bonds. {bonds[1]} {kept}")
+        for said, kept in (
+            ("At five, five years in.", "At 5, years in."),
+            ("For five, five, uh, years.", "For 5, years."),
+        )
+    ]
+    # A stutter that cleanup keeps is no size, so it does not stand for the lost count.
+    lost.append(
+        ("At five five years in. We sold five five-year plans.", "At 5, 5 years in. 5 year plans.")
+    )
+    assert {row: verify_numbers(*row).reduced for row in lost} == {row: ["5"] for row in lost}
+    kept_count = "At five, five, pages came. We sold five, five-page 2024 memos."
+    invented = "At 5 pages came. We sold 5 5 page 2024 memos. Send 5 nurses."
+    assert verify_numbers(kept_count, invented).added == ["5"]
+
+
+def test_a_measure_word_that_cleanup_drops_leaves_the_ties_to_count() -> None:
+    # The dropped "the day" is the first measure word after a number, so no phrases pair up.
+    same = [
+        ("We need five five, the day, page reports.", "We need five 5-page reports."),
+        (
+            "At five, five page Dr. Lee. A five, the day, page memo.",
+            "At 5 page Dr. Lee. 5 page memo.",
+        ),
+        # Commas on both sides are those of a stutter, also where cleanup ties the word.
+        ("We need a five, five, page report.", "We need a 5-page report."),
+    ]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+    met = "At five, five, the day we page Kim. A five page memo."
+    invented = [
+        (met, "At 5 we page Kim. Five 5-page memos."),
+        (
+            f"We need five five, the day, page reports. {met}",
+            "We need 5 5-page reports. At 5 we page Kim. Five 5-page memos.",
+        ),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
