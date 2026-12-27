@@ -2048,16 +2048,19 @@ def test_words_said_twice_in_a_stretch_are_left_out_where_the_hole_the_fill_put_
 
 
 @pytest.mark.parametrize(
-    ("own", "left"),
+    ("own", "last", "left"),
     [
-        pytest.param("so we they", [], id="has-the-word-left-out"),
-        pytest.param("so we all", [(4.0, 11.0, "so uh we think they should go")], id="lacks-it"),
+        pytest.param("so we they", "go", [], id="has-the-word-left-out"),
+        pytest.param("so we they", "Go.", [], id="has-it-and-writes-another-way"),
+        pytest.param(
+            "so we all", "go", [(4.0, 11.0, "so uh we think they should go")], id="lacks-it"
+        ),
     ],
 )
 def test_a_fill_left_out_of_its_words_only_a_filler_and_what_the_transcript_has(
-    own: str, left: list[tuple[float, float, str]]
+    own: str, last: str, left: list[tuple[float, float, str]]
 ) -> None:
-    put_in = _at(("think", 7.0, 7.5), ("should", 9.0, 9.5), ("go", 10.5, 11.0))
+    put_in = _at(("think", 7.0, 7.5), ("should", 9.0, 9.5), (last, 10.5, 11.0))
     filled = _transcript(
         words=[*_timed(*own.split()), *put_in],
         params={
@@ -2068,3 +2071,40 @@ def test_a_fill_left_out_of_its_words_only_a_filler_and_what_the_transcript_has(
     )
 
     assert _stretches(filled) == left
+
+
+@pytest.mark.parametrize(
+    ("again", "left"),
+    [
+        pytest.param("It's fine now", [], id="with-a-capital"),
+        pytest.param("it\N{RIGHT SINGLE QUOTATION MARK}s fine now", [], id="with-a-curly-mark"),
+        pytest.param("it's fine, now.", [], id="with-punctuation"),
+        pytest.param("it's fine today", [(4.0, 6.5, "it's fine now")], id="with-another-word"),
+    ],
+)
+def test_a_stretch_the_fills_reference_wrote_another_way_is_listed_only_as_the_fill(
+    again: str, left: list[tuple[float, float, str]]
+) -> None:
+    both = _timed("we", "ship", "if", "possible", "it's", "fine", "now", "then", "we", "go", "on")
+    picked = _picked([*both[:4], *both[7:]], both)
+    rerun = _timed(*f"we ship if possible {again} then we go on".split())
+
+    filled, _ = fill_holes(picked, _parakeet(rerun))
+
+    assert filled.engine.params["pick_unheard"] == json.dumps([[4.0, 6.5, "it's fine now"]])
+    assert [entry.delivered for entry in find_disputes(filled, Path("m.json")).entries][-1] == again
+    assert _stretches(filled) == left
+
+
+def test_words_said_twice_in_a_stretch_are_told_apart_by_how_the_fill_writes_them() -> None:
+    own = _at(("so", 4.5, 5.0), ("please", 9.0, 9.5))
+    filled = _transcript(
+        words=[own[0], *_at(("Send", 6.0, 6.5), ("it", 7.0, 7.5), ("now", 8.0, 8.5)), own[1]],
+        params={
+            "pick_unheard": '[[4.0, 12.5, "all right Send it now but send it now okay"]]',
+            "fill_ranges": "[[6.0, 8.5]]",
+            "fill_counts": "[3]",
+        },
+    )
+
+    assert _stretches(filled) == [(8.5, 12.5, "but send it now okay")]

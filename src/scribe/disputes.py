@@ -399,6 +399,11 @@ def _unexplained(
     return count
 
 
+def _keys(texts: Sequence[str]) -> list[str]:
+    """Return what each word is compared by: a second run can write it in another case or mark."""
+    return [word_key(text) or text for text in texts]
+
+
 def _put_in(
     stretch: _Stretch, run: Sequence[Word], stop: int, own: Sequence[Word]
 ) -> dict[int, Word]:
@@ -410,28 +415,30 @@ def _put_in(
     start, end, quote = stretch
     heard = quote.split()
     texts = [(text, word) for word in run for text in word.text.split()]
-    found: list[tuple[tuple[int, int, int], dict[int, Word]]] = []
+    ours, theirs = _keys(heard), _keys([text for text, _ in texts])
+    found: list[tuple[tuple[bool, int, int, int], dict[int, Word]]] = []
     # Each place the run's first word can have, those before the stretch included.
     for at in range(1 - len(texts), stop):
         low, high = max(at, 0), min(at + len(texts), len(heard))
         shared = texts[low - at : high - at]
-        if not shared or high > stop or [text for text, _ in shared] != heard[low:high]:
+        if not shared or high > stop or theirs[low - at : high - at] != ours[low:high]:
             continue
         places = {low + index: word for index, (_, word) in enumerate(shared)}
         if not _timely(stretch, places):
             continue
-        # Of words said more than once, the run holds those that start or end the stretch when it
-        # does, or else those the fill's walk of the hole explains best, and the last of them: it
-        # leaves out the first copies of words the transcript has.
+        # Of words said more than once, the run holds those written as it writes them, then those
+        # that start or end the stretch when it does, then those the fill's walk of the hole
+        # explains best, then the last: it leaves out the first copies of words the transcript has.
         ends = (low == 0) + (high == len(heard))
-        rank = (ends, -_unexplained(stretch, places, run, own), at)
+        exact = [text for text, _ in shared] == heard[low:high]
+        rank = (exact, ends, -_unexplained(stretch, places, run, own), at)
         found.append((rank, places))
     if found:
         return max(found, key=lambda place: place[0])[1]
     broken: dict[int, Word] = {}
-    for text, word in reversed(texts):
+    for key, (_, word) in zip(reversed(theirs), reversed(texts), strict=True):
         if start <= word.start and word.end <= end:
-            place = next((at for at in reversed(range(stop)) if heard[at] == text), None)
+            place = next((at for at in reversed(range(stop)) if ours[at] == key), None)
             if place is None:
                 return {}
             broken[place], stop = word, place
