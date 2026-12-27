@@ -592,7 +592,7 @@ def _warn(message: str) -> None:
 
 
 def _warn_or_drop(message: str) -> None:
-    """Print a line that a stderr with no room or no reader loses, which must not fail or wait.
+    """Print a line that a stderr with no room or no reader loses, which must not fail or hang.
 
     It goes past the stream's buffer: a line held there fails again at interpreter shutdown,
     which exits 120.
@@ -607,8 +607,9 @@ def _warn_or_drop(message: str) -> None:
         except io.UnsupportedOperation:
             _warn(message)
             return
-        # A write to a full pipe can wait for a reader that itself waits for this program to end.
-        if select.select([], [descriptor], [], 0)[1]:
+        # A write to a full pipe can wait for a reader that itself waits for this program to end;
+        # one that is only behind makes room within the second.
+        if select.select([], [descriptor], [], 1)[1]:
             os.write(descriptor, f"scribe: {_one_line(message)}\n".encode())
 
 

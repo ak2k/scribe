@@ -1294,3 +1294,23 @@ def test_an_offset_that_drops_nothing_more_does_not_hide_one_that_does(
     assert "21 mic words dropped" in first.stderr
     assert f"merge again with --offset {named}\n" in first.stderr
     assert "27 mic words dropped" in again.stderr
+
+
+def test_a_caller_that_reads_stderr_after_the_path_gets_the_second_line(tmp_path: Path) -> None:
+    mic, app_path = _far_pair(tmp_path, [1.2] * 6)
+    reader, writer = _pipe_with_room(200)
+    os.set_blocking(writer, True)
+    argv = [sys.executable, "-c", "from scribe.cli import app; app()", "merge", mic, app_path]
+
+    # S603: this interpreter, a constant program and test-chosen paths.
+    with subprocess.Popen(  # noqa: S603
+        [*argv, "--out", os.devnull], stdout=subprocess.PIPE, stderr=writer
+    ) as merging:
+        os.close(writer)
+        assert merging.stdout is not None
+        path = merging.stdout.readline()
+        with os.fdopen(reader, "rb") as stderr:
+            said = stderr.read().lstrip(b"\0")
+
+    assert (merging.returncode, path) == (0, f"{os.devnull}\n".encode())
+    assert said.endswith(b"merge again with --offset 1.20\n")
