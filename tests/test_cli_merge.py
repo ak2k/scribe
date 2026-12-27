@@ -1052,3 +1052,25 @@ def test_a_stderr_reader_that_leaves_after_one_line_does_not_fail_the_merge(
     assert stopped.value.code == 0
     assert capsys.readouterr().out == f"{out}\n"
     assert reader.getvalue().endswith(b"merge again with --offset 1.20\n")
+
+
+@pytest.mark.parametrize("given", ["1.12", "1.124"])
+def test_the_offset_applied_is_not_named_as_another_one(tmp_path: Path, given: str) -> None:
+    # Every third word is 0.3 s later than the two before it: the median lag is 1.12, and
+    # merging at it drops runs of 2 alone, which do not count for the offset applied.
+    leaked = [
+        (text, at + 0.4 * n + (1.42 if n % 3 == 2 else 1.12))
+        for at, said in _FAR_TURNS
+        for n, text in enumerate(said)
+    ]
+    replies = [("reply", at + 12.0) for at, _ in _FAR_TURNS]
+    _, app_path = _far_pair(tmp_path, [])
+    mic_said = sorted([*leaked, *replies], key=lambda said: said[1])
+    mic = _write(tmp_path / "leaky.mic.json", *mic_said, duration=130.0)
+
+    first = runner.invoke(app, ["merge", str(mic), str(app_path)])
+    again = runner.invoke(app, ["merge", str(mic), str(app_path), "--offset", given])
+
+    assert "merge again with --offset 1.12\n" in first.stderr
+    assert "36 mic words dropped as bleed-1 copies, by run length 1/2/3+: 0/36/0" in again.stderr
+    assert "merge again" not in again.stderr

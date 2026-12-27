@@ -266,4 +266,7 @@ def merge_tracks(
         ],
     )
     skew = _skew(mic_words, app_words, applied=longer)
+    # To the two decimals the report names: merging again at the offset applied changes nothing.
+    if skew is not None and round(skew, 2) == round(offset, 2):
+        skew = None
     return Merged(transcript, offset, dropped, skew)
