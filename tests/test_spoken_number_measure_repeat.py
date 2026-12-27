@@ -118,7 +118,7 @@ def test_a_count_lost_before_a_filler_and_its_measure_is_reduced() -> None:
 def test_readme_names_the_measures_a_count_is_kept_before() -> None:
     *words, last = _MEASURE_WORDS
     assert (
-        f"The measures it knows are {', '.join(words)} and {last}: in "
+        f"The measures the check knows are {', '.join(words)} and {last}: in "
         '"ten ten-minute calls" the repeat still counts once.'
     ) in " ".join(_README.read_text(encoding="utf-8").split())
     known = {
