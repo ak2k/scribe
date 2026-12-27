@@ -198,6 +198,7 @@ _OWN_PHRASE = (
     rf"|(?:an?\b(?!{_SCALE_GAP}{_MEASURE})|(?:any|every|some)(?:one|body)?|the|this|that|these"
     r"|those|each|my|your|his|her|its|our|their|me|him|them|you|dr|mrs?|of|(?-i:us|it|Ms))\b)"
 )
+_FILLER = re.compile(rf"(?<![ \t,]){_FILLERS}", re.ASCII | re.IGNORECASE)
 # What follows a number that is the size in a measure ("10" in "10-year loans").
 _HYPHEN_MEASURE = re.compile(rf"(?<=\d)[-\u2010\u2011]{_MEASURE}", re.ASCII | re.IGNORECASE)
 # A number after the measure word makes it a reference ("6 page 2"), unless a word goes
@@ -207,10 +208,10 @@ _BLANK_MEASURE = re.compile(
     rf"|{_FILLERS}(?!{_NUMBER_AFTER}))(?!{_OWN_PHRASE}){_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
-# A measure word anywhere before the next number: the other text can tie it to the one
-# before ("five five, page reports" cleaned to "five five-page reports").
+# A measure word before the next number, in the same turn: the other text can tie it to the
+# number before ("five five, page reports" cleaned to "five five-page reports").
 _MEASURE_LATER = re.compile(
-    rf"\D*?\b(?!{_OWN_PHRASE})(?:feet|{'|'.join(sorted(MEASURES))})s?\b",
+    rf"(?:(?!\n\s*\n)\D)*?\b(?!{_OWN_PHRASE})(?:feet|{'|'.join(sorted(MEASURES))})s?\b",
     re.ASCII | re.IGNORECASE,
 )
 # The end of a calendar year said twice, and the word that goes with a year across a
@@ -930,6 +931,24 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
+def _size_in(other: str) -> Callable[[str, int], bool]:
+    """Whether a repeat can be the size in a measure once cleanup made one text the other.
+
+    A word right before the measure word that is there in `other` as well ("every day") is
+    one cleanup kept, so that measure word belongs to it and not to the repeat.
+    """
+    others = f" {' '.join(re.findall(r'\w+', _FILLER.sub(' ', other)))} ".lower()
+
+    def is_size(digits: str, end: int) -> bool:
+        later = _MEASURE_LATER.match(digits, end)
+        words = re.findall(r"\w+", _FILLER.sub(" ", later.group()).lower()) if later else []
+        return _is_size(digits, end) or (
+            bool(words) and (len(words) == 1 or f" {' '.join(words[-2:])} " not in others)
+        )
+
+    return is_size
+
+
 def _surplus(
     digits: str,
     other: str,
@@ -951,10 +970,10 @@ def _surplus(
     def once(_text: str, _end: int) -> bool:
         return False
 
-    possible = count(digits, _MEASURE_LATER.match)
+    possible = count(digits, _size_in(other))
     folded = (count(digits, once) - count(other, once)) & (possible - count(other, twice))
     written = count(digits, _is_size) - count(other, _is_size)
-    return folded | (written & (possible - count(other, _MEASURE_LATER.match)))
+    return folded | (written & (possible - count(other, _size_in(digits))))
 
 
 def _number_diff(before: str, after: str) -> NumberDiff:

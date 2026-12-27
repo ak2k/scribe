@@ -236,3 +236,56 @@ def test_a_measure_word_that_sizes_nothing_leaves_a_stutter() -> None:
     assert {row: verify_numbers(*row[:2]).reduced for row in lost} == {
         row: [row[2]] for row in lost
     }
+
+
+def test_a_measure_word_of_another_phrase_hides_no_lost_or_invented_count() -> None:
+    apart = [
+        ".\n\nHave a nice day.",
+        ".\n\nPage reports are due.",
+        " every day",
+        ", every single, uh, day",
+        ", day by day",
+        ". Have a nice day.",
+    ]
+    lost = [
+        row
+        for end in apart
+        for row in (
+            (f"fifty fifty-page reports, split fifty fifty{end}", f"50-page reports, 50/50{end}"),
+            (f"fifty fifty-page reports for fifty, fifty{end}", f"50-page reports for 50{end}"),
+        )
+    ]
+    # Here the repeat could be tied to "page", but both texts keep it apart.
+    due = ". Page reports are due."
+    lost.append((f"fifty fifty-page reports, 50/50{due}", f"50-page reports, 50/50{due}"))
+    diffs = {row: verify_numbers(*row) for row in lost}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == {
+        row: ([], ["50"], []) for row in lost
+    }
+    invented = [
+        row
+        for end in apart
+        for row in (
+            (f"a fifty page report, split fifty fifty{end}", f"fifty 50-page reports, 50/50{end}"),
+            (f"a fifty page report for fifty, fifty{end}", f"fifty 50-page reports for 50{end}"),
+        )
+    ]
+    invented += [
+        (f"a fifty page report, 50/50{due}", f"fifty 50-page reports, 50/50{due}"),
+        ("a fifty page report for 50, 50 sort of every day", "50 50-page reports for 50 every day"),
+    ]
+    diffs = {row: verify_numbers(*row) for row in invented}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == {
+        row: ([], [], ["50"]) for row in invented
+    }
+    # Words that cleanup took out before the measure word are no phrase of their own.
+    faithful = [
+        ("five five, let's see, page reports", "five five-page reports"),
+        ("five five uhm page reports, uh, every day", "five five-page reports every day"),
+        ("five five. Page reports", "five five-page reports"),
+        ("six six-page reports, six, six a day", "six 6-page reports, 6 a day"),
+        ("five uh five page reports", "five five page reports"),
+        ("We need five five-page reports.", "We need five. Five-page reports."),
+    ]
+    diffs = {row: verify_numbers(*row) for row in faithful}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
