@@ -1220,5 +1220,5 @@ def test_a_path_that_stdout_refuses_does_not_cost_the_second_line(tmp_path: Path
     with said.open("wb") as log:
         code, _ = _run_merge(tmp_path, log.fileno(), limit="os.close(1)")
 
-    assert code == 1
+    assert code == 120
     assert "merge again with --offset 1.20\n" in said.read_text()
