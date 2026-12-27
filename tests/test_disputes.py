@@ -1869,6 +1869,20 @@ def test_words_said_twice_in_a_stretch_are_left_out_where_the_fill_put_them_in(
             [(7.25, 11.75, "so send it now please")],
             id="neither-but-one-before-the-stretch",
         ),
+        pytest.param(
+            4.0,
+            "so send it now please",
+            [8.25],
+            [(4.0, 8.5, "so send it now please")],
+            id="neither-but-one-after-the-stretch",
+        ),
+        pytest.param(
+            4.0,
+            "send it now but send it now please",
+            [8.0],
+            [(4.0, 8.0, "send it now but")],
+            id="the-last-where-the-first-starts-the-stretch",
+        ),
     ],
 )
 def test_words_said_twice_in_a_stretch_are_told_apart_by_the_times_of_the_fill(
@@ -2016,15 +2030,16 @@ def test_a_stretch_whose_words_an_earlier_fill_put_in_said_again_is_listed_whole
 
 
 @pytest.mark.parametrize(
-    ("we", "late"),
+    ("we", "send", "late"),
     [
-        pytest.param(3.0, "", id="the-stretch-starts-in-the-hole"),
-        pytest.param(2.6, "", id="its-first-word-is-at-the-holes-edge"),
-        pytest.param(3.0, "but we send it back", id="the-words-are-said-again-far-from-it"),
+        pytest.param(3.0, "send", "", id="the-stretch-starts-in-the-hole"),
+        pytest.param(2.6, "send", "", id="its-first-word-is-at-the-holes-edge"),
+        pytest.param(3.0, "send", "but we send it back", id="they-are-said-again-far-from-it"),
+        pytest.param(3.0, "Send", "", id="the-fill-writes-them-another-way"),
     ],
 )
 def test_words_said_twice_in_a_stretch_are_left_out_where_the_hole_the_fill_put_them_in_was(
-    we: float, late: str
+    we: float, send: str, late: str
 ) -> None:
     far = [
         word.model_copy(update={"start": word.start + 20, "end": word.end + 20})
@@ -2039,7 +2054,10 @@ def test_words_said_twice_in_a_stretch_are_left_out_where_the_hole_the_fill_put_
         *far,
     ]
 
-    filled, _ = fill_holes(_picked(said, heard), _parakeet(heard))
+    picked = _picked(said, heard)
+    heard[4] = heard[4].model_copy(update={"text": send})
+
+    filled, _ = fill_holes(picked, _parakeet(heard))
 
     whole = [we, 8.25, "we send it back but send it back again"]
     assert filled.engine.params["pick_unheard"] == json.dumps([whole])
@@ -2048,29 +2066,52 @@ def test_words_said_twice_in_a_stretch_are_left_out_where_the_hole_the_fill_put_
 
 
 @pytest.mark.parametrize(
-    ("own", "last", "left"),
+    ("own", "start", "last", "whole"),
     [
-        pytest.param("so we they", "go", [], id="has-the-word-left-out"),
-        pytest.param("so we they", "Go.", [], id="has-it-and-writes-another-way"),
-        pytest.param(
-            "so we all", "go", [(4.0, 11.0, "so uh we think they should go")], id="lacks-it"
-        ),
+        pytest.param("so we they", 4.0, "go", False, id="has-the-word-left-out"),
+        pytest.param("so we they", 4.0, "Go.", False, id="has-it-and-writes-another-way"),
+        pytest.param("and we they", 2.6, "go", False, id="lacks-one-at-the-holes-edge"),
+        pytest.param("so we all", 4.0, "go", True, id="lacks-the-word-left-out"),
+        pytest.param("and we they", 4.0, "go", True, id="lacks-one-in-the-hole"),
     ],
 )
 def test_a_fill_left_out_of_its_words_only_a_filler_and_what_the_transcript_has(
-    own: str, last: str, left: list[tuple[float, float, str]]
+    own: str, start: float, last: str, *, whole: bool
 ) -> None:
     put_in = _at(("think", 7.0, 7.5), ("should", 9.0, 9.5), (last, 10.5, 11.0))
+    stretch = (start, 11.0, "so uh we think they should go")
     filled = _transcript(
         words=[*_timed(*own.split()), *put_in],
         params={
-            "pick_unheard": '[[4.0, 11.0, "so uh we think they should go"]]',
+            "pick_unheard": json.dumps([stretch]),
             "fill_ranges": "[[7.0, 11.0]]",
             "fill_counts": "[3]",
         },
     )
 
-    assert _stretches(filled) == left
+    assert _stretches(filled) == ([stretch] if whole else [])
+
+
+@pytest.mark.parametrize(
+    ("end", "whole"),
+    [pytest.param(7.8, False, id="its-last-word"), pytest.param(7.9, True, id="one-said-again")],
+)
+def test_a_fill_that_left_out_a_word_holds_the_last_word_only_where_the_stretch_ends(
+    end: float, *, whole: bool
+) -> None:
+    stretch = (5.0, end, "we can all start")
+    said = _at(("all", 1.0, 1.5), ("then", 7.0, 7.2), ("monday", 10.0, 10.5))
+    put_in = _at(("can", 7.5, 7.6), ("start", 7.6, 7.8), ("with", 8.0, 8.5))
+    filled = _transcript(
+        words=[*said[:2], *put_in, said[2]],
+        params={
+            "pick_unheard": json.dumps([stretch]),
+            "fill_ranges": "[[7.5, 8.5]]",
+            "fill_counts": "[3]",
+        },
+    )
+
+    assert _stretches(filled) == ([stretch] if whole else [])
 
 
 @pytest.mark.parametrize(
