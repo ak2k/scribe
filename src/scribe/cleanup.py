@@ -1058,9 +1058,7 @@ def _surplus(
     folded = (count(digits, _never_size) - count(other, _never_size)) & (
         possible - count(other, twice)
     )
-    written = count(digits, _size_in(digits, other, hyphen=True)) - count(
-        other, _size_in(other, digits, hyphen=True)
-    )
+    written = count(digits, _size_in(digits, other, hyphen=True)) - count(other, _is_size)
     return folded | (written & (possible - count(other, _size_in(other, digits))))
 
 

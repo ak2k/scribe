@@ -340,7 +340,9 @@ def test_a_cut_between_chunks_parts_no_repeat_from_its_measure() -> None:
 def test_a_letter_or_name_after_the_measure_word_keeps_the_size() -> None:
     nouns = ["year A-rated bonds", "day A/B tests", "year the-works plans", "page A and B forms"]
     nouns += ["day The Hague trips", "mile of-road runs"]
-    lost = [(f"We sold five five {noun}.", f"We sold 5-{noun}.") for noun in nouns]
+    lost = [
+        (f"We sold five five {noun}.", f"We sold 5{join}{noun}.") for noun in nouns for join in "- "
+    ]
     assert {row: verify_numbers(*row).reduced for row in lost} == {row: ["5"] for row in lost}
     same = [(f"We sold five five {noun}.", f"We sold 5 5-{noun}.") for noun in nouns]
     same += [("At five, five page a nurse.", "At 5 page a nurse.")]
@@ -364,6 +366,7 @@ def test_a_numbered_reference_inside_a_sentence_leaves_a_stutter() -> None:
         ("three three day two meal plans", "3-day 2-meal plans", "3"),
         ("three three day one meal plans", "3-day 1-meal plans", "3"),
         ("three three day two night trips", "3 day 2 night trips", "3"),
+        ("three three day two-meal plans", "3 day 2-meal plans", "3"),
         ("five five year 3% notes", "5 year 3% notes", "5"),
     ]
     assert {row: verify_numbers(*row[:2]).reduced for row in lost} == {
@@ -449,6 +452,7 @@ def test_a_hyphen_before_a_comparison_of_periods_leaves_a_stutter() -> None:
         ("we closed ten, ten-month to date", "we closed 10 month to date"),
         ("in 2024, 2024-year to date", "in 2024 year to date"),
         ("three three-day-to-day shifts", "3 day-to-day shifts"),
+        ("up five, five year over year", "up 5-year over year"),
         ("up five, five\u2011week\u2011on\u2011week", "up 5 week on week"),
     ]
     diffs = {row: verify_numbers(*row) for row in stutters}
@@ -469,6 +473,9 @@ def test_a_hyphen_to_the_measure_shows_a_size_before_another_number() -> None:
     same = [(f"We sold five five {noun}.", f"We sold 5 5-{noun}.") for noun in nouns]
     same += [(f"We sold five five-{noun}.", f"We sold 5 5 {noun}.") for noun in nouns]
     same += [(f"We sold five five uhm {noun}.", f"We sold 5 5-{noun}.") for noun in nouns]
+    # The word the hyphen joins has to be next to the repeat to make it a size.
+    said = "A five, let me see, day trip. At five, five people came every day."
+    same.append((said, "A 5-day trip. At 5 people came every day."))
     diffs = {row: verify_numbers(*row) for row in same}
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
     # The hyphen has to be new: here the size comes from words said in another turn.
@@ -481,4 +488,7 @@ def test_a_hyphen_to_the_measure_shows_a_size_before_another_number() -> None:
         for pages in ("Summaries of five pages", "Five-page summaries")
     ]
     invented.append(("At five, five page Kim.", "At 5, page Kim. Write a 5-page memo."))
+    # One new tie stands for one repeat, so the second stutter covers no new count.
+    said = "We need five five, page reports. At five, five, page Kim. A five page memo."
+    invented.append((said, "We need 5 5-page reports. At 5, page Kim. Five 5-page memos."))
     assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
