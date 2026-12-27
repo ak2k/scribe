@@ -147,3 +147,38 @@ def test_a_stutter_elsewhere_hides_no_lost_or_invented_count() -> None:
     assert (lost.missing, lost.reduced, lost.added) == ([], ["50"], [])
     new = verify_numbers("a fifty page report, split fifty fifty", "fifty 50-page reports, 50/50")
     assert (new.missing, new.reduced, new.added) == ([], [], ["50"])
+
+
+def test_a_count_in_the_range_of_years_is_kept_before_its_measure() -> None:
+    counts = {
+        "two thousand two thousand": "2000",
+        "two thousand, two thousand": "2000",
+        "2000 2,000": "2000",
+        "2,000 2000": "2000",
+        "nineteen hundred nineteen hundred": "1900",
+    }
+    lost = {
+        (f"We sold {pair} {noun}.", f"We sold {size}-{noun}."): size
+        for pair, size in counts.items()
+        for noun in ("page books", "mile passes", "foot cables", "year old trees")
+    }
+    # A digit group makes it a quantity, no year.
+    lost["2000 2,000 day passes", "2000 day passes"] = "2000"
+    lost["2,000 2000 day passes", "2000 day passes"] = "2000"
+    lost["in 2020 2020-page books", "in 2020-page books"] = "2020"
+    assert {row: verify_numbers(*row).reduced for row in lost} == {
+        row: [size] for row, size in lost.items()
+    }
+    stutters = [
+        ("in twenty twenty, twenty twenty page views rose", "in 2020 page views rose"),
+        ("In May 2020, 2020 page views rose", "In May 2020 page views rose"),
+        ("since 1998 1998, uh, foot traffic fell", "since 1998 foot traffic fell"),
+        ("in 2020, 2020, 2020 page views rose", "in 2020 page views rose"),
+        ("our 2020, 2020, 2020 year end", "our 2020 year end"),
+        ("the 2024, 2024, uh, month end", "the 2024 month end"),
+        # Cleanup can still tie the repeat to the word after it.
+        ("two thousand two thousand day passes", "2000 2000-day passes"),
+        ("in 2020, 2020 page views", "in 2020 2020-page views"),
+    ]
+    diffs = {row: verify_numbers(*row) for row in stutters}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}

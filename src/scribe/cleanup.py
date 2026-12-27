@@ -30,7 +30,7 @@ from scribe.schema import Turn
 from scribe.spoken_numbers import MEASURES, digitize, ends_in_quantifier
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
     from datetime import datetime
     from pathlib import Path
 
@@ -187,15 +187,14 @@ _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 # The fillers rule 2 of the prompt removes, less "sort of" and "kind of", which before
 # a measure word qualify it.
 _FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
-# What follows a number that is the size in a measure ("10" in "10-year loans"). A
-# blank ties the two less than a hyphen: before it 1900 to 2099 is a calendar year
-# ("2020 year end"), and the word after it can compare periods ("5 year over year",
-# "10 month to date"). A filler ties them as a blank does, but a word with a number
-# of its own after it is a reference ("6, uh, page 2").
-_MEASURE_AFTER = re.compile(
-    rf"(?:(?<=\d)[-\u2010\u2011]|(?<!\b(?:19|20)\d\d)(?<!\b(?:19|20)\d\d,)"
+# What follows a number that is the size in a measure ("10" in "10-year loans").
+_HYPHEN_MEASURE = re.compile(rf"(?<=\d)[-\u2010\u2011]{_MEASURE}", re.ASCII | re.IGNORECASE)
+# A blank ties the two less than a hyphen: the word after it can compare periods ("5 year
+# over year", "10 month to date"). A filler ties them as a blank does, but a word with a
+# number of its own after it is a reference ("6, uh, page 2").
+_BLANK_MEASURE = re.compile(
     rf"(?:(?<=\d){_SCALE_GAP}|{_FILLERS}(?!{_MEASURE}{_SCALE_GAP}(?:\d|one\b)))"
-    rf"(?!(?P<period>{_MEASURE}){_SCALE_JOIN}(?:over|on|to){_SCALE_JOIN}(?:(?P=period)|date)\b))"
+    rf"(?!(?P<period>{_MEASURE}){_SCALE_JOIN}(?:over|on|to){_SCALE_JOIN}(?:(?P=period)|date)\b)"
     rf"{_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
@@ -203,6 +202,19 @@ _MEASURE_AFTER = re.compile(
 # before ("five five, page reports" cleaned to "five five-page reports").
 _MEASURE_LATER = re.compile(
     rf"\D*?\b(?:feet|{'|'.join(sorted(MEASURES))})s?\b", re.ASCII | re.IGNORECASE
+)
+# The end of a calendar year said twice, and the word that goes with a year across a
+# blank ("2020 year end"). "2,000" and "2000 year old" hold no year.
+_YEAR_TWICE = re.compile(
+    rf"(?P<when>\b(?:in|since|by|during|until|till|from|after|before|through){_SCALE_GAP}"
+    rf"(?:[a-z]+{_SCALE_GAP})?)?"
+    r"(?P<year>(?:19|20)\d\d)(?:[ \t,/-]+(?P=year))+,*\Z",
+    re.ASCII | re.IGNORECASE,
+)
+_YEARS_SHOWN = 48
+_CALENDAR_WORD = re.compile(
+    rf"(?:{_SCALE_GAP}|{_FILLERS})(?:day|week|month|year)\b(?!{_SCALE_JOIN}old\b)",
+    re.ASCII | re.IGNORECASE,
 )
 _SCALE_WORD = rf"{_SCALE_JOIN}(?P<scale>(?ai:hundred|thousand|million|billion|trillion))\b"
 # `digitize` reads a bare "hundred" after a number across blanks only, so it gets a
@@ -838,8 +850,19 @@ def _begins(start: str, value: str) -> bool:
     return value.startswith(start)
 
 
+def _is_size(digits: str, end: int) -> bool:
+    """Whether the repeat ending there is the size in a measure, so no stutter."""
+    if _HYPHEN_MEASURE.match(digits, end):
+        return True
+    if _BLANK_MEASURE.match(digits, end) is None:
+        return False
+    # A blank ties a number less than a hyphen: the repeat can be a calendar year.
+    year = _YEAR_TWICE.search(digits, max(0, end - _YEARS_SHOWN), end)
+    return year is None or (year["when"] is None and _CALENDAR_WORD.match(digits, end) is None)
+
+
 def _value_tokens(
-    digits: str, *, false_starts: bool = True, measure: re.Pattern[str] | None = _MEASURE_AFTER
+    digits: str, *, false_starts: bool = True, is_size: Callable[[str, int], object] = _is_size
 ) -> list[str]:
     tokens: list[str] = []
     previous_end = 0
@@ -852,7 +875,7 @@ def _value_tokens(
             bool(tokens)
             and tokens[-1] == token
             and _STUTTER_GAP.fullmatch(digits, previous_end, match.start()) is not None
-            and (measure is None or measure.match(digits, match.end()) is None)
+            and not is_size(digits, match.end())
         )
         # A false start of the value said next ("86, 86,400") is a stutter of
         # its leading part: the longer value stands for both, but only when it
@@ -904,11 +927,11 @@ def _surplus(digits: str, other: str, *, false_starts: bool) -> Counter[str]:
     surplus only where `other` lacks it with every repeat before a later measure kept.
     """
 
-    def count(text: str, measure: re.Pattern[str] | None) -> Counter[str]:
-        return Counter(_value_tokens(text, false_starts=false_starts, measure=measure))
+    def count(text: str, is_size: Callable[[str, int], object]) -> Counter[str]:
+        return Counter(_value_tokens(text, false_starts=false_starts, is_size=is_size))
 
-    folded = count(digits, None) - count(other, _MEASURE_AFTER)
-    return folded | (count(digits, _MEASURE_AFTER) - count(other, _MEASURE_LATER))
+    folded = count(digits, lambda _text, _end: False) - count(other, _is_size)
+    return folded | (count(digits, _is_size) - count(other, _MEASURE_LATER.match))
 
 
 def _number_diff(before: str, after: str) -> NumberDiff:
