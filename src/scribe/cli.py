@@ -2870,15 +2870,18 @@ def disputes_command(
     Every spot the pick recorded is listed once: where, the reading the
     transcript holds and the engine that heard it, then the reading set aside
     and its engine. So is every span the fill put the reference's words in,
-    and every span of possible dropped speech it could not repair. Entries are
+    and every span of possible dropped speech it could not repair. So is every
+    stretch of 3 or more words only the reference recognizer heard, where the
+    transcript's pick recorded them. Entries are
     ranked by band, then by time. A: words missing on one side, which is a
     reading 5 or more words shorter than the other as the pick counts them,
-    fillers and repeats aside; a pick guarded or restored; or a fill or
-    unresolved span. B: the pick was unsure or gave no answer. C: 4 or more
+    fillers and repeats aside; a pick guarded or restored; a fill or
+    unresolved span; or such a stretch. B: the pick was unsure or gave no answer. C: 4 or more
     words differ. D: 1 to 3 differ. E: same words once folded; the difference
     is with the words around the spot (for example a number split
-    differently). Not listed: short stretches only one engine heard, unless
-    the fill filled or flagged them, and words both got wrong the same way.
+    differently). Not listed: shorter stretches only one engine heard and
+    stretches only the transcript's engine heard, unless the fill filled or
+    flagged them, and words both got wrong the same way.
     Unlisted text is unverified. The quotes are the words before cleanup.
 
     --clips also cuts each entry's audio, from 3 s before it to 3 s after, into

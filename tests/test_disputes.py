@@ -1428,6 +1428,38 @@ def test_the_pick_records_the_stretches_only_the_reference_heard(
 
 
 @pytest.mark.parametrize(
+    ("model", "entries"),
+    [
+        pytest.param("tdt-v3", [("fill", "I think so too")], id="the-pick's-reference"),
+        pytest.param(
+            "tdt-v2", [("unheard", ""), ("fill", "I think so too")], id="another-reference"
+        ),
+    ],
+)
+def test_a_stretch_a_later_fill_put_in_is_listed_only_as_the_fill(
+    model: str, entries: list[tuple[str, str]]
+) -> None:
+    talk = "we ship if possible I think so too then we go on"
+    both = _timed(*talk.split())
+    said = [word for at, word in enumerate(both) if at not in range(4, 8)]
+    picked = _picked(said, both)
+    picked.engine.params["pick_reference"] = "parakeet-mlx tdt-v3"
+    reference = Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx", model=model),
+        duration=None,
+        text="",
+        words=both,
+    )
+
+    filled, _ = fill_holes(picked, reference)
+
+    assert filled.engine.params["pick_unheard"] == '[[4.0, 7.5, "I think so too"]]'
+    found = find_disputes(filled, Path("m.json"))
+    assert [(entry.kind, entry.delivered) for entry in found.entries] == entries
+
+
+@pytest.mark.parametrize(
     "recorded",
     [
         "not json",

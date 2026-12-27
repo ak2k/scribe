@@ -77,6 +77,8 @@ GUARDED_DROP = 5
 # transcript's loses speech the fill never puts back. It must also hold more
 # spoken words, since one word can count as two ("won't", "ice-cream").
 RESTORED_ADD = 10
+# Words, as compared, a stretch only the reference heard needs to be listed.
+UNHEARD_WORDS = 3  # DIVERGE: shorter ones are mostly fragments that would swell the list
 
 # fmt: off
 _CONTRACTIONS = {
@@ -674,7 +676,7 @@ class _Alignment:
             if token is not None and word is not None
         }
 
-    def _runs(self) -> list[tuple[int, int]]:
+    def runs(self) -> list[tuple[int, int]]:
         """Return each maximal run of unmatched steps."""
         runs: list[tuple[int, int]] = []
         for index, token in enumerate(self.matched):
@@ -711,7 +713,7 @@ class _Alignment:
     def spans(self) -> list[tuple[int, int]]:
         """Return the step ranges of the spots, before any is judged a difference in form."""
         spans: list[tuple[int, int]] = []
-        for first, last in self._runs():
+        for first, last in self.runs():
             if not self._both(first, last):
                 continue
             start, stop = self._whole(first, last)
@@ -751,6 +753,56 @@ def _words(side: Sequence[int | None]) -> range:
     return range(held[0], held[-1] + 1)
 
 
+def _aligned(
+    transcript: Sequence[Word], reference: Sequence[Word]
+) -> tuple[_Alignment, list[Word], list[Word]]:
+    """Align the two transcripts as compared; return the alignment and each side as read."""
+    # Aligned and read as compared: the name "Em" and "'em" do not match, and "'cause" and
+    # "because" do. A "%" written apart reads as "percent", as `_read` reads it, where that token
+    # matches the other side. Matched nowhere it would join the spot beside it, and a pick would
+    # drop or double it: there it has no token, as a "%" on its number ("5%") has none.
+    said_on, heard_on = _percents_apart(transcript), _percents_apart(reference)
+    while True:
+        said_as = _unclipped_words(transcript, said_on)
+        heard_as = _unclipped_words(reference, heard_on)
+        aligned = _Alignment.of(said_as, heard_as)
+        said_held, heard_held = aligned.held(aligned.transcript), aligned.held(aligned.reference)
+        if said_on <= said_held and heard_on <= heard_held:
+            break
+        said_on, heard_on = said_on & said_held, heard_on & heard_held
+    return aligned, said_as, heard_as
+
+
+def unheard(
+    transcript: Sequence[Word], reference: Sequence[Word]
+) -> list[tuple[float, float, str]]:
+    """Find the stretches of UNHEARD_WORDS or more words only the reference heard.
+
+    A stretch is a run of unmatched steps holding no transcript word, less the
+    reference words a matched step or a spot holds.
+
+    Returns:
+        Each stretch's start, end and words, in order; the end is no earlier than
+        the start.
+
+    """
+    aligned, _, _ = _aligned(transcript, reference)
+    taken = aligned.held(aligned.reference)
+    # A spot widened over a word can reach into a run; its row already quotes those words.
+    taken.update(at for spot in find_spots(transcript, reference) for at in spot.reference)
+    stretches: list[tuple[float, float, str]] = []
+    for start, stop in aligned.runs():
+        if any(word is not None for word in aligned.transcript[start:stop]):
+            continue
+        indices = _words(aligned.reference[start:stop])
+        held = [reference[at] for at in indices if at not in taken]
+        text = _joined(held)
+        if len(normalized(text)) >= UNHEARD_WORDS:
+            first = held[0].start
+            stretches.append((first, max(first, *(word.end for word in held)), text))
+    return stretches
+
+
 def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Spot]:
     """Find where two transcripts of one recording disagree in what was said.
 
@@ -774,19 +826,7 @@ def spot_contexts(
     transcript: Sequence[Word], reference: Sequence[Word]
 ) -> dict[Spot, tuple[list[str], list[str]]]:
     """Find the spots `find_spots` does, each with the matched tokens before and after it."""
-    # Aligned and read as compared: the name "Em" and "'em" do not match, and "'cause" and
-    # "because" do. A "%" written apart reads as "percent", as `_read` reads it, where that token
-    # matches the other side. Matched nowhere it would join the spot beside it, and a pick would
-    # drop or double it: there it has no token, as a "%" on its number ("5%") has none.
-    said_on, heard_on = _percents_apart(transcript), _percents_apart(reference)
-    while True:
-        said_as = _unclipped_words(transcript, said_on)
-        heard_as = _unclipped_words(reference, heard_on)
-        aligned = _Alignment.of(said_as, heard_as)
-        said_held, heard_held = aligned.held(aligned.transcript), aligned.held(aligned.reference)
-        if said_on <= said_held and heard_on <= heard_held:
-            break
-        said_on, heard_on = said_on & said_held, heard_on & heard_held
+    aligned, said_as, heard_as = _aligned(transcript, reference)
     spots: dict[Spot, tuple[list[str], list[str]]] = {}
     for start, stop in aligned.spans():
         spot = Spot(_words(aligned.transcript[start:stop]), _words(aligned.reference[start:stop]))
@@ -1400,7 +1440,9 @@ def assemble(
         Its engine params are its own, then `params`, then pick_diarized (true
         when any word of `transcript` has a speaker, or an earlier pick said
         so), then pick_record: each spot as [start, end, transcript words,
-        reference words, side], its start and end the transcript words' own.
+        reference words, side], its start and end the transcript words' own, then
+        pick_unheard: each stretch `unheard` finds as [start, end, words], its
+        start and end the reference words' own.
 
     Raises:
         InputValidationError: `transcript`'s own pick_diarized is not true or false.
@@ -1417,7 +1459,11 @@ def assemble(
     recorded = (
         transcript.engine.params
         | dict(params)
-        | {"pick_diarized": diarized, "pick_record": json.dumps(record)}
+        | {
+            "pick_diarized": diarized,
+            "pick_record": json.dumps(record),
+            "pick_unheard": json.dumps(unheard(said, heard)),
+        }
     )
     return transcript.model_copy(
         update={
