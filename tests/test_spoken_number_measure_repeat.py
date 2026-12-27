@@ -369,3 +369,23 @@ def test_a_numbered_reference_inside_a_sentence_leaves_a_stutter() -> None:
     assert {row: verify_numbers(*row[:2]).reduced for row in lost} == {
         row: [row[2]] for row in lost
     }
+
+
+def test_a_filler_before_two_measures_with_no_hyphen_hides_no_lost_count() -> None:
+    lost = [
+        (f"We booked three three{filler}day two {noun}.", f"We booked {cleaned}.")
+        for filler in (", uh, ", " um ", ", you know, ")
+        for noun, cleaned in (
+            ("night trips", "3-day 2-night trips"),
+            ("night trips", "3 day 2 night trips"),
+            ("person trips", "3-day two-person trips"),
+            ("meal plans", "3-day 2-meal plans"),
+        )
+    ]
+    assert {row: verify_numbers(*row).reduced for row in lost} == {row: ["3"] for row in lost}
+    same = [
+        ("See six, six, uh, page two for details.", "See 6, page 2 for details."),
+        ("three three, uh, day two night trips", "three 3-day 2-night trips"),
+    ]
+    diffs = {row: verify_numbers(*row) for row in same}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}

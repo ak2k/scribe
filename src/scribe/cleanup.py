@@ -188,7 +188,6 @@ _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 # The fillers rule 2 of the prompt removes, less "sort of" and "kind of", which before
 # a measure word qualify it.
 _FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
-_NUMBER_AFTER = rf"{_MEASURE}{_SCALE_GAP}(?:\d++(?:[.,]\d+)*+|one\b)"
 # A number after a measure word makes a reference of the two ("6, page 2 for details"),
 # unless that number is a percentage or itself the size of what follows ("3 day 2 person
 # trips"). A hyphen or one of these words shows that; `_tie_sizes` adds the hyphen.
@@ -218,10 +217,8 @@ _OWN_PHRASE = (
 _FILLER = re.compile(rf"(?<![ \t,]){_FILLERS}", re.ASCII | re.IGNORECASE)
 # What follows a number that is the size in a measure ("10" in "10-year loans").
 _HYPHEN_MEASURE = re.compile(rf"(?<=\d)[-\u2010\u2011]{_MEASURE}", re.ASCII | re.IGNORECASE)
-# After a filler, only a hyphen shows that a number after the measure word is a size.
 _BLANK_MEASURE = re.compile(
-    rf"(?:(?<=\d){_SCALE_GAP}(?!{_REFERENCE})"
-    rf"|{_FILLERS}(?!{_NUMBER_AFTER}(?![-\u2010\u2011][a-z])))(?!{_OWN_PHRASE}){_MEASURE}",
+    rf"(?:(?<=\d){_SCALE_GAP}|{_FILLERS})(?!{_REFERENCE}|{_OWN_PHRASE}){_MEASURE}",
     re.ASCII | re.IGNORECASE,
 )
 # A measure word before the next number, in the same turn: the other text can tie it to the
