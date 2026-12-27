@@ -1301,7 +1301,9 @@ def test_a_caller_that_reads_stderr_after_the_path_gets_the_second_line(tmp_path
     mic, app_path = _far_pair(tmp_path, [1.2] * 6)
     reader, writer = _pipe_with_room(200)
     os.set_blocking(writer, True)
-    argv = [sys.executable, "-c", "from scribe.cli import app; app()", "merge", mic, app_path]
+    # The alarm ends a merge that hangs, and with it the reads below.
+    program = "import signal; signal.alarm(30); from scribe.cli import app; app()"
+    argv = [sys.executable, "-c", program, "merge", mic, app_path]
 
     # S603: this interpreter, a constant program and test-chosen paths.
     with subprocess.Popen(  # noqa: S603
