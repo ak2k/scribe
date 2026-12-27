@@ -4915,6 +4915,8 @@ def call_publish_command(
         raise typer.Exit(_EXIT_BUSY) from exc
     except AppError as exc:
         _fail(exc)
+    # A log line stderr did not take would fail again at shutdown and exit 120.
+    _drop_unwritable_stderr()
     for path in paths:
         typer.echo(str(path))
 

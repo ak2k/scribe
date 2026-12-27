@@ -8077,9 +8077,52 @@ def test_call_publish_whose_log_cannot_be_written_prints_both_paths(
 
     result = cli.invoke(app, ["call-publish", str(mic), str(far), "--to", str(out)])
 
-    # A real process exits 120 all the same: its shutdown flushes stderr again, the runner does not.
+    # The runner's stream is not flushed again at shutdown; a child process tests the exit status.
     assert result.exception is None, repr(result.exception)
     assert result.stdout.splitlines() == [str(out / MIC), str(out / APP)]
+
+
+_PUBLISH_CHILD = """
+import subprocess
+import sys
+from scribe import call_publish, cli
+
+def ffprobe(argv, **settings):
+    assert argv[0] == "ffprobe"
+    return subprocess.CompletedProcess(argv, 0, stdout="12.3456", stderr="")
+
+call_publish.default_run = ffprobe
+cli.app(["call-publish", *sys.argv[1:]])
+"""
+
+
+def test_call_publish_exits_0_in_a_process_whose_stderr_is_gone(tmp_path: Path) -> None:
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    argv = [sys.executable, "-c", _PUBLISH_CHILD, str(mic), str(far), "--to", str(out)]
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        # A real process: its shutdown flushes stderr again, which the runner's stream never does.
+        # S603: this interpreter, a constant program and test-chosen arguments.
+        child = subprocess.run(  # noqa: S603
+            argv, stdout=subprocess.PIPE, stderr=writer, text=True, check=False, timeout=60
+        )
+    finally:
+        os.close(writer)
+
+    assert child.stdout.splitlines() == [str(out / MIC), str(out / APP)]
+    assert child.returncode == 0, f"exit {child.returncode} after a complete publish"
+
+
+def test_the_readme_says_a_lost_log_leaves_a_finished_call_publish_at_exit_0() -> None:
+    text = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
+
+    assert (
+        "`call-publish` run on its own exits 0 after a finished publish even when stderr "
+        "cannot take its log." in text
+    )
 
 
 def test_a_stem_no_rename_brings_out_of_the_state_folder_frees_no_held_original(

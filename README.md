@@ -372,6 +372,10 @@ warning; alone it does not change the exit code, but beside a number cleanup
 added it reads as a changed number and exits 3. A number cleanup added with
 none missing or reduced (as "about half" cleaned to "about 50%") also exits 3,
 with a `new after cleanup` warning.
+A number said twice running counts once, as a stutter, unless the second is the
+size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 there.
+The measures the check knows are day, week, month, year, page, mile and foot: in "ten
+ten-minute calls" the repeat still counts once.
 Exit 2 is a bad input or a backend failure. `--max-budget-usd` is the ceiling for ONE
 call, and there is one call per chunk, with a floor near $0.10 a call.
 
@@ -504,7 +508,9 @@ under a name, the pair goes under the next free number (`... mic 2.mp4`,
 the sources it leaves a receipt in the recorder folder (`Call 20261118
 0958.published.json`) naming the published paths and their md5s, and a later
 run whose sources are gone prints those paths only while the files there still
-match it. A rerun finishes what a failed run left. Runs take turns on one lock
+match it. A rerun finishes what a failed run left. `call-publish` run on its
+own exits 0 after a finished publish even when stderr cannot take its log. Runs
+take turns on one lock
 in scribe's state folder; a run still waiting after 300 s exits 3 with nothing
 done, and the Stop script then leaves the recordings alone. With `PUBLISH_TO` empty the files stay where they
 were recorded. Either way `call-publish` writes a sidecar beside them, named
