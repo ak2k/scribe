@@ -563,9 +563,15 @@ def test_a_replaced_output_takes_no_acl_from_its_directory(tmp_path: Path) -> No
     markdown = tmp_path / "transcript_two_speakers.md"
     markdown.write_text("previous\n", encoding="utf-8")
     markdown.chmod(0o640)
-    # A new file here inherits a read entry for a group the output never let in.
+    # A new file here inherits a read entry by name, which the output never had.
+    # The group named is this process's own, so no other group has to be mapped here.
     unset = 0xFFFFFFFF
-    entries = ((0x01, 0o7, unset), (0x04, 0o5, unset), (0x08, 0o4, 4242), (0x10, 0o5, unset))
+    entries = (
+        (0x01, 0o7, unset),
+        (0x04, 0o5, unset),
+        (0x08, 0o4, os.getegid()),
+        (0x10, 0o5, unset),
+    )
     entries += ((0x20, 0, unset),)
     default = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
     try:
@@ -591,7 +597,12 @@ def test_a_replaced_output_keeps_its_group(tmp_path: Path) -> None:
     markdown = tmp_path / "transcript_two_speakers.md"
     markdown.write_text("previous\n", encoding="utf-8")
     # A file of this user's own group in its place would open it to that group.
-    os.chown(markdown, -1, others[0])
+    try:
+        os.chown(markdown, -1, others[0])
+    except OSError as exc:
+        if exc.errno != errno.EINVAL:
+            raise
+        pytest.skip("this user namespace does not map the group")
     markdown.chmod(0o640)
 
     result = runner.invoke(app, ["turns", "--no-llm-speakers", str(staged), "--format", "md"])

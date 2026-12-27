@@ -149,6 +149,8 @@ _ARTICLES = frozenset({"a", "an"})
 # A bare "hundred" after one of these is an approximate size ("a couple
 # hundred"), not a separate 100.
 _QUANTIFIERS = frozenset({"couple", "few", "several"})
+# After a quantifier these are no count before a bill's worth.
+_SIZES = frozenset({"hundred", "one"})
 _SIGNS = frozenset({"minus", "negative"})
 # Two numbers directly before one of these are a range. "second" is also an
 # ordinal, and a year can precede "day", "week", "month" or "year".
@@ -166,6 +168,11 @@ _UNIT_WORDS = frozenset(
         "percent",
     }
 )
+# A hyphen to one of these ties a number to its measure. A year can come before the
+# bare word ("the twenty twenty year end"), so only the hyphen ends a pair there.
+_MEASURES = frozenset({"day", "week", "month", "year", "page", "mile", "foot", "dollar"})
+# The worths a bill or a coin has; "twenty one-dollar bills" is no $21 bill.
+_WORTHS = frozenset({"one", "two", "five", "ten", "twenty", "fifty", "hundred"})
 _LAST_HOUR = 12
 _FIRST_MINUTE = 10
 _LAST_MINUTE = 59
@@ -200,15 +207,34 @@ _WORD = re.compile(r"[A-Za-z]+")
 # is a hyphen; a dash is punctuation.
 _BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 _HYPHEN = re.compile(r"[-\u2010\u2011]")
+_BLANKS_ONLY = re.compile(rf"{_BLANK}+")
 _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 # A hyphen with a blank beside it is a dash where a number meets its unit or its
 # quantifier ("he is the one - dollars don't scare him"), as in cleanup's amounts.
 _DASHLESS_JOIN = re.compile(rf"{_BLANK}+|{_HYPHEN.pattern}")
+# The worth of a bill or a coin, after its count.
+_BILL = re.compile(
+    rf"{_BLANK}+(?:{'|'.join(sorted(_WORTHS))}){_HYPHEN.pattern}dollar"
+    rf"(?:{_JOIN.pattern})(?:bills|coins)(?![A-Za-z])",
+    re.ASCII | re.IGNORECASE,
+)
+# A day after its month name, with the gap across which cleanup takes a repeat of it
+# for a stutter.
+_DAY = re.compile(
+    rf"(?<![A-Za-z])(?:{'|'.join(sorted(_MONTHS))})(?:{_JOIN.pattern})"
+    rf"(?P<day>\d{{1,2}}|(?:(?:{'|'.join(_TENS)})(?:{_JOIN.pattern}))?(?:{'|'.join(_UNITS)})"
+    rf"|{'|'.join(_TENS | _TEENS)})(?:{_BLANK}|{_HYPHEN.pattern}|[,/])+",
+    re.ASCII | re.IGNORECASE,
+)
 # A written number leaves a bare "hundred" after it what its spoken form leaves
 # it, so "1.5 hundred" and "one point five hundred" compare equal; cleanup's
-# amount fold then reads "2 hundred" as 200, as "two hundred" digitizes.
+# amount fold then reads "2 hundred" as 200, as "two hundred" digitizes. "and a half"
+# may stand between, after a number `_AND_A_HALF` takes.
 _WRITTEN_BEFORE_HUNDRED = re.compile(
     rf"(?:(?<![\d.,])\d+|\d\.\d+){_BLANK}+(?=(?i:hundred)(?![A-Za-z]))"
+    rf"|(?<![^\W_])(?<![.,:])\d{{1,3}}(?:{_JOIN.pattern})"
+    rf"(?=(?i:and)(?:{_JOIN.pattern})(?i:a)(?:{_JOIN.pattern})(?i:half)"
+    rf"(?:{_DASHLESS_JOIN.pattern})(?i:hundred)(?![A-Za-z]))"
 )
 # One to three digits, so a number under 1,000, then "and a half". Matched on the
 # rewritten text, so the spoken and the written number read the same.
@@ -437,16 +463,52 @@ def _after_unclear_point(text: str, words: list[_Word], index: int) -> bool:
     return False
 
 
-def _is_range(words: list[_Word], index: int, end: int) -> bool:
-    """Whether the pair read from `index` to `end` is a range before a unit; an "oh" keeps it."""
+def _is_measured(text: str, words: list[_Word], index: int, end: int) -> bool:
+    """Whether the pair read from `index` to `end` is a count and a hyphenated measure.
+
+    It stays whole where its "one" can be no count, with a hyphen inside
+    ("one-fifty-dollar") or an article before it ("a one fifty-dollar fee"): split, the
+    "one" would not be counted, and a cut to $50 would pass.
+    """
+    no_count = _at(words, index) == "one" and index > 0 and words[index - 1].text in _ARTICLES
+    return (
+        not no_count
+        and _at(words, end) in _MEASURES
+        and _hyphen_after(text, words, end - 1, unspaced=True)
+        and _BLANKS_ONLY.fullmatch(text, words[index].end, words[index + 1].start) is not None
+    )
+
+
+def _days(text: str) -> dict[int, int]:
+    """Each day said or written after a month name, by where the text after it goes on."""
+    values = _UNITS | _TEENS | _TENS
+    return {
+        match.end(): int(match["day"])
+        if match["day"].isdecimal()
+        else sum(values[word.group().lower()] for word in _WORD.finditer(match["day"]))
+        for match in _DAY.finditer(text)
+    }
+
+
+def _is_range(text: str, words: list[_Word], index: int, end: int, day: int | None = None) -> bool:
+    """Whether the pair read from `index` to `end` is two numbers; an "oh" keeps it one.
+
+    So does a count that repeats the `day` right before it: cleanup's check would take the
+    count alone for a stutter of the day, and its loss would pass.
+    """
     before_unit = _at(words, end) in _UNIT_WORDS or _before_basis_points(words, end)
-    return before_unit and all(word.text != "oh" for word in words[index:end])
+    repeats = day is not None and _tens_part(words[index : index + 1], 0) == (day, 1)
+    return (before_unit or (not repeats and _is_measured(text, words, index, end))) and all(
+        word.text != "oh" for word in words[index:end]
+    )
 
 
-def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
+def _date(text: str, words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
     """Read the day and spoken year after a month name, as "six twenty twenty six".
 
     Returns the day, the index where the year starts, the year and the index after it.
+    Before a count and a hyphenated measure the day stands alone, with an empty year:
+    left to the clock and the year, it would join the count ("May 6:20 10-year loans").
     """
     if index == 0 or words[index - 1].text not in _MONTHS:
         return None
@@ -454,8 +516,17 @@ def _date(words: list[_Word], index: int) -> tuple[int, int, str, int] | None:
     if day is None or _at(words, day[1]) not in _DATE_CENTURIES:
         return None
     year = _year(words, day[1])
-    if year is None or _is_range(words, day[1], year[1]):
+    if year is None:
         return None
+    if _is_range(text, words, day[1], year[1]):
+        last, count = words[day[1] - 1], words[day[1]]
+        alone = (
+            _is_measured(text, words, day[1], year[1])
+            and _BLANKS_ONLY.fullmatch(text, last.end, count.start) is not None
+            # The check would take the count in "20 20" for a stutter; "2020" keeps it.
+            and last.text != count.text
+        )
+        return (*day, "", day[1]) if alone else None
     return (day[0], day[1], *year)
 
 
@@ -493,7 +564,9 @@ def _hyphen_after(text: str, words: list[_Word], index: int, *, unspaced: bool =
     return find(text, words[index].end, words[index + 1].start) is not None
 
 
-def _is_bare_hundred(text: str, words: list[_Word], index: int, end: int, last_end: int) -> bool:
+def _is_bare_hundred(
+    text: str, words: list[_Word], index: int, end: int, last_end: int, *, halved: bool
+) -> bool:
     """Whether the number read from `index` to `end` is a "hundred" sizing what precedes it.
 
     A bare "hundred" right after a quantifier, a number, a decimal or "zero"
@@ -503,6 +576,10 @@ def _is_bare_hundred(text: str, words: list[_Word], index: int, end: int, last_e
     range end ("zero-hundred") and an unspaced hyphen to the next word a
     compound ("a few hundred-dollar bills"), both a 100, unless a hyphen
     ties it to its quantifier ("a several-hundred-page report").
+
+    `halved` says the "and a half" before it folds into a number. That "hundred"
+    follows the quantifier's rule, with "half" in the quantifier's place, but no
+    dash may stand before it.
     """
     if end != index + 1 or _at(words, index) != "hundred":
         return False
@@ -510,11 +587,39 @@ def _is_bare_hundred(text: str, words: list[_Word], index: int, end: int, last_e
     compound = _hyphen_after(text, words, index, unspaced=True)
     if index > 0 and words[index - 1].text in _QUANTIFIERS:
         return tied or not compound
+    if halved:
+        tied = _hyphen_after(text, words, index - 1, unspaced=True)
+        return _is_dashless(text, words, index) and (tied or not compound)
     return last_end == index and not (tied or compound)
 
 
 def _before_and_a_half(words: list[_Word], index: int) -> bool:
     return (_at(words, index), _at(words, index + 1), _at(words, index + 2)) == ("and", "a", "half")
+
+
+def _folds_half(
+    text: str,
+    words: list[_Word],
+    index: int,
+    last_end: int,
+    found: list[tuple[int, int, str]],
+    *,
+    after_number: bool,
+) -> bool:
+    """Whether "and a half" right before `index` folds into the number before it.
+
+    That number ends at `last_end`: a written one before the chain, or the last
+    one in `found`, which `_AND_A_HALF` must take as `digitize` rewrites it.
+    """
+    if last_end < 0 or last_end != index - 3 or not _before_and_a_half(words, last_end):
+        return False
+    if last_end == 0:
+        return after_number
+    if not found or found[-1][1] != words[last_end - 1].end:
+        return False
+    start, end, digits = found[-1]
+    rewritten = text[:start] + digits + text[end : words[index - 1].end]
+    return _AND_A_HALF.match(rewritten, start) is not None
 
 
 def _is_dashless(text: str, words: list[_Word], index: int) -> bool:
@@ -529,6 +634,32 @@ def _is_one_unit(text: str, words: list[_Word], index: int) -> bool:
     return _at(words, index) in _ONE_UNITS and _is_dashless(text, words, index)
 
 
+def _count_before_worth(
+    text: str, words: list[_Word], index: int, end: int, day: int | None
+) -> tuple[int, int] | None:
+    """Read the count alone when a bill's worth follows it; None leaves the number whole.
+
+    The number read from `index` to `end` can hold the worth ("twenty one-dollar bills").
+    It can also stop at its "hundred", since a tail of up to three words before the worth's
+    own "hundred" opens a new number ("one hundred and twenty five hundred-dollar bills").
+    A "hundred" that sizes a quantifier is never counted alone, nor is a "one" there, so a
+    changed or lost one shows only where the number it opens or stands before is whole. A
+    count that repeats the `day` right before it stays with its worth, as in `_is_range`.
+    """
+    sized = index - 1 if index > 0 and words[index - 1].text == "hundred" else index
+    if sized > 0 and words[sized - 1].text in _QUANTIFIERS and _at(words, sized) in _SIZES:
+        return None
+    for worth in range(max(index + 1, end - 1), min(end + 3, len(words)) + 1):
+        if _BILL.match(text, words[worth - 1].end) is None:
+            continue
+        # An article is no count.
+        count = _cardinal(words[index:worth], 0)
+        if count is None or count[0] == day or words[worth - 1].text in _ARTICLES:
+            return None
+        return count[0], index + count[1]
+    return None
+
+
 def ends_in_quantifier(text: str) -> bool:
     """Whether a word joined to the end of `text` would come right after a quantifier."""
     chains = _chains(text)
@@ -540,17 +671,18 @@ def ends_in_quantifier(text: str) -> bool:
 
 
 def _replacements(
-    text: str, words: list[_Word], *, after_number: bool
+    text: str, words: list[_Word], days: dict[int, int], *, after_number: bool
 ) -> list[tuple[int, int, str]]:
     found: list[tuple[int, int, str]] = []
     index = 0
     last_end = 0 if after_number else -1
     while index < len(words):
-        dated = _date(words, index)
+        dated = _date(text, words, index)
         if dated is not None:
             day, year_index, year, end = dated
             found.append((words[index].start, words[year_index - 1].end, str(day)))
-            found.append((words[year_index].start, words[end - 1].end, year))
+            if year:
+                found.append((words[year_index].start, words[end - 1].end, year))
             index = last_end = end
             continue
         amount = (
@@ -562,9 +694,10 @@ def _replacements(
             found.append((words[index].start, words[amount[1] - 1].end, amount[0]))
             index = last_end = amount[1]
             continue
+        day_before = days.get(words[index].start)
         paired = _clock(words, index) or _year(words, index)
         # A range ("ten fifteen minutes") is left to the cardinal path.
-        if paired is not None and not _is_range(words, index, paired[1]):
+        if paired is not None and not _is_range(text, words, index, paired[1], day_before):
             found.append((words[index].start, words[paired[1] - 1].end, paired[0]))
             index = last_end = paired[1]
             continue
@@ -572,7 +705,8 @@ def _replacements(
         if parsed is None:
             index += 1
             continue
-        value, value_end = parsed
+        split = _count_before_worth(text, words, index, parsed[1], day_before)
+        value, value_end = split or parsed
         if words[index].text in _ARTICLES and value_end == index + 1:
             # A lone article ("a point one") is prose, not a 1 for a decimal.
             index += 1
@@ -589,7 +723,8 @@ def _replacements(
         lone_one = value == 1 and value_end == index + 1 and not counted
         if lone_one and _is_one_unit(text, words, value_end):
             lone_one = _after_unclear_point(text, words, index)
-        bare_hundred = _is_bare_hundred(text, words, index, end, last_end)
+        half = _folds_half(text, words, index, last_end, found, after_number=after_number)
+        bare_hundred = _is_bare_hundred(text, words, index, end, last_end, halved=half)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
         if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end, value):
             found.append((words[index].start, words[end - 1].end, f"{value}{fraction}"))
@@ -620,6 +755,10 @@ def digitize(text: str) -> str:
     word is "price", "basis" or a determiner.
     Between a month name and a year of the 1900s or 2000s a number is the day,
     "one" included: "May six twenty twenty six" becomes "May 6 2026".
+    It is also the day before a pair of nineteen or twenty and a hyphenated
+    measure ("May six twenty ten-year loans" becomes "May 6 20 10-year loans").
+    A number that a hyphen joins to that pair, or that the pair repeats, is no
+    day ("May twenty twenty ten-year loans" becomes "May 2020 10-year loans").
     Only a number below 100 right before a year spoken in halves is read so,
     with no punctuation from the month to the year: "May one two thousand six"
     becomes "May one 2006".
@@ -627,6 +766,19 @@ def digitize(text: str) -> str:
     ("ten fifteen minutes" becomes "10 15 minutes"), not a clock time or a
     year, unless the pair holds an "oh" ("six oh five minutes" stays "6:05
     minutes").
+    So is a pair that an unspaced hyphen joins to "day", "week", "month",
+    "year", "page", "mile", "foot" or "dollar" ("two ten-year loans" becomes
+    "2 10-year loans"). A hyphen between the two numbers of that pair keeps it
+    one ("one-fifty-dollar fee" becomes "1:50-dollar fee"). So does "a" or "an"
+    before a pair that opens with "one".
+    Before "bills" or "coins", a worth of one, two, five, ten, twenty, fifty or
+    hundred that a blank parts from the number before it and an unspaced hyphen
+    joins to "dollar" is a number of its own ("twenty one-dollar bills" becomes
+    "20 1-dollar bills"). Nothing is split off a "hundred" or a "one" right
+    after a quantifier, or off the number after that "hundred" ("several hundred
+    ten-dollar bills" becomes "several 110-dollar bills").
+    A count that repeats the day right before it is not split from its measure
+    or worth ("May two two ten-year loans" becomes "May 2 2:10-year loans").
     Directly before "basis point" or "basis points" a pair is never a clock
     time or a year: after a first word of one to nine it is one number of
     hundreds ("one fifty basis points" becomes "150 basis points"), and after
@@ -647,7 +799,11 @@ def digitize(text: str) -> str:
     "1.5 hundred") that opens no longer number ("a few hundred thousand"),
     ends no range ("zero-hundred") and, unless hyphened to its quantifier
     ("a several-hundred-page report"), heads no compound ("a few
-    hundred-dollar bills"). The rule only has to be the same on both sides
+    hundred-dollar bills"). A bare "hundred" after "and a half" is not counted
+    either, when that half folds into the number before it ("two and a half
+    hundred" becomes "2.5 hundred"): blanks or one unspaced hyphen stand before
+    it, and it heads no compound unless a hyphen ties it to "half". The rule
+    only has to be the same on both sides
     of the check; it is deliberately narrow where a word is more often prose
     than a count.
 
@@ -663,9 +819,10 @@ def digitize(text: str) -> str:
     pieces: list[str] = []
     cursor = 0
     written = {match.end() for match in _WRITTEN_BEFORE_HUNDRED.finditer(text)}
+    days = _days(text)
     for chain in _chains(text):
         after_number = chain[0].start in written
-        for start, end, digits in _replacements(text, chain, after_number=after_number):
+        for start, end, digits in _replacements(text, chain, days, after_number=after_number):
             pieces.extend([text[cursor:start], digits])
             cursor = end
     pieces.append(text[cursor:])

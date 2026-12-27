@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, assert_never, cast, override
 
 import pytest
+import structlog
 import typer
 from structlog.testing import capture_logs
 from typer.models import ParameterInfo
@@ -41,6 +42,7 @@ from scribe.errors import (
     InputValidationError,
     PublishBusyError,
 )
+from scribe.log import configure
 from scribe.pick import ChunkPick, Picking
 from scribe.schema import Engine, Source, Transcript, Word
 from scribe.writers import to_markdown, to_srt, to_vtt
@@ -48,6 +50,7 @@ from scribe.writers import to_markdown, to_srt, to_vtt
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator, Sequence
 
+    from structlog.typing import EventDict
     from typer.testing import Result
 
 cli = CliRunner()
@@ -7788,3 +7791,575 @@ def test_call_sweep_leaves_a_caption_moved_away_while_turns_runs_absent(
     assert kept.read_text() == "ORIGINAL"
     assert "CORRECTED" in mic.with_suffix(".merged.md").read_text()
     assert not srt.exists()
+
+
+def test_a_stem_drive_saw_before_its_copy_was_complete_frees_no_held_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = tmp_path / "rec", tmp_path / "Calls"
+    out.mkdir()
+    mic, far = recorded(rec)
+    # The files Drive has given an item id, by inode, which a rename keeps.
+    known: set[int] = set()
+    real = call_publish.copy_stem
+
+    def copy(source: Path, part: Path) -> None:
+        # Drive syncs while the copy runs, and gives an empty file its id at once.
+        known.update(p.stat().st_ino for p in out.iterdir() if p.stat().st_size == 0)
+        real(source, part)
+
+    def item_id(path: Path) -> str | None:
+        return "drive-item" if path.stat().st_ino in known else None
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr("scribe.call_publish.drive_item_id", item_id)
+    published = publish(mic, far, out, run=ffprobe())
+    held = rec / "published"
+
+    call_publish.release_held(rec / RECEIPT)
+
+    assert listing(held) == sorted([MIC, APP]), (
+        "a held original was deleted while Drive had only an empty stem"
+    )
+
+    # The mic stem's upload ends; Drive cancels the app stem's and deletes its copy.
+    known.add(published[0].stat().st_ino)
+    published[1].unlink()
+    assert call_publish.reinstall_held(rec / RECEIPT) == ["app"]
+    assert call_publish.release_held(rec / RECEIPT) == [], (
+        "a held original was deleted while Drive had only an empty stem installed again"
+    )
+
+    known.add(published[1].stat().st_ino)
+    assert sorted(call_publish.release_held(rec / RECEIPT)) == sorted([held / MIC, held / APP])
+    assert not list((tmp_path / "state" / "scribe").glob("*.part"))
+
+
+def test_a_stem_on_another_volume_than_the_state_folder_is_staged_beside_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, far = recorded(tmp_path / "rec")
+    out, home = tmp_path / "Calls", tmp_path / "state" / "scribe"
+    out.mkdir()
+    real_stat = Path.stat
+    real_copy = call_publish.copy_stem
+    staged: list[Path] = []
+
+    def stat(path: Path, *, follow_symlinks: bool = True) -> object:
+        found = real_stat(path, follow_symlinks=follow_symlinks)
+        if path != home:
+            return found
+        return SimpleNamespace(st_dev=found.st_dev + 1, st_mode=found.st_mode)
+
+    def copy(source: Path, part: Path) -> None:
+        staged.append(part.parent)
+        real_copy(source, part)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+
+    with capture_logs() as logs:
+        published = publish(mic, far, out, run=ffprobe(), state=home)
+
+    warned = [entry.get("folder") for entry in logs if entry["log_level"] == "warning"]
+    assert warned == [str(out), str(out)]
+    assert staged == [out, out]
+    assert all(path.is_file() for path in published)
+    assert not [name for name in listing(out) + listing(home) if name.endswith(".part")]
+
+
+def test_the_docs_say_where_a_stem_is_staged() -> None:
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert (
+        "each is copied to a `.part` name in scribe's state folder (in DIR when that is on"
+        " another volume) and checked"
+    ) in " ".join(readme.split())
+    assert inspect.getdoc(call_publish.copy_stem) == "Copy a stem's bytes to its .part name."
+
+
+@pytest.mark.parametrize(
+    "lost", [BrokenPipeError(errno.EPIPE, "Broken pipe"), ValueError("I/O on closed file")]
+)
+def test_a_staging_warning_that_cannot_be_written_stops_no_publish_or_reinstall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: Exception
+) -> None:
+    mic, far = recorded(tmp_path / "rec")
+    out, home = tmp_path / "Calls", tmp_path / "state" / "scribe"
+    out.mkdir()
+    real_stat = Path.stat
+    refused: list[str] = []
+
+    def stat(path: Path, *, follow_symlinks: bool = True) -> object:
+        found = real_stat(path, follow_symlinks=follow_symlinks)
+        if path != home:
+            return found
+        return SimpleNamespace(st_dev=found.st_dev + 1, st_mode=found.st_mode)
+
+    def write(_logger: object, method: str, _entry: EventDict) -> EventDict:
+        refused.append(method)
+        raise lost
+
+    def item_id(_path: Path) -> str:
+        return "drive-item"
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr("scribe.call_publish.drive_item_id", item_id)
+    structlog.configure(processors=[write])
+    stopped: list[Exception] = []
+
+    try:
+        publish(mic, far, out, run=ffprobe(), state=home)
+        (out / APP).unlink()
+        call_publish.reinstall_held(tmp_path / "rec" / RECEIPT, state=home)
+        call_publish.release_held(tmp_path / "rec" / RECEIPT, state=home)
+    except (AppError, OSError, ValueError) as exc:
+        stopped.append(exc)
+
+    assert not stopped
+    assert refused == ["warning", "warning", "info", "warning", "info", "info", "info"]
+    assert listing(tmp_path / "rec" / "published") == []
+    assert listing(out) == sorted([MIC, APP, "Call 20261118 0958.json"])
+
+
+@pytest.mark.parametrize("broken", ["gone", "a file"])
+def test_a_stem_that_cannot_be_staged_names_the_state_folder(tmp_path: Path, broken: str) -> None:
+    mic, far = recorded(tmp_path / "rec")
+    out, home = tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+
+    def run(argv: list[str], **settings: object) -> subprocess.CompletedProcess[str]:
+        # The stems are measured after the lock is taken and before the first is staged.
+        if home.is_dir():
+            home.rename(tmp_path / "moved")
+            if broken == "a file":
+                home.touch()
+        return ffprobe()(argv, **settings)
+
+    with pytest.raises(AppError) as refused:
+        publish(mic, far, out, run=run, state=home)
+
+    assert f"cannot stage {MIC} in {home}: " in str(refused.value)
+    _refused_whole(tmp_path, (mic, far), out)
+
+
+@pytest.mark.parametrize("place", ["Calls", "Calls/state/scribe", "link/state"])
+def test_a_state_folder_inside_the_synced_one_frees_no_held_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / place
+    out.mkdir()
+    (tmp_path / "link").symlink_to(out)
+    known: set[int] = set()
+    real = call_publish.copy_stem
+
+    def copy(source: Path, part: Path) -> None:
+        # Drive syncs every folder under its own, and gives an empty file its id at once.
+        files = [path.stat() for path in out.rglob("*") if path.is_file()]
+        known.update(info.st_ino for info in files if info.st_size == 0)
+        real(source, part)
+
+    def item_id(path: Path) -> str | None:
+        return "drive-item" if path.stat().st_ino in known else None
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr("scribe.call_publish.drive_item_id", item_id)
+    refused: list[str] = []
+
+    def attempt(step: Callable[[], object]) -> None:
+        try:
+            step()
+        except AppError as exc:
+            refused.append(str(exc))
+
+    attempt(lambda: publish(*recorded(rec), out, run=ffprobe(), state=home))
+    attempt(lambda: call_publish.release_held(rec / RECEIPT, state=home))
+
+    assert sorted(path.name for path in rec.rglob("*.mp4")) == sorted([MIC, APP]), (
+        "a held original was deleted while Drive had only an empty stem"
+    )
+    assert f"the state folder {home} is inside {out}" in refused[0]
+    assert not list(out.rglob("*.mp4*"))
+
+    # A pair published with its state folder elsewhere, whose app stem Drive then deleted.
+    publish(rec / MIC, rec / APP, out, run=ffprobe())
+    (out / APP).unlink()
+    refused.clear()
+    attempt(lambda: call_publish.reinstall_held(rec / RECEIPT, state=home))
+
+    assert [f"the state folder {home} is inside {out}" in line for line in refused] == [True]
+    assert not list(out.rglob(f"{APP}*"))
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="macOS installs with one rename, and no folder is opened there"
+)
+@pytest.mark.parametrize(
+    ("moment", "stems"),
+    [("mic copied", []), ("mic linked", []), ("app linked", [APP, MIC])],
+)
+def test_a_state_folder_moved_during_a_publish_leaves_no_lone_stem_and_no_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str, stems: list[str]
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    real_copy, real_link = call_publish.copy_stem, os.link
+
+    def reached(now: str) -> None:
+        if now == moment:
+            home.rename(tmp_path / "moved")
+
+    def copy(source: Path, part: Path) -> None:
+        real_copy(source, part)
+        reached("mic copied" if source == mic else "app copied")
+
+    def link(source: Path, final: Path) -> None:
+        real_link(source, final)
+        if final.parent == out:
+            reached("mic linked" if final.name == MIC else "app linked")
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr(os, "link", link)
+
+    with contextlib.suppress(AppError):
+        publish(mic, far, out, run=ffprobe(), state=home)
+
+    assert sorted(path.name for path in out.glob("*.mp4*")) == stems
+    assert listing(tmp_path / "moved") == ["call-publish.lock"]
+    assert sorted(path.name for path in rec.rglob("*.mp4")) == [APP, MIC]
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS installs with one rename")
+def test_a_state_folder_moved_during_a_reinstall_reports_the_stem_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe(), state=home)
+    (out / APP).unlink()
+    real = os.link
+
+    def link(source: Path, final: Path) -> None:
+        real(source, final)
+        home.rename(tmp_path / "moved")
+
+    monkeypatch.setattr(os, "link", link)
+    installed: list[str] = []
+
+    with contextlib.suppress(AppError):
+        installed.extend(call_publish.reinstall_held(rec / RECEIPT, state=home))
+
+    assert installed == ["app"]
+    assert listing(tmp_path / "moved") == ["call-publish.lock"]
+
+
+@pytest.mark.parametrize("lost", ["broken pipe", "closed"])
+def test_call_publish_whose_log_cannot_be_written_prints_both_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    monkeypatch.setattr("scribe.call_publish.default_run", ffprobe())
+    mic, far = recorded(tmp_path / "rec")
+    out = tmp_path / "Calls"
+    out.mkdir()
+    stream = _GoneStderr() if lost == "broken pipe" else io.StringIO()
+
+    runners: list[object] = []
+
+    def configured() -> None:
+        # The runner puts back the stderr it had, and reads its own, which lives while it is held.
+        runners.append(sys.stderr)
+        sys.stderr = stream
+        configure()
+        if lost == "closed":
+            stream.close()
+
+    monkeypatch.setattr("scribe.cli.configure", configured)
+
+    result = cli.invoke(app, ["call-publish", str(mic), str(far), "--to", str(out)])
+
+    # A real process exits 120 all the same: its shutdown flushes stderr again, the runner does not.
+    assert result.exception is None, repr(result.exception)
+    assert result.stdout.splitlines() == [str(out / MIC), str(out / APP)]
+
+
+def test_a_stem_no_rename_brings_out_of_the_state_folder_frees_no_held_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    known: set[int] = set()
+    real_copy, real_install = call_publish.copy_stem, call_publish.install_final
+
+    def copy(source: Path, part: Path) -> None:
+        # Drive gives an empty file its id at once.
+        known.update(p.stat().st_ino for p in out.iterdir() if p.stat().st_size == 0)
+        real_copy(source, part)
+
+    def install(part: Path, final: Path) -> None:
+        # Two mounts of one filesystem: one st_dev, and no rename or link between them.
+        if part.parent != final.parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_install(part, final)
+
+    def item_id(path: Path) -> str | None:
+        return "drive-item" if path.stat().st_ino in known else None
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr("scribe.call_publish.drive_item_id", item_id)
+    refused: list[str] = []
+
+    def attempt(step: Callable[[], object]) -> None:
+        try:
+            step()
+        except AppError as exc:
+            refused.append(str(exc))
+
+    mic, far = recorded(rec)
+    with monkeypatch.context() as mounts:
+        mounts.setattr("scribe.call_publish.install_final", install)
+        attempt(lambda: publish(mic, far, out, run=ffprobe(), state=home))
+        attempt(lambda: call_publish.release_held(rec / RECEIPT, state=home))
+
+    assert sorted(path.name for path in rec.rglob("*.mp4")) == sorted([MIC, APP]), (
+        "a held original was deleted while Drive had only an empty stem"
+    )
+    assert all(text in refused[0] for text in (str(home), str(out), "XDG_STATE_HOME"))
+    assert listing(out) == []
+
+    # A pair published while one mount held both folders, whose app stem Drive then deleted.
+    published = publish(mic, far, out, run=ffprobe(), state=home)
+    known.add(published[0].stat().st_ino)
+    published[1].unlink()
+    refused.clear()
+    with monkeypatch.context() as mounts:
+        mounts.setattr("scribe.call_publish.install_final", install)
+        attempt(lambda: call_publish.reinstall_held(rec / RECEIPT, state=home))
+        attempt(lambda: call_publish.release_held(rec / RECEIPT, state=home))
+
+    assert listing(rec / "published") == sorted([MIC, APP]), (
+        "a held original was deleted while Drive had only an empty stem installed again"
+    )
+    assert all(text in refused[0] for text in (str(home), str(out), "XDG_STATE_HOME"))
+    assert listing(out) == sorted([MIC, "Call 20261118 0958.json"])
+    assert listing(home) == ["call-publish.lock"]
+
+
+@pytest.mark.parametrize("moment", ["app copied", "app installed"])
+def test_a_folder_put_in_place_of_the_one_published_into_gets_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    # A run that stopped after its first install left the mic stem.
+    (out / MIC).write_bytes(mic.read_bytes())
+    real_copy, real_install = call_publish.copy_stem, call_publish.install_final
+
+    def reached(now: str) -> None:
+        if now == moment:
+            out.rename(tmp_path / "moved")
+            out.mkdir()
+
+    def copy(source: Path, part: Path) -> None:
+        real_copy(source, part)
+        reached("app copied")
+
+    def install(part: Path, final: Path) -> None:
+        real_install(part, final)
+        reached("app installed")
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    monkeypatch.setattr("scribe.call_publish.install_final", install)
+    refused: list[str] = []
+
+    try:
+        publish(mic, far, out, run=ffprobe(), state=home)
+    except AppError as exc:
+        refused.append(str(exc))
+
+    assert listing(out) == []
+    assert [f"{out} was replaced" in line for line in refused] == [True]
+    assert sorted(path.name for path in rec.rglob("*.mp4")) == sorted([MIC, APP])
+    assert listing(home) == ["call-publish.lock"]
+
+
+def test_a_stem_is_not_installed_again_into_a_folder_put_in_place_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, home = tmp_path / "Calls", tmp_path / "state"
+    calls = {"one": b"mic side ", "two": b"mic wide "}
+    for name, body in calls.items():
+        out.mkdir()
+        publish(*recorded(tmp_path / name, call=body), out, run=ffprobe(), state=home)
+        (out / APP).unlink()
+        out.rename(tmp_path / f"Calls of {name}")
+    (tmp_path / "Calls of one").rename(out)
+    real = call_publish.copy_stem
+
+    def copy(source: Path, part: Path) -> None:
+        real(source, part)
+        out.rename(tmp_path / "Calls of one")
+        (tmp_path / "Calls of two").rename(out)
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    refused: list[str] = []
+
+    try:
+        call_publish.reinstall_held(tmp_path / "one" / RECEIPT, state=home)
+    except AppError as exc:
+        refused.append(str(exc))
+
+    assert listing(out) == sorted([MIC, "Call 20261118 0958.json"])
+    assert [f"{out} was replaced" in line for line in refused] == [True]
+    assert listing(home) == ["call-publish.lock"]
+
+
+# False is macOS, where a publish opens no folder.
+@pytest.mark.parametrize(
+    ("moment", "opens_folders"), [("made", True), ("made", False), ("copied", False)]
+)
+def test_a_staged_copy_moved_with_the_state_folder_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str, opens_folders: bool
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    monkeypatch.setattr("scribe.call_publish._SYNCS_FOLDERS", opens_folders)
+    real_open, real_copy = os.open, call_publish.copy_stem
+
+    def reached(now: str) -> None:
+        if now == moment:
+            home.rename(tmp_path / "moved")
+
+    def opened(path: str | os.PathLike[str], flags: int, *rest: int) -> int:
+        descriptor = real_open(path, flags, *rest)
+        if Path(path).suffix == ".part":
+            reached("made")
+        return descriptor
+
+    def copy(source: Path, part: Path) -> None:
+        real_copy(source, part)
+        reached("copied")
+
+    monkeypatch.setattr("scribe.call_publish.copy_stem", copy)
+    refused: list[AppError] = []
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", opened)
+        try:
+            publish(mic, far, out, run=ffprobe(), state=home)
+        except AppError as exc:
+            refused.append(exc)
+
+    assert listing(tmp_path / "moved") == ["call-publish.lock"]
+    assert len(refused) == 1
+    _refused_whole(tmp_path, (mic, far), out)
+
+
+def test_a_staged_copy_that_cannot_be_removed_fails_the_run_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    real = call_publish.copy_stem
+
+    def copy(source: Path, part: Path) -> None:
+        real(source, part)
+        if source.name == APP:
+            home.chmod(0o500)
+
+    def run(step: Callable[[], object]) -> tuple[list[str], list[object]]:
+        refused: list[str] = []
+        with monkeypatch.context() as patched, capture_logs() as logs:
+            patched.setattr("scribe.call_publish.copy_stem", copy)
+            try:
+                step()
+            except AppError as exc:
+                refused.append(str(exc))
+            finally:
+                home.chmod(0o700)
+        return refused, [entry.get("path") for entry in logs if entry["log_level"] == "error"]
+
+    refused, named = run(lambda: publish(mic, far, out, run=ffprobe(), state=home))
+
+    left = sorted(str(path) for path in home.glob("*.part"))
+    assert len(left) == 2
+    assert sorted(map(str, named)) == left
+    assert len(refused) == 1
+    _refused_whole(tmp_path, (mic, far), out)
+
+    for path in left:
+        Path(path).unlink()
+    publish(mic, far, out, run=ffprobe(), state=home)
+    (out / APP).unlink()
+
+    refused, named = run(lambda: call_publish.reinstall_held(rec / RECEIPT, state=home))
+
+    assert named == [str(path) for path in home.glob("*.part")]
+    assert len(named) == len(refused) == 1
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS opens no folder to follow it")
+@pytest.mark.parametrize("moment", ["mic installed", "app checked"])
+def test_a_folder_moved_between_two_installs_keeps_no_lone_stem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    mic, far = recorded(rec)
+    real = call_publish.install_final
+
+    def reached(now: str) -> None:
+        if now == moment:
+            out.rename(tmp_path / "moved")
+            out.mkdir()
+
+    def install(part: Path, final: Path) -> None:
+        if final.name == APP:
+            reached("app checked")
+        real(part, final)
+        if final.name == MIC:
+            reached("mic installed")
+
+    monkeypatch.setattr("scribe.call_publish.install_final", install)
+    refused: list[str] = []
+
+    try:
+        publish(mic, far, out, run=ffprobe(), state=home)
+    except AppError as exc:
+        refused.append(str(exc))
+
+    assert listing(tmp_path / "moved") == []
+    assert [f"{out} was replaced" in line for line in refused] == [True]
+    _refused_whole(tmp_path, (mic, far), out)
+    assert listing(home) == ["call-publish.lock"]
+
+
+def test_a_stem_installed_again_as_its_folder_is_replaced_is_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out, home = tmp_path / "rec", tmp_path / "Calls", tmp_path / "state"
+    out.mkdir()
+    publish(*recorded(rec), out, run=ffprobe(), state=home)
+    (out / APP).unlink()
+    real = call_publish.install_final
+
+    def install(part: Path, final: Path) -> None:
+        # After the last look at the folder, before the link or rename.
+        out.rename(tmp_path / "moved")
+        out.mkdir()
+        real(part, final)
+
+    monkeypatch.setattr("scribe.call_publish.install_final", install)
+    refused: list[str] = []
+
+    try:
+        call_publish.reinstall_held(rec / RECEIPT, state=home)
+    except AppError as exc:
+        refused.append(str(exc))
+
+    assert listing(out) == []
+    assert [f"{out} was replaced" in line for line in refused] == [True]
+    assert listing(rec / "published") == sorted([MIC, APP])
+    assert listing(home) == ["call-publish.lock"]

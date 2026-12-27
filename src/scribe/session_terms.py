@@ -79,6 +79,8 @@ _KEY_PREFIX = re.compile(
     r"|hf_[A-Za-z0-9]{30,})"
 )
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{20,}")
+# A key with no lower-case letter, such as an AWS temporary key id or a base32 TOTP secret.
+_CAPITALS_KEY = re.compile(r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z\d]{16,}")
 _JOINS = re.compile(r"[:@]")
 _BLOCK_HEADER = re.compile(
     r"# session (?P<id>\S+) ranked (?P<ranked>\S+) expires (?P<expires>\S+) (?P<about>\{.*\})"
@@ -299,6 +301,9 @@ def _credential_shaped(term: str) -> bool:
         # Base64 key material holds "/" and "+", so a secret can pass for a path.
         joined = part.replace("/", "").replace("+", "")
         if _opaque(joined) or any(_opaque(segment) for segment in part.split("/")):
+            return True
+        # Segments only: joined, a path of short capital directories would look like a key.
+        if any(_CAPITALS_KEY.fullmatch(segment) for segment in part.split("/")):
             return True
     return False
 

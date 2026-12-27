@@ -488,11 +488,15 @@ say) in the script's `PUBLISH_TO`: a sync client watching the folder a
 recording grows in uploads partial copies of it over and over during the call.
 At Stop, `call-finish` first publishes the pair as
 `scribe call-publish MIC APP --to DIR` does, which moves both files into DIR
-whole: each is copied to a `.part` name and checked, given the source's
-creation and modification times, and renamed, and the sources are moved last
+whole: each is copied to a `.part` name in scribe's state folder (in DIR when
+that is on another volume) and checked, given the source's creation and
+modification times, and renamed into DIR, and the sources are moved last
 into `published/` in the recorder folder, kept as they are and never
 deleted by the publish, since the sync client can cancel the upload of a copy
 and delete it; only `call-sweep` deletes them, once Drive confirms both stems.
+A publish is refused while the state folder is inside DIR on the same volume,
+since the sync client would see each `.part` there before it is complete, and
+while DIR is another mount of that volume, since no rename crosses two mounts.
 It never overwrites a file: when DIR already holds another recording
 under a name, the pair goes under the next free number (`... mic 2.mp4`,
 `... app 2.mp4`), as a second run in the same minute is named. Before moving
