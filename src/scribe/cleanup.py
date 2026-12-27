@@ -202,19 +202,26 @@ _SIZE_AFTER = re.compile(
 _HYPHEN_WORD = re.compile(
     r"\b(\d+|one)[-\u2010\u2011]([a-z]+)\b(?![-\u2010\u2011])", re.ASCII | re.IGNORECASE
 )
-# After a blank or a filler a measure word can also open a phrase of its own: it comes
-# twice ("5 year over year", "10 month to date"), or a determiner, a pronoun, a title,
-# "of" or "number" follows it ("6, page the doctor"). A capital or a hyphen makes the word
-# a name or part of one ("US bonds", "A-rated bonds"), and "a day a week" is a rate.
+# A comparison of periods has no size, also after a hyphen ("5-year over year").
+_PERIODS = (
+    rf"(?P<period>{_MEASURE}){_SCALE_JOIN}(?:(?:over|on|upon|by|after|to|for|in|against|versus"
+    rf"|vs){_SCALE_JOIN}(?P=period)|to{_SCALE_JOIN}date)\b"
+)
+# After a blank or a filler a measure word can also open another phrase of its own: a
+# determiner, a pronoun, a title, "of" or "number" follows it ("6, page the doctor"). A
+# capital or a hyphen makes the word a name or part of one ("US bonds", "A-rated bonds"),
+# and "a day a week" is a rate.
 _OWN_PHRASE = (
-    rf"(?P<period>{_MEASURE}){_SCALE_JOIN}(?:[a-z]+{_SCALE_JOIN}(?P=period)|to{_SCALE_JOIN}date)\b"
+    rf"{_PERIODS}"
     rf"|{_MEASURE}{_SCALE_GAP}(?:(?:(?:numbers?|no\.?){_SCALE_GAP}|\#)(?:\d|one\b)"
     rf"|(?-i:an?\b(?!{_SCALE_GAP}{_MEASURE})|(?:any|every|some)(?:one|body)?|the|this|that"
     r"|these|those|each|my|your|his|her|its|our|their|me|him|them|us|it|you|[Dd]r|[Mm]rs?|Ms"
     r"|of)\b(?![-\u2010\u2011/]\w))"
 )
 # What follows a number that is the size in a measure ("10" in "10-year loans").
-_HYPHEN_MEASURE = re.compile(rf"(?<=\d)[-\u2010\u2011]{_MEASURE}", re.ASCII | re.IGNORECASE)
+_HYPHEN_MEASURE = re.compile(
+    rf"(?<=\d)[-\u2010\u2011](?!{_PERIODS}){_MEASURE}", re.ASCII | re.IGNORECASE
+)
 _BLANK_MEASURE = re.compile(
     rf"(?:(?<=\d){_SCALE_GAP}|{_FILLERS})(?!{_REFERENCE}|{_OWN_PHRASE}){_MEASURE}",
     re.ASCII | re.IGNORECASE,

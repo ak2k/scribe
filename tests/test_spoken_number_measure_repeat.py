@@ -441,3 +441,22 @@ def test_a_count_of_two_thousand_is_no_calendar_year() -> None:
     assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
     invented = "in 2020, 2020 page views", "in 2020 page views. A 2020-page book is due."
     assert verify_numbers(*invented).added == ["2020"]
+
+
+def test_a_hyphen_before_a_comparison_of_periods_leaves_a_stutter() -> None:
+    stutters = [
+        ("up five, five-year over year", "up 5 year over year"),
+        ("we closed ten, ten-month to date", "we closed 10 month to date"),
+        ("in 2024, 2024-year to date", "in 2024 year to date"),
+        ("three three-day-to-day shifts", "3 day-to-day shifts"),
+        ("up five, five\u2011week\u2011on\u2011week", "up 5 week on week"),
+    ]
+    diffs = {row: verify_numbers(*row) for row in stutters}
+    assert {row: diff for row, diff in diffs.items() if diff.reduced or diff.drifted} == {}
+    lost = [
+        ("three three-day every day shifts", "3-day every day shifts", "3"),
+        ("five five-year year-over-year plans", "5-year year-over-year plans", "5"),
+    ]
+    assert {row: verify_numbers(*row[:2]).reduced for row in lost} == {
+        row: [row[2]] for row in lost
+    }
