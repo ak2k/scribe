@@ -81,6 +81,12 @@ UNLISTED_STRETCHES = (
     "recognizer heard (unless the fill filled or flagged them), and words both got wrong the "
     "same way. Unlisted text is unverified."
 )
+STRETCHES_COUNTED = (
+    "A stretch's words are counted as the pick counts them: fillers and repeats aside, "
+    "a number written in words as one, a contraction as the words it stands for. A stretch "
+    "where the transcript holds a filler is not listed, and words a later fill from the same "
+    "reference put in are listed only with the fill."
+)
 QUOTES = "Quotes are the words before cleanup; the reading copy may word them differently."
 FILL_TIMED = (
     "Fill quotes are bounded by time only: this record does not say how many words each fill "
@@ -522,6 +528,7 @@ def render_disputes(disputes: Disputes, clips: Mapping[int, Path] | None = None)
         "",
         UNLISTED_STRETCHES if disputes.stretches_listed else UNLISTED,
         "",
+        *([STRETCHES_COUNTED, ""] if disputes.stretches_listed else []),
         QUOTES,
         "",
         *([FILL_TIMED, ""] if disputes.fills_by_time else []),

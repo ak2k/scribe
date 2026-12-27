@@ -2872,7 +2872,11 @@ def disputes_command(
     and its engine. So is every span the fill put the reference's words in,
     and every span of possible dropped speech it could not repair. So is every
     stretch of 3 or more words only the reference recognizer heard, where the
-    transcript's pick recorded them. Entries are
+    transcript's pick recorded them. A stretch's words are counted as the pick
+    counts them: fillers and repeats aside, a number written in words as one, a
+    contraction as the words it stands for. A stretch where the transcript
+    holds a filler is not listed, and words a later fill from the same
+    reference put in are listed only with the fill. Entries are
     ranked by band, then by time. A: words missing on one side, which is a
     reading 5 or more words shorter than the other as the pick counts them,
     fillers and repeats aside; a pick guarded or restored; a fill or

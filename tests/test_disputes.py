@@ -1663,3 +1663,23 @@ def test_a_percent_apart_at_the_edge_of_a_stretch_is_in_it(
     picked = _picked(_timed(*said.split()), _timed(*heard.split()))
 
     assert picked.engine.params["pick_unheard"] == json.dumps(recorded)
+
+
+def test_the_docs_and_the_header_say_how_a_stretch_is_counted_and_which_are_left_out() -> None:
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    described = " ".join(str(disputes_command.__doc__).split())
+    recorded = _transcript(params={"pick_unheard": "[]"})
+    header = render_disputes(find_disputes(recorded, Path("m.json"))).splitlines()
+
+    counted = (
+        "A stretch's words are counted as the pick counts them: fillers and repeats aside, "
+        "a number written in words as one, a contraction as the words it stands for. A stretch "
+        "where the transcript holds a filler is not listed, and words a later fill from the same "
+        "reference put in are listed only with the fill."
+    )
+    assert counted in readme
+    assert counted in described
+    assert counted in header
+    older = render_disputes(find_disputes(_transcript(), Path("m.json")))
+    assert "A stretch's words" not in older
