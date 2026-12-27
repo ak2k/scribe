@@ -778,8 +778,8 @@ def unheard(
 ) -> list[tuple[float, float, str]]:
     """Find the stretches of UNHEARD_WORDS or more words only the reference heard.
 
-    A stretch is a run of unmatched steps holding no transcript word, less the
-    reference words a matched step or a spot holds.
+    A stretch is a run of unmatched steps holding no transcript word, with any "%"
+    written apart beside it, less the reference words a matched step or a spot holds.
 
     Returns:
         Each stretch's start, end and words, in order; the end is no earlier than
@@ -790,12 +790,23 @@ def unheard(
     taken = aligned.held(aligned.reference)
     # A spot widened over a word can reach into a run; its row already quotes those words.
     taken.update(at for spot in find_spots(transcript, reference) for at in spot.reference)
+    # A "%" written apart that matches nothing has no step, so a run leaves out one at its edge.
+    loose = _percents_apart(reference)
     stretches: list[tuple[float, float, str]] = []
     for start, stop in aligned.runs():
         if any(word is not None for word in aligned.transcript[start:stop]):
             continue
-        indices = _words(aligned.reference[start:stop])
-        held = [reference[at] for at in indices if at not in taken]
+        run = _words(aligned.reference[start:stop])
+        low, high = run.start, run.stop
+        before = aligned.transcript[max(start - 1, 0)]
+        # Not one the transcript writes on the number before the run ("5%").
+        if run[0] not in taken and (before is None or "%" not in transcript[before].text):
+            while low - 1 in loose:
+                low -= 1
+        if run[-1] not in taken:
+            while high in loose:
+                high += 1
+        held = [reference[at] for at in range(low, high) if at not in taken]
         text = _joined(held)
         if len(normalized(text)) >= UNHEARD_WORDS:
             first = held[0].start

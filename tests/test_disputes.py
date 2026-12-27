@@ -1614,3 +1614,52 @@ def test_a_stretch_keeps_the_words_a_fill_put_in_at_another_time() -> None:
         (4.0, 6.5, "so be it", ""),
         (20.0, 21.5, "", "so be it"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "recorded"),
+    [
+        pytest.param(
+            "we grew then stopped",
+            "we grew about 5 % then stopped",
+            [[2.0, 4.5, "about 5 %"]],
+            id="at-its-end",
+        ),
+        pytest.param(
+            "we grew fifty then stopped",
+            "we grew fifty % of sales then stopped",
+            [[3.0, 5.5, "% of sales"]],
+            id="at-its-start",
+        ),
+        pytest.param(
+            "then we stopped",
+            "% of sales then we stopped",
+            [[0.0, 2.5, "% of sales"]],
+            id="at-the-start-of-the-reference",
+        ),
+        pytest.param(
+            "we grew 5% then stopped",
+            "we grew 5 % of all sales then stopped",
+            [[4.0, 6.5, "of all sales"]],
+            id="not-one-the-transcript-has-on-its-number",
+        ),
+        pytest.param(
+            "we had five people",
+            "we had most of the twenty-five % people",
+            [[2.0, 4.5, "most of the"]],
+            id="not-one-after-a-word-a-match-holds",
+        ),
+        pytest.param(
+            "we had twenty people",
+            "we had % twenty-five of the old people",
+            [[4.0, 6.5, "of the old"]],
+            id="not-one-before-a-word-a-match-holds",
+        ),
+    ],
+)
+def test_a_percent_apart_at_the_edge_of_a_stretch_is_in_it(
+    said: str, heard: str, recorded: list[list[float | str]]
+) -> None:
+    picked = _picked(_timed(*said.split()), _timed(*heard.split()))
+
+    assert picked.engine.params["pick_unheard"] == json.dumps(recorded)
