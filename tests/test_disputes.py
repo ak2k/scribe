@@ -20,7 +20,7 @@ from hypothesis import strategies as st
 from typer.testing import CliRunner
 
 from scribe import disputes
-from scribe.cli import app
+from scribe.cli import app, disputes_command
 from scribe.coverage import fill_holes
 from scribe.disputes import find_disputes, render_disputes
 from scribe.errors import InputValidationError
@@ -1324,3 +1324,859 @@ def test_a_new_clips_directory_gets_the_mode_mkdir_would_give(
     assert result.exit_code == 0, result.output
     assert len(fake.calls) == 1
     assert stat.S_IMODE(clips.stat().st_mode) == 0o750
+
+
+def test_a_stretch_of_three_words_only_the_reference_heard_is_listed_first() -> None:
+    talk = (
+        "we ship on friday if that is possible I think so too "
+        "then we review every number again on monday with all of them"
+    )
+    both = _timed(*talk.split())
+    # Only the reference heard "I think so too" and "every number"; only the
+    # transcript's engine heard "with all of them"; "today" is a spot.
+    said = [word for at, word in enumerate(both) if at not in {*range(8, 12), 15, 16}]
+    said[3] = both[3].model_copy(update={"text": "today"})
+    heard = both[:20]
+    reference = Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx", model="mlx-community/parakeet-tdt-0.6b-v3"),
+        duration=None,
+        text="",
+        words=heard,
+    )
+    spots = find_spots(said, heard)
+    sides: list[Side] = ["transcript"] * len(spots)
+    picked = assemble(_transcript(words=said), reference, spots, sides, {})
+
+    found = find_disputes(picked, Path("m.json"))
+
+    assert [(entry.band, entry.start, entry.end, entry.other) for entry in found.entries] == [
+        ("A", 8.0, 11.5, "I think so too"),
+        ("D", 3.0, 3.5, "friday"),
+    ]
+    first, _ = _numbered(render_disputes(found))
+    assert first == (
+        "1. 00:00:08\N{EN DASH}00:00:12 \N{MIDDLE DOT} xai-stt heard nothing; "
+        'not in the transcript, from parakeet-mlx: "I think so too"'
+    )
+
+
+def _picked(said: Sequence[Word], heard: Sequence[Word]) -> Transcript:
+    reference = Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx"),
+        duration=None,
+        text="",
+        words=list(heard),
+    )
+    spots = find_spots(said, heard)
+    sides: list[Side] = ["transcript"] * len(spots)
+    return assemble(_transcript(words=said), reference, spots, sides, {})
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "recorded"),
+    [
+        pytest.param(
+            _timed("we", "had", "twenty", "people", "here"),
+            _timed("we", "had", "twenty-five", "of", "the", "old", "people", "here"),
+            [[3.0, 5.5, "of the old"]],
+            id="a-word-a-match-holds-is-left-out",
+        ),
+        pytest.param(
+            _timed("we", "stay"),
+            [
+                Word(text="we", start=0.0, end=0.5),
+                Word(text="can", start=3.0, end=2.0),
+                Word(text="not", start=4.0, end=2.0),
+                Word(text="go", start=5.0, end=2.0),
+                Word(text="stay", start=6.0, end=6.5),
+            ],
+            [[3.0, 3.0, "can not go"]],
+            id="the-end-is-no-earlier-than-the-start",
+        ),
+        pytest.param(
+            _timed("fifty", "%", "okay"),
+            _timed("fifty", "percent", "of", "them", "okay"),
+            [],
+            id="a-percent-apart-is-aligned-as-the-spots-are",
+        ),
+        pytest.param(
+            _timed("it", "grew", "then"),
+            _timed("it", "grew", "fifty", "%", "overall", "then"),
+            [[2.0, 4.5, "fifty % overall"]],
+            id="a-percent-apart-inside-is-quoted-and-counted",
+        ),
+        pytest.param(
+            _timed("so", "um", "yes"),
+            _timed("so", "we", "need", "to", "go", "yes"),
+            [],
+            id="a-run-with-a-transcript-word-is-not-one",
+        ),
+        pytest.param(
+            _timed("five", "a-b"),
+            _timed("b-c-a", "know", "twenty", "c", "b-c-a"),
+            [],
+            id="words-a-spot-quotes-are-left-out",
+        ),
+    ],
+)
+def test_the_pick_records_the_stretches_only_the_reference_heard(
+    said: list[Word], heard: list[Word], recorded: list[list[float | str]]
+) -> None:
+    assert _picked(said, heard).engine.params.get("pick_unheard") == json.dumps(recorded)
+
+
+@pytest.mark.parametrize(
+    ("model", "entries"),
+    [
+        pytest.param("tdt-v3", [("fill", "I think so too")], id="the-pick's-reference"),
+        pytest.param(
+            "tdt-v2", [("unheard", ""), ("fill", "I think so too")], id="another-reference"
+        ),
+    ],
+)
+def test_a_stretch_a_later_fill_put_in_is_listed_only_as_the_fill(
+    model: str, entries: list[tuple[str, str]]
+) -> None:
+    talk = "we ship if possible I think so too then we go on"
+    both = _timed(*talk.split())
+    said = [word for at, word in enumerate(both) if at not in range(4, 8)]
+    picked = _picked(said, both)
+    picked.engine.params["pick_reference"] = "parakeet-mlx tdt-v3"
+    reference = Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx", model=model),
+        duration=None,
+        text="",
+        words=both,
+    )
+
+    filled, _ = fill_holes(picked, reference)
+
+    assert filled.engine.params["pick_unheard"] == '[[4.0, 7.5, "I think so too"]]'
+    found = find_disputes(filled, Path("m.json"))
+    assert [(entry.kind, entry.delivered) for entry in found.entries] == entries
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        "not json",
+        '[["1.0", 2.0, "a b c"]]',
+        '[[-1.0, 2.0, "a b c"]]',
+        '[[3.0, 2.0, "a b c"]]',
+        "[[1.0, 2.0]]",
+    ],
+)
+def test_a_malformed_pick_unheard_exits_2_and_names_the_key(tmp_path: Path, recorded: str) -> None:
+    path = tmp_path / "talk.json"
+    _transcript(params={"pick_unheard": recorded}).dump(path)
+
+    result = _invoke(path)
+
+    assert result.exit_code == 2, result.output
+    assert "malformed pick_unheard" in result.output
+
+
+def test_the_header_names_the_stretches_only_where_the_pick_recorded_them() -> None:
+    recorded = _transcript(params={"pick_unheard": "[]"})
+
+    header = render_disputes(find_disputes(recorded, Path("m.json")))
+
+    assert (
+        "Listed: every spot where the pick compared the two recognizers' readings, "
+        "every span the fill filled or flagged, and every stretch of 3 or more words "
+        "only the reference recognizer heard."
+    ) in header.splitlines()
+    assert (
+        "Not listed: shorter stretches only one recognizer heard and stretches only the "
+        "transcript's recognizer heard (unless the fill filled or flagged them), and words "
+        "both got wrong the same way. Unlisted text is unverified."
+    ) in header.splitlines()
+    older = render_disputes(find_disputes(_transcript(), Path("m.json"))).splitlines()
+    assert LISTED in older
+    assert UNLISTED in older
+
+
+def test_the_docs_say_which_stretches_only_one_engine_heard_are_listed() -> None:
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    described = " ".join(str(disputes_command.__doc__).split())
+    module = " ".join(str(disputes.__doc__).split())
+
+    assert (
+        "It also lists every stretch of 3 or more words only the reference recognizer "
+        "(Parakeet) heard, with its time and words, where the transcript's pick recorded them; "
+        "a transcript picked by an earlier scribe gets them when it is picked again."
+    ) in readme
+    assert "a stretch of 3 or more words only the reference heard." in readme
+    assert (
+        "Not listed: shorter stretches only one engine heard and stretches only the "
+        "transcript's engine heard, unless the fill filled or flagged them, and words both "
+        "got wrong the same way. Unlisted text is unverified."
+    ) in readme
+    assert (
+        "So is every stretch of 3 or more words only the reference recognizer heard, where "
+        "the transcript's pick recorded them."
+    ) in described
+    assert "unresolved span; or such a stretch." in described
+    assert (
+        "Not listed: shorter stretches only one engine heard and stretches only the "
+        "transcript's engine heard, unless the fill filled or flagged them"
+    ) in described
+    assert (
+        "The pick also records each stretch of UNHEARD_WORDS or more words only the "
+        "reference recognizer heard, and each becomes an entry too."
+    ) in module
+
+
+@pytest.mark.parametrize(
+    ("talk", "dropped", "recorded", "left"),
+    [
+        pytest.param(
+            "we ship and test it and I think so too then we go on",
+            range(5, 10),
+            [[5.0, 9.5, "and I think so too"]],
+            [],
+            id="all-but-its-first-word",
+        ),
+        pytest.param(
+            "so we ship it today but nobody told us we then we go on",
+            range(5, 10),
+            [[5.0, 9.5, "but nobody told us we"]],
+            [],
+            id="all-but-its-last-word",
+        ),
+        pytest.param(
+            "so we ship it today and nobody told them so far we then we go on and stop",
+            range(5, 12),
+            [[5.0, 11.5, "and nobody told them so far we"]],
+            [],
+            id="words-left-on-each-side-are-not-one-stretch",
+        ),
+        pytest.param(
+            "so we ship and test it when we ship and nobody told them so far then you go on",
+            range(7, 15),
+            [[7.0, 14.5, "we ship and nobody told them so far"]],
+            [(7.0, 10.0, "we ship and")],
+            id="three-words-left-before",
+        ),
+        pytest.param(
+            "well we could ship it but nobody told them so far we could ship then you go on",
+            range(6, 14),
+            [[6.0, 13.5, "nobody told them so far we could ship"]],
+            [(10.5, 13.5, "we could ship")],
+            id="three-words-left-after",
+        ),
+    ],
+)
+def test_a_stretch_a_later_fill_put_in_partly_is_listed_without_those_words(
+    talk: str,
+    dropped: range,
+    recorded: list[list[float | str]],
+    left: list[tuple[float, float, str]],
+) -> None:
+    both = _timed(*talk.split())
+    said = [word for at, word in enumerate(both) if at not in dropped]
+    picked = _picked(said, both)
+    reference = Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx", model="mlx-community/parakeet-tdt-0.6b-v3"),
+        duration=None,
+        text="",
+        words=both,
+    )
+
+    filled, _ = fill_holes(picked, reference)
+
+    assert filled.engine.params["pick_unheard"] == json.dumps(recorded)
+    found = find_disputes(filled, Path("m.json")).entries
+    assert [entry.kind for entry in found].count("fill") == 1
+    assert [
+        (entry.start, entry.end, entry.other) for entry in found if entry.kind == "unheard"
+    ] == left
+
+
+def test_a_stretch_keeps_the_words_a_fill_put_in_at_another_time() -> None:
+    filled = _transcript(
+        words=[Word(text="so", start=20.0, end=20.5), Word(text="be it", start=21.0, end=21.5)],
+        params={
+            "pick_unheard": '[[4.0, 6.5, "so be it"]]',
+            "fill_ranges": "[[20.0, 21.5]]",
+            "fill_counts": "[2]",
+        },
+    )
+
+    found = find_disputes(filled, Path("m.json")).entries
+
+    assert [(entry.start, entry.end, entry.other, entry.delivered) for entry in found] == [
+        (4.0, 6.5, "so be it", ""),
+        (20.0, 21.5, "", "so be it"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "recorded"),
+    [
+        pytest.param(
+            "we grew then stopped",
+            "we grew about 5 % then stopped",
+            [[2.0, 4.5, "about 5 %"]],
+            id="at-its-end",
+        ),
+        pytest.param(
+            "we grew fifty then stopped",
+            "we grew fifty % of sales then stopped",
+            [[3.0, 5.5, "% of sales"]],
+            id="at-its-start",
+        ),
+        pytest.param(
+            "then we stopped",
+            "% of sales then we stopped",
+            [[0.0, 2.5, "% of sales"]],
+            id="at-the-start-of-the-reference",
+        ),
+        pytest.param(
+            "we grew 5% then stopped",
+            "we grew 5 % of all sales then stopped",
+            [[4.0, 6.5, "of all sales"]],
+            id="not-one-the-transcript-has-on-its-number",
+        ),
+        pytest.param(
+            "we had five people",
+            "we had most of the twenty-five % people",
+            [[2.0, 4.5, "most of the"]],
+            id="not-one-after-a-word-a-match-holds",
+        ),
+        pytest.param(
+            "we had twenty people",
+            "we had % twenty-five of the old people",
+            [[4.0, 6.5, "of the old"]],
+            id="not-one-before-a-word-a-match-holds",
+        ),
+    ],
+)
+def test_a_percent_apart_at_the_edge_of_a_stretch_is_in_it(
+    said: str, heard: str, recorded: list[list[float | str]]
+) -> None:
+    picked = _picked(_timed(*said.split()), _timed(*heard.split()))
+
+    assert picked.engine.params["pick_unheard"] == json.dumps(recorded)
+
+
+def test_the_docs_and_the_header_say_how_a_stretch_is_counted_and_which_are_left_out() -> None:
+    root = Path(__file__).parents[1]
+    readme = " ".join((root / "README.md").read_text().split())
+    described = " ".join(str(disputes_command.__doc__).split())
+    recorded = _transcript(params={"pick_unheard": "[]"})
+    header = render_disputes(find_disputes(recorded, Path("m.json"))).splitlines()
+
+    counted = (
+        "A stretch's words are counted as the pick counts them: fillers and repeats aside, "
+        "a number written in words as one, a contraction as the words it stands for. A stretch "
+        "where the transcript holds a filler is not listed, and words a later fill from the same "
+        "reference put in are listed only with the fill; after more than one fill, so are the "
+        "words any of them put in."
+    )
+    assert counted in readme
+    assert counted in described
+    assert counted in header
+    older = render_disputes(find_disputes(_transcript(), Path("m.json")))
+    assert "A stretch's words" not in older
+
+
+def test_the_readme_says_how_a_transcript_picked_before_gets_its_stretches() -> None:
+    readme = " ".join((Path(__file__).parents[1] / "README.md").read_text().split())
+
+    assert (
+        "gets them when it is picked again. `scribe pick` refuses a transcript picked before, "
+        "so give it the one from before that pick, with `--sides-from` the picked one to reuse "
+        "its picks, or run `scribe transcribe` again."
+    ) in readme
+
+
+def test_a_stretch_the_reference_times_before_the_recording_is_listed_from_its_start() -> None:
+    talk = _timed("so", "nobody", "knew", "then", "we", "stopped")
+    early = [word.model_copy(update={"start": word.start - 0.25}) for word in talk]
+    before = [
+        word.model_copy(update={"start": word.start - 9.0, "end": word.end - 9.0})
+        for word in talk[:3]
+    ]
+
+    for heard, end in ((early, 2.5), ([*before, *talk[3:]], 0.0)):
+        picked = _picked(talk[3:], heard)
+
+        assert picked.engine.params["pick_unheard"] == json.dumps([[0.0, end, "so nobody knew"]])
+        (entry,) = find_disputes(picked, Path("m.json")).entries
+        assert (entry.start, entry.end, entry.other) == (0.0, end, "so nobody knew")
+
+
+@pytest.mark.parametrize(
+    ("dropped", "recorded"),
+    [
+        pytest.param("it's fine", [[1.0, 2.5, "it's fine"]], id="a-contraction-as-its-words"),
+        pytest.param("I uh agree", [], id="a-filler-as-none"),
+        pytest.param("no no no", [], id="a-repeat-once"),
+        pytest.param("one hundred twenty", [], id="a-number-as-one"),
+    ],
+)
+def test_a_stretch_is_measured_in_words_as_the_pick_compares_them(
+    dropped: str, recorded: list[list[float | str]]
+) -> None:
+    both = _timed("okay", *dropped.split(), "then", "we", "stopped")
+
+    picked = _picked([both[0], *both[-3:]], both)
+
+    assert picked.engine.params["pick_unheard"] == json.dumps(recorded)
+
+
+def _parakeet(
+    words: Sequence[Word], model: str = "mlx-community/parakeet-tdt-0.6b-v3"
+) -> Transcript:
+    return Transcript(
+        source=Source(kind="audio", ref="recording.mp3"),
+        engine=Engine(name="parakeet-mlx", model=model),
+        duration=None,
+        text="",
+        words=list(words),
+    )
+
+
+def _at(*timed: tuple[str, float, float]) -> list[Word]:
+    return [Word(text=text, start=start, end=end) for text, start, end in timed]
+
+
+def _stretches(transcript: Transcript) -> list[tuple[float, float, str]]:
+    found = find_disputes(transcript, Path("m.json")).entries
+    return [(entry.start, entry.end, entry.other) for entry in found if entry.kind == "unheard"]
+
+
+@pytest.mark.parametrize(
+    ("last", "after"),
+    [
+        pytest.param(
+            7.5,
+            [("then", 7.5, 7.5), ("start", 7.5, 7.5), ("with", 8.0, 8.5), ("sales", 9.0, 9.5)],
+            id="the-fill-starts-as-the-stretch-ends",
+        ),
+        pytest.param(
+            7.9,
+            [("then", 7.5, 7.5), ("start", 7.5, 7.6), ("with", 7.6, 8.5), ("sales", 9.0, 9.5)],
+            id="the-fill-starts-before-the-stretch-ends",
+        ),
+    ],
+)
+def test_a_stretch_beside_words_a_fill_put_in_before_the_pick_is_listed_whole(
+    last: float, after: list[tuple[str, float, float]]
+) -> None:
+    opening = _timed("when", "can", "we", "start", "then")
+    closing = _at(("again", 10.0, 10.5), ("on", 11.0, 11.5), ("monday", 12.0, 12.5))
+    missed = _at(("we", 5.0, 5.5), ("can", 6.0, 6.5), ("start", 7.0, last), *after)
+    heard = [*opening[:4], *missed, *closing]
+
+    filled, _ = fill_holes(_transcript(words=[*opening, *closing]), _parakeet(heard))
+    recorded = _picked(filled.words, heard).engine.params["pick_unheard"]
+    filled.engine.params["pick_unheard"] = recorded
+
+    assert filled.engine.params["fill_counts"] == "[3]"
+    assert recorded == json.dumps([[5.0, last, "we can start"]])
+    assert _stretches(filled) == [(5.0, last, "we can start")]
+
+
+def test_a_stretch_is_listed_without_the_words_of_a_fill_that_skipped_one_of_them() -> None:
+    quote = "so we all think that they should go home"
+    heard = [
+        word.model_copy(update={"start": word.start + 4, "end": word.end + 4})
+        for word in _timed(*quote.split())
+    ]
+    filled = _transcript(
+        words=[
+            *_timed("so", "we", "all", "they"),
+            *(heard[at] for at in (3, 4, 6, 7)),
+            *_at(("home", 13.0, 13.5)),
+        ],
+        params={
+            "pick_unheard": json.dumps([[4.0, 12.5, quote]]),
+            "fill_ranges": "[[7.0, 11.5]]",
+            "fill_counts": "[4]",
+        },
+    )
+
+    assert _stretches(filled) == [(4.0, 7.0, "so we all")]
+
+
+@pytest.mark.parametrize(
+    ("talk", "dropped", "left"),
+    [
+        pytest.param(
+            "you already know the rules know the rules you know the rules then we stop",
+            range(5, 12),
+            [(5.0, 9.0, "know the rules you")],
+            id="at-its-end",
+        ),
+        pytest.param(
+            "before friday please send it please send it before friday please send it then we go",
+            range(5, 13),
+            [(5.0, 10.0, "please send it before friday")],
+            id="at-its-end-after-more-words",
+        ),
+        pytest.param(
+            "and so you know the rules and know the rules you know the rules so then we stop",
+            range(6, 14),
+            [(6.0, 11.0, "and know the rules you")],
+            id="inside-it",
+        ),
+    ],
+)
+def test_words_said_twice_in_a_stretch_are_left_out_where_the_fill_put_them_in(
+    talk: str, dropped: range, left: list[tuple[float, float, str]]
+) -> None:
+    both = _timed(*talk.split())
+    picked = _picked([word for at, word in enumerate(both) if at not in dropped], both)
+
+    filled, _ = fill_holes(picked, _parakeet(both))
+
+    whole = " ".join(talk.split()[dropped.start : dropped.stop])
+    recorded = [[float(dropped.start), dropped.stop - 0.5, whole]]
+    assert filled.engine.params["pick_unheard"] == json.dumps(recorded)
+    assert filled.engine.params["fill_counts"] == "[3]"
+    assert _stretches(filled) == left
+
+
+@pytest.mark.parametrize(
+    ("start", "quote", "put_in", "left"),
+    [
+        pytest.param(
+            4.0,
+            "send it now but send it now please",
+            [4.0],
+            [(6.5, 11.5, "but send it now please")],
+            id="the-first",
+        ),
+        pytest.param(
+            4.0,
+            "send it now but please send it now",
+            [9.0],
+            [(4.0, 9.0, "send it now but please")],
+            id="the-last",
+        ),
+        pytest.param(4.0, "so send it now but send it now please", [5.0, 9.0], [], id="both"),
+        pytest.param(
+            7.25,
+            "so send it now please",
+            [5.0],
+            [(7.25, 11.75, "so send it now please")],
+            id="neither-but-one-before-the-stretch",
+        ),
+        pytest.param(
+            4.0,
+            "so send it now please",
+            [8.25],
+            [(4.0, 8.5, "so send it now please")],
+            id="neither-but-one-after-the-stretch",
+        ),
+        pytest.param(
+            4.0,
+            "send it now but send it now please",
+            [8.0],
+            [(4.0, 8.0, "send it now but")],
+            id="the-last-where-the-first-starts-the-stretch",
+        ),
+    ],
+)
+def test_words_said_twice_in_a_stretch_are_told_apart_by_the_times_of_the_fill(
+    start: float, quote: str, put_in: list[float], left: list[tuple[float, float, str]]
+) -> None:
+    end = start + len(quote.split()) - 0.5
+    filled = _transcript(
+        words=[
+            word.model_copy(update={"start": word.start + at, "end": word.end + at})
+            for at in put_in
+            for word in _timed("send", "it", "now")
+        ],
+        params={
+            "pick_unheard": json.dumps([[start, end, quote]]),
+            "fill_ranges": json.dumps([[at, at + 2.5] for at in put_in]),
+            "fill_counts": json.dumps([3 for _ in put_in]),
+        },
+    )
+
+    assert _stretches(filled) == left
+
+
+@pytest.mark.parametrize("second", ["fills-nothing", "fills-another-hole"])
+def test_a_second_fill_from_another_reference_leaves_the_first_ones_words_out(second: str) -> None:
+    talk = "we ship if possible I think so too then we go on with what they said and stop"
+    both = _timed(*talk.split())
+    said = [word for at, word in enumerate(both) if at not in {*range(4, 8), *range(13, 16)}]
+    picked = _picked(said, both)
+    picked.engine.params["pick_reference"] = "parakeet-mlx tdt-v3"
+    first = _parakeet([*both[:13], *both[16:]], "tdt-v3")
+    other = _parakeet(both if second == "fills-another-hole" else first.words, "tdt-v2")
+
+    once, _ = fill_holes(picked, first)
+    twice, _ = fill_holes(once, other)
+
+    assert twice.engine.params["fill_reference"] == "parakeet-mlx tdt-v2"
+    left = [] if second == "fills-another-hole" else [(13.0, 15.5, "what they said")]
+    assert _stretches(twice) == left
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "recorded"),
+    [
+        pytest.param("5%", "5 percent of orders", [], id="as-a-word"),
+        pytest.param("5%,", "5 percent, of orders", [], id="with-punctuation"),
+        pytest.param("5%", "5 per cent of orders", [], id="as-two-words"),
+        pytest.param("5 %", "5 per cent of orders", [], id="written-apart-as-two-words"),
+        pytest.param("5-10%", "5 to 10 percent of orders", [], id="after-a-range"),
+        pytest.param(
+            "5%", "5 percent of all orders", [[4.0, 6.5, "of all orders"]], id="then-three-words"
+        ),
+        pytest.param(
+            "5", "5 percent of orders", [[3.0, 5.5, "percent of orders"]], id="not-on-the-number"
+        ),
+        pytest.param(
+            "5%", "5 of 9 percent", [[3.0, 5.5, "of 9 percent"]], id="on-a-number-of-the-stretch"
+        ),
+    ],
+)
+def test_the_percent_the_transcript_has_on_its_number_is_in_no_stretch(
+    said: str, heard: str, recorded: list[list[float | str]]
+) -> None:
+    talk = ("we shipped", "then we paused")
+
+    picked = _picked(*(_timed(*f"{talk[0]} {side} {talk[1]}".split()) for side in (said, heard)))
+
+    assert picked.engine.params["pick_unheard"] == json.dumps(recorded)
+
+
+@pytest.mark.parametrize(
+    ("quote", "text"),
+    [pytest.param("", "so", id="a-stretch"), pytest.param("so we go", " ", id="a-fill")],
+)
+def test_a_stretch_or_a_fill_of_blank_words_takes_nothing_out(quote: str, text: str) -> None:
+    filled = _transcript(
+        words=_timed(text, text),
+        params={
+            "pick_unheard": json.dumps([[0.0, 1.5, quote]]),
+            "fill_ranges": "[[0.0, 1.5]]",
+            "fill_counts": "[2]",
+        },
+    )
+
+    assert _stretches(filled) == [(0.0, 1.5, quote)]
+
+
+@pytest.mark.parametrize("end", [7.5, 7.6])
+def test_a_stretch_beside_a_fill_of_its_last_word_alone_is_listed_whole(end: float) -> None:
+    filled = _transcript(
+        words=_at(("start", 7.5, end)),
+        params={
+            "pick_unheard": '[[5.0, 7.9, "we can start"], [6.0, 7.5, "they will start"]]',
+            "fill_ranges": json.dumps([[7.5, end]]),
+            "fill_counts": "[1]",
+        },
+    )
+
+    assert _stretches(filled) == [(5.0, 7.9, "we can start"), (6.0, 7.5, "they will start")]
+
+
+@pytest.mark.parametrize(
+    ("said", "missed", "count"),
+    [
+        pytest.param(
+            "where can we start then",
+            "we 5 5.5, can 6 6.5, start 7 7.9, then 7.5 7.5, can 7.5 7.6, start 7.6 7.8, "
+            "with 8 8.5, sales 9 9.5",
+            4,
+            id="its-last-two",
+        ),
+        pytest.param(
+            "where can we start now then",
+            "we 6 6.3, can 6.4 6.6, start 6.7 6.9, now 7 7.9, then 7.5 7.5, can 7.5 7.6, "
+            "start 7.6 7.8, with 8 8.5",
+            3,
+            id="two-before-its-last",
+        ),
+        pytest.param(
+            "where can we all start then",
+            "we 5.6 5.9, can 6 6.3, all 6.4 6.8, start 7 7.5, then 7.5 7.5, can 7.5 7.5, "
+            "start 7.5 7.5, with 8 8.5",
+            3,
+            id="two-of-no-length-apart-in-it",
+        ),
+    ],
+)
+def test_a_stretch_whose_words_an_earlier_fill_put_in_said_again_is_listed_whole(
+    said: str, missed: str, count: int
+) -> None:
+    opening = _timed(*said.split())
+    closing = _at(("again", 10.0, 10.5), ("on", 11.0, 11.5), ("monday", 12.0, 12.5))
+    timed = [word.split() for word in missed.split(", ")]
+    late = _at(*((text, float(start), float(end)) for text, start, end in timed))
+    dropped = late[: len(opening) - 2]
+    whole = (dropped[0].start, dropped[-1].end, " ".join(word.text for word in dropped))
+    heard = [*_timed("when", *said.split()[1:-1]), *late, *closing]
+
+    filled, _ = fill_holes(_transcript(words=[*opening, *closing]), _parakeet(heard))
+    recorded = _picked(filled.words, heard).engine.params["pick_unheard"]
+    filled.engine.params["pick_unheard"] = recorded
+
+    assert filled.engine.params["fill_counts"] == json.dumps([count])
+    assert recorded == json.dumps([list(whole)])
+    assert _stretches(filled) == [whole]
+
+
+@pytest.mark.parametrize(
+    ("we", "send", "late"),
+    [
+        pytest.param(3.0, "send", "", id="the-stretch-starts-in-the-hole"),
+        pytest.param(2.6, "send", "", id="its-first-word-is-at-the-holes-edge"),
+        pytest.param(3.0, "send", "but we send it back", id="they-are-said-again-far-from-it"),
+        pytest.param(3.0, "Send", "", id="the-fill-writes-them-another-way"),
+    ],
+)
+def test_words_said_twice_in_a_stretch_are_left_out_where_the_hole_the_fill_put_them_in_was(
+    we: float, send: str, late: str
+) -> None:
+    far = [
+        word.model_copy(update={"start": word.start + 20, "end": word.end + 20})
+        for word in _timed("later", *late.split())
+    ]
+    said = [*_timed("we", "ship", "now"), *_at(("then", 7.0, 7.5), ("leave", 8.0, 8.5)), *far]
+    again = _timed("but", "send", "it", "back", "again", "then", "leave")
+    heard = [
+        *_timed("we", "go", "now"),
+        *_at(("we", we, 3.5), ("send", 4.0, 4.5), ("it", 5.0, 5.5), ("back", 6.0, 6.5)),
+        *_at(*((word.text, 7 + word.start / 4, 7.25 + word.start / 4) for word in again)),
+        *far,
+    ]
+
+    picked = _picked(said, heard)
+    heard[4] = heard[4].model_copy(update={"text": send})
+
+    filled, _ = fill_holes(picked, _parakeet(heard))
+
+    whole = [we, 8.25, "we send it back but send it back again"]
+    assert filled.engine.params["pick_unheard"] == json.dumps([whole])
+    assert filled.engine.params["fill_ranges"] == "[[4.0, 6.5]]"
+    assert _stretches(filled) == [(6.5, 8.25, "but send it back again")]
+
+
+@pytest.mark.parametrize(
+    ("own", "start", "last", "whole"),
+    [
+        pytest.param("so we they", 4.0, "go", False, id="has-the-word-left-out"),
+        pytest.param("so we they", 4.0, "Go.", False, id="has-it-and-writes-another-way"),
+        pytest.param("and we they", 2.6, "go", False, id="lacks-one-at-the-holes-edge"),
+        pytest.param("so we all", 4.0, "go", True, id="lacks-the-word-left-out"),
+        pytest.param("and we they", 4.0, "go", True, id="lacks-one-in-the-hole"),
+    ],
+)
+def test_a_fill_left_out_of_its_words_only_a_filler_and_what_the_transcript_has(
+    own: str, start: float, last: str, *, whole: bool
+) -> None:
+    put_in = _at(("think", 7.0, 7.5), ("should", 9.0, 9.5), (last, 10.5, 11.0))
+    stretch = (start, 11.0, "so uh we think they should go")
+    filled = _transcript(
+        words=[*_timed(*own.split()), *put_in],
+        params={
+            "pick_unheard": json.dumps([stretch]),
+            "fill_ranges": "[[7.0, 11.0]]",
+            "fill_counts": "[3]",
+        },
+    )
+
+    assert _stretches(filled) == ([stretch] if whole else [])
+
+
+@pytest.mark.parametrize(
+    ("end", "whole"),
+    [pytest.param(7.8, False, id="its-last-word"), pytest.param(7.9, True, id="one-said-again")],
+)
+def test_a_fill_that_left_out_a_word_holds_the_last_word_only_where_the_stretch_ends(
+    end: float, *, whole: bool
+) -> None:
+    stretch = (5.0, end, "we can all start")
+    said = _at(("all", 1.0, 1.5), ("then", 7.0, 7.2), ("monday", 10.0, 10.5))
+    put_in = _at(("can", 7.5, 7.6), ("start", 7.6, 7.8), ("with", 8.0, 8.5))
+    filled = _transcript(
+        words=[*said[:2], *put_in, said[2]],
+        params={
+            "pick_unheard": json.dumps([stretch]),
+            "fill_ranges": "[[7.5, 8.5]]",
+            "fill_counts": "[3]",
+        },
+    )
+
+    assert _stretches(filled) == ([stretch] if whole else [])
+
+
+@pytest.mark.parametrize(
+    ("again", "left"),
+    [
+        pytest.param("It's fine now", [], id="with-a-capital"),
+        pytest.param("it\N{RIGHT SINGLE QUOTATION MARK}s fine now", [], id="with-a-curly-mark"),
+        pytest.param("it's fine, now.", [], id="with-punctuation"),
+        pytest.param("it's fine today", [(4.0, 6.5, "it's fine now")], id="with-another-word"),
+    ],
+)
+def test_a_stretch_the_fills_reference_wrote_another_way_is_listed_only_as_the_fill(
+    again: str, left: list[tuple[float, float, str]]
+) -> None:
+    both = _timed("we", "ship", "if", "possible", "it's", "fine", "now", "then", "we", "go", "on")
+    picked = _picked([*both[:4], *both[7:]], both)
+    rerun = _timed(*f"we ship if possible {again} then we go on".split())
+
+    filled, _ = fill_holes(picked, _parakeet(rerun))
+
+    assert filled.engine.params["pick_unheard"] == json.dumps([[4.0, 6.5, "it's fine now"]])
+    assert [entry.delivered for entry in find_disputes(filled, Path("m.json")).entries][-1] == again
+    assert _stretches(filled) == left
+
+
+def test_words_said_twice_in_a_stretch_are_told_apart_by_how_the_fill_writes_them() -> None:
+    own = _at(("so", 4.5, 5.0), ("please", 9.0, 9.5))
+    filled = _transcript(
+        words=[own[0], *_at(("Send", 6.0, 6.5), ("it", 7.0, 7.5), ("now", 8.0, 8.5)), own[1]],
+        params={
+            "pick_unheard": '[[4.0, 12.5, "all right Send it now but send it now okay"]]',
+            "fill_ranges": "[[6.0, 8.5]]",
+            "fill_counts": "[3]",
+        },
+    )
+
+    assert _stretches(filled) == [(8.5, 12.5, "but send it now okay")]
+
+
+@pytest.mark.parametrize(
+    ("said", "heard", "recorded"),
+    [
+        pytest.param("5%", "5 uh percent of orders", [], id="before-it"),
+        pytest.param("5%", "5 uh per cent of orders", [], id="before-its-two-words"),
+        pytest.param("5%", "5 per uh cent of orders", [], id="between-its-two-words"),
+        pytest.param("5 %", "5 uh um per cent of orders", [], id="two-before-it"),
+        pytest.param(
+            "5%",
+            "5 uh per cent of all orders",
+            [[6.0, 8.5, "of all orders"]],
+            id="then-three-words",
+        ),
+        pytest.param(
+            "5%",
+            "5 uh per order of ten",
+            [[3.0, 7.5, "uh per order of ten"]],
+            id="before-another-word",
+        ),
+    ],
+)
+def test_a_filler_said_with_the_percent_the_transcript_has_adds_no_word_to_a_stretch(
+    said: str, heard: str, recorded: list[list[float | str]]
+) -> None:
+    talk = ("we shipped", "then we paused")
+
+    picked = _picked(*(_timed(*f"{talk[0]} {side} {talk[1]}".split()) for side in (said, heard)))
+
+    assert picked.engine.params["pick_unheard"] == json.dumps(recorded)
