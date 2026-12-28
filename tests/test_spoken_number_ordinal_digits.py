@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scribe.cleanup import NumberDiff, chunk_turns, verify_numbers
+from scribe.cleanup import NumberDiff, chunk_turns, spoken_values, verify_numbers
 from scribe.schema import Turn
 
 
@@ -158,7 +158,11 @@ def test_a_number_before_a_word_that_does_not_follow_the_ordinal_is_no_day() -> 
         ("On October tenth, um, you know, we met", "On October 10 we met"),
         ("On October tenth we we met", "On October 10, we met"),
         ("On October tenth. We met", "On October 10 we met"),
-        ("On October tenth so we met", "On October 10 - so we met"),
+        ("On October tenth - we met", "On October 10 we met"),
+        ("On October tenth so we met", "On October 10 - we met"),
+        ("On October tenth, so we met", "On October 10, we met"),
+        ("On October tenth so\n\nWe met", "On October 10\n\nWe met"),
+        ("On October tenth so", "On October 10"),
         ("On May tenth US stocks fell", "On May 10 U.S. stocks fell"),
         ("On May tenth follow up calls", "On May 10 follow-up calls"),
         ("On May tenth Swiss francs rose", "On May 10 Swiss francs rose"),
@@ -219,6 +223,9 @@ def test_one_before_an_ordinal_counts_where_the_digits_keep_it() -> None:
         "We hired a tenth-grade teacher and an aide",
     )
     _reports("10", ["the 10th loan"], "the one tenth loan")
+    _reports("65", ["the one 65th wing"], "the one sixty fifth wing")
+    longer = "the one hundred and tenth loan and the"
+    assert verify_numbers(f"{longer} tenth fee", f"{longer} 10th fee").added == []
 
 
 def test_a_hundred_that_sizes_a_quantifier_ends_no_ordinal_across_any_join() -> None:
@@ -235,6 +242,11 @@ def test_a_hundred_that_sizes_a_quantifier_ends_no_ordinal_across_any_join() -> 
 def test_a_decimal_scaled_to_a_small_number_is_no_day() -> None:
     _reports("10", ["We plan for May 0.01K", "We plan for May 0.01 thousand"])
     _reports("10", ["We plan for May 0.1 hundred"])
+    # Nothing else reads the number in another way.
+    assert spoken_values("0.01K minus 5") == "10 minus 5"
+    assert spoken_values("5\ufdd15") != "55"
+    assert verify_numbers("0.01K, 10 loans", "10 loans") == NumberDiff(checked=1)
+    assert verify_numbers("0.1 hundred percent", "10%") == NumberDiff(checked=1)
 
 
 def test_a_month_and_its_day_can_have_any_one_line_blank_between() -> None:
@@ -245,6 +257,7 @@ def test_a_month_and_its_day_can_have_any_one_line_blank_between() -> None:
     ]
     same += [
         ("On October tenth we met", "On October\u00a010 we met"),
+        ("On October tenth we met", "On October \u00a010 we met"),
         ("October\u00a010, the tenth loan", "October 10, the loan"),
     ]
     assert [verify_numbers(*pair).drifted for pair in same] == [False] * len(same)
