@@ -496,3 +496,47 @@ def test_a_dash_before_more_digits_can_end_a_day() -> None:
 def test_a_reply_says_no_word_after_a_day_that_cleanup_left_without_a_full_stop() -> None:
     said = "The deadline is May 10 a.m.\n\nAm I too late?"
     assert verify_numbers(said, "The deadline is May tenth\n\nAm I too late?").missing == ["10"]
+
+
+def test_a_count_invented_before_an_ordinal_that_stays_in_digits_is_added() -> None:
+    added = [
+        ("we have 3rd-party loans", "we have three 3rd-party loans"),
+        ("the third party and the 3rd party", "the 3rd party and three 3rd party"),
+    ]
+    assert [verify_numbers(*pair).added for pair in added] == [["3"]] * len(added)
+
+
+def test_an_equal_day_before_a_stutter_stays_in_digits_beside_a_changed_word() -> None:
+    lead = "On May 10, 10 people"
+    same = [
+        # A replaced name follows the ordinal, or an ordinal with the same next word is unchanged.
+        (f"{lead} saw the tenth Ackmee show", f"{lead} saw the 10th Acme show"),
+        (
+            f"{lead} paid the 10th loan and the tenth loan",
+            f"{lead} paid the 10th loan and the 10th loan",
+        ),
+    ]
+    assert [verify_numbers(*pair).drifted for pair in same] == [False] * len(same)
+
+
+def test_more_joins_after_an_ordinal_in_digits_are_no_difference() -> None:
+    same = [
+        ("from May tenth to June fifth", "from May 10\u2014June 5"),
+        ("tenth plus graders", "10th+ graders"),
+        ("the tenth\u2011grade class", "the 10th\u2011grade class"),
+        ("the tenth\u2010grade class", "the 10th\u2010grade class"),
+    ]
+    assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
+
+
+def test_a_chunk_ends_between_a_month_and_an_amount_but_not_a_day_in_digits() -> None:
+    def cut(text: str, size: int) -> list[str]:
+        turn = Turn(speaker="Speaker 1", text=text, start=0.0, end=1.0)
+        return [piece.text for chunk in chunk_turns([turn], max_words=size) for piece in chunk]
+
+    owed = "In May 10 million dollars were due."
+    assert cut(owed, 3) == ["In May", "10 million dollars", "were due."]
+    text = "We closed on October 10, the tenth loan."
+    for size in range(2, 9):
+        cleaned = "\n\n".join(cut(text, size)).replace("tenth", "10th")
+        assert not verify_numbers(text, cleaned).drifted, cleaned
