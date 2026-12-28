@@ -220,13 +220,13 @@ _FILLERS = rf"(?:[ \t,]+{_FILLER})+[ \t,]+"
 
 # The word after an ordinal, across all that cleanup can add or drop between the two. "p. m."
 # and "U.S." are one word each, and a hyphen or an apostrophe ends one. A stutter is the start of
-# the word after its hyphen ("w- we"). None comes from the next speaker: a paragraph break ends a
-# turn, but in a cleaned text it can also be a chunk's end, unless a sentence ends there.
+# the word after its hyphen and any fillers ("w- uh, we"). None comes from the next speaker: a
+# paragraph break ends a turn, but in a cleaned text it can also be a chunk's end, unless a
+# sentence ends there.
 def _next_word_before(turn_end: str) -> re.Pattern[str]:
+    skipped = rf"(?!{turn_end})(?:[\s{PUNCTUATION}]|-(?=\s)|(?:{_FILLER}|(?:sort|kind) of)\b)"
     return re.compile(
-        rf"(?:(?!{turn_end})(?:[\s{PUNCTUATION}]|-(?=\s)"
-        rf"|(?P<cut>[^\W\d_]+)[-\u2010\u2011][^\S\n]*(?=(?P=cut))"
-        rf"|(?:{_FILLER}|(?:sort|kind) of)\b))*+"
+        rf"(?:{skipped}|(?P<cut>[^\W\d_]+)[-\u2010\u2011](?:{skipped})*(?=(?P=cut)))*+"
         rf"(?P<word>[ap]\.?{_SCALE_GAP}m\b|(?:[^\W\d_]\.)+[^\W\d_]\b"
         rf"|[^\s{PUNCTUATION}\u2010\u2011-]*)",
         re.IGNORECASE,

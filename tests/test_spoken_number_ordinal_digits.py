@@ -462,3 +462,17 @@ def test_a_comma_put_before_an_amount_leaves_it_an_amount() -> None:
     # An ordinal nobody said is still added beside the same edit.
     said = "In May 10 euros covered the loan."
     assert verify_numbers(said, "In May, 10 euros covered the 10th loan.").added == ["10"]
+
+
+def test_a_filler_inside_a_stutter_after_a_day_is_skipped() -> None:
+    same = [
+        ("On October tenth w- uh, we signed.", "On October 10 we signed."),
+        ("On October tenth th- um, th- you know, the board met", "On October 10 the board met"),
+        ("On October tenth l- like it was said", "On October 10 it was said"),
+    ]
+    assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
+    assert [verify_numbers(*pair[::-1]) for pair in same] == [NumberDiff(checked=0)] * len(same)
+    # The word after the filler has to begin with the fragment, and be the same speaker's.
+    _reports("10", ["On May 10 m- um, people left"], "On May tenth people left")
+    said = "The deadline is May tenth e- um\n\nEuros are fine."
+    assert verify_numbers(said, "The deadline is May 10 euros.\n\nEuros are fine.").added == ["10"]
