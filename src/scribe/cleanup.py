@@ -35,6 +35,7 @@ from scribe.spoken_numbers import (
     MONTH_NAME,
     ORDINAL_WORDS,
     PUNCTUATION,
+    RANGE_END,
     WORD_ORDINAL,
     WRITTEN_DAY,
     digitize,
@@ -236,9 +237,12 @@ _NEXT_CLEANED = _next_word_before(rf"[.!?\u2026][^\w\n]{{0,20}}{_BREAK}")
 _SIGN_AFTER = re.compile(r"[^\S\n]{0,8}(?P<sign>[^\w\s])(?![^\S\n]?\.?\d)")
 _ONE_LAST = re.compile(rf"\bone{_SCALE_JOIN}\Z", re.IGNORECASE)
 _MONTH_LAST = re.compile(rf"{MONTH_NAME}\Z")
-# A quote mark alone ends no phrase: it can be a foot or an inch ("10' boards").
+# A quote mark alone ends no phrase: it can be a foot or an inch ("10' boards"). Nor does an em
+# dash right before a word, which can stand for a hyphen ("10\u2014year loans").
 _QUOTES = r"'\"\u2018\u2019\u201c\u201d"
-_PHRASE_ENDS = re.compile(rf"(?:[^\S\n]|[{_QUOTES}])*+(?:[{PUNCTUATION}\n]|-\s|\Z)")
+_PHRASE_ENDS = re.compile(
+    rf"(?:[^\S\n]|[{_QUOTES}])*+(?!\u2014(?!{RANGE_END})[^\W_])(?:[{PUNCTUATION}\n]|-\s|\Z)"
+)
 # A number after a measure word makes a reference of the two ("6, page 2 for details"),
 # unless that number is a percentage or itself the size of what follows ("3 day 2 person
 # trips"). A hyphen or one of these words shows that, or a hyphen before the measure word.

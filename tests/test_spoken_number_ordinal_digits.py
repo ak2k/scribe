@@ -383,3 +383,21 @@ def test_the_next_speaker_does_not_say_the_word_after_a_day() -> None:
     # A chunk can end between a day and its next word, and then no sentence ends there.
     split = "We meet on October tenth\n\nfor lunch."
     assert verify_numbers("We meet on October 10 for lunch.", split) == NumberDiff(checked=0)
+
+
+def test_a_number_that_a_dash_joins_to_a_word_is_no_day() -> None:
+    sizes = [f"We plan for May 10{dash}year loans" for dash in ("\u2013", "\u2014")]
+    _reports("10", sizes)
+    beside = verify_numbers("10 people on May tenth", "10 people on May 10\u2013year")
+    assert beside.added == ["10"]
+    # An en dash there is the hyphen of a size, also before the same word.
+    _reports("10", ["In May 10\u2013year loans closed"], "In May the tenth year loans closed")
+    # It is the "to" of a range before a month or a weekday, and an em dash is a pause.
+    same = [
+        ("from May tenth to June fifth", "from May 10\u2013June 5"),
+        ("Monday, May tenth to Friday, May twelfth", "Monday, May 10\u2013Friday, May 12"),
+        ("On May tenth, we met", "On May 10\u2014we met"),
+        ("On May tenth, um, we met", "On May 10 \u2014 we met"),
+    ]
+    assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
+    assert [verify_numbers(*pair[::-1]) for pair in same] == [NumberDiff(checked=0)] * len(same)
