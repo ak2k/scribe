@@ -147,6 +147,9 @@ functions, commands, the repo and branch), so dictation into that session can
 pass them to xAI as keyterms. It leaves out a term that holds a run of 20 or
 more lower-case letters and digits, at least 3 of them digits, as a Nix store
 hash does. A file name with no such run stays, even when its path holds one.
+But a path is left out with its file name if one part of it, or all of it
+without the slashes, looks like a mixed-case key, as in
+`/nix/store/<hash>-source/Makefile`.
 It writes under `$XDG_STATE_HOME/scribe`, else `~/.local/state/scribe`:
 
 - `terms/sessions/<session_id>.json`: one session's terms, with counts;
