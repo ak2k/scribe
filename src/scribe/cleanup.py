@@ -561,10 +561,6 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
             words[stop - 1].end(),
         )
         whole, before, after = text[first:last], text[first:left], text[right:last]
-        rest = digitize(after)
-        # The number check reads a day only beside its month.
-        if (rest[:1].isdigit() or WORD_ORDINAL.match(rest)) and _MONTH_LAST.search(before):
-            return False
         # A false start reads as a value of its own: the number check takes it
         # as said on either side of a cut, and a cut after it lets the value it
         # starts fit a piece whole.
@@ -577,11 +573,19 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
             )
             if spoken != head + tail:
                 return False
-        return digitize(whole) == digitize(before) + text[left:right] + rest
+        return digitize(whole) == digitize(before) + text[left:right] + digitize(after)
+
+    def parts_day(cut: int, stop: int) -> bool:
+        if not _MONTH_LAST.search(words[cut - 1].group()):
+            return False
+        after = _marked_values(text[words[cut].start() : words[stop - 1].end()])
+        return bool(WORD_ORDINAL.match(after) or WRITTEN_DAY.match(f"May {after}"))
 
     def beyond(stop: int) -> int:
         return min(stop + _NUMBER_WINDOW, len(words))
 
+    # The number check reads a day only beside its month, but a cut there parts no value.
+    after_month: int | None = None
     for cut in range(ceiling, 0, -1):
         stop = beyond(cut)
         # The window ends where it parts no value either: a value it cuts short
@@ -589,8 +593,10 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
         while stop < len(words) and not parts_nothing(stop, beyond(stop)):
             stop = beyond(stop)
         if parts_nothing(cut, stop):
-            return cut
-    return ceiling
+            if not parts_day(cut, stop):
+                return cut
+            after_month = after_month or cut
+    return after_month or ceiling
 
 
 def _split_turn(turn: Turn, max_words: int) -> list[Turn]:

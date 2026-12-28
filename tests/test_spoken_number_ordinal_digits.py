@@ -433,3 +433,18 @@ def test_a_suffix_before_a_sign_or_more_digits_makes_no_ordinal() -> None:
     ]
     assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
     assert verify_numbers("the tenth $5 fee", "the 10th $5 fee") == NumberDiff(checked=1)
+
+
+def test_a_chunk_parts_no_amount_to_keep_it_with_a_month() -> None:
+    uncut = [
+        ("In May 10 million dollars were due.", 3),
+        ("In May ten percent left.", 2),
+        ("In May 10 % left early.", 2),
+        # The day itself is too long for a chunk with its month.
+        ("May twenty first was fine.", 2),
+        ("We met in May twenty five of us did.", 2),
+    ]
+    for text, size in uncut:
+        turn = Turn(speaker="Speaker 1", text=text, start=0.0, end=1.0)
+        pieces = [cut.text for chunk in chunk_turns([turn], max_words=size) for cut in chunk]
+        assert not verify_numbers(text, "\n\n".join(pieces)).drifted, pieces
