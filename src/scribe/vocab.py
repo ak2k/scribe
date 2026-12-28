@@ -121,7 +121,9 @@ def deliver(words: Sequence[str], vocab: Vocab) -> tuple[list[str], list[Edit]]:
     for alias in vocab.aliases:
         lead, core, trail = _edges(alias.heard)
         heard.setdefault(core.lower(), []).append((lead, trail, alias))
-    aliased, alias_edits = _rewrite(words, "alias", lambda run: _alias(run, heard))
+    aliased, alias_edits = _rewrite(
+        words, "alias", lambda run, before, after: _alias(run, before, after, heard)
+    )
     snapped, snap_edits = snap(aliased, vocab.terms)
     return snapped, alias_edits + snap_edits
 
@@ -186,7 +188,7 @@ def snap(words: Sequence[str], terms: Sequence[str]) -> tuple[list[str], list[Ed
         snapped = match(stem)
         return None if snapped is None else snapped + possessive[0] + trail
 
-    return _rewrite(words, "snap", respell)
+    return _rewrite(words, "snap", lambda run, _before, _after: respell(run))
 
 
 def _spelled(char: str) -> bool:
@@ -244,13 +246,16 @@ def _wrap(run: str, matched: str, replacement: str) -> str:
     return lead + replacement + trail
 
 
-def _alias(run: str, heard: Mapping[str, Sequence[tuple[str, str, Alias]]]) -> str | None:
+def _alias(
+    run: str, before: str, after: str, heard: Mapping[str, Sequence[tuple[str, str, Alias]]]
+) -> str | None:
     """Rewrite `run` by the first alias heard as it, keyed by lowercased core.
 
     A run no alias matches whole is tried again without its possessive "'s",
     which is then put back as heard. One the alias writes itself is not doubled:
     it takes the apostrophe that was heard, or is left out when punctuation parts
-    the one heard from the name.
+    the one heard from the name. The run stays as heard when the word `before` or
+    `after` it shows that the alias's written side was itself said.
     """
     lead, core, trail = _edges(run)
     # Whole first: an alias may itself hear a possessive.
@@ -269,6 +274,10 @@ def _alias(run: str, heard: Mapping[str, Sequence[tuple[str, str, Alias]]]) -> s
     # The "'s" is in a later word than the name, so it is not the name's: 'herder ("'s")'.
     if " " in between:
         return None
+    # The run may hold punctuation heard as words of its own after the "'s".
+    following = [*trail.split(" ")[1:], after][0]
+    if _said_in_full(alias.written, before, following):
+        return run
     written, mark = alias.written, possessive[0]
     own_lead, own, own_trail = _edges(written)
     # Lowercased, as an alias may write its possessive in capitals: "WENDY'S". Sliced
@@ -295,12 +304,34 @@ def _first_alias(
     return None
 
 
+def _said_in_full(written: str, before: str, after: str) -> bool:
+    """True when a word beside a possessive is one `written` has beside its own."""
+    words = written.split()
+    names = [_plain(word) for word in words]
+    previous, following = _plain(before), _plain(after)
+    return any(
+        _POSSESSIVE.search(_edges(word)[1].lower()) is not None
+        # Any word before it, as the name can be more words written than heard, or fewer.
+        and (previous in names[:index] or following in names[index + 1 : index + 2])
+        for index, word in enumerate(words)
+    )
+
+
+def _plain(word: str) -> str:
+    """Drop what one word can differ in: edges, case, possessive, and apostrophe."""
+    core = _edges(word)[1] or word
+    return _POSSESSIVE.sub("", core.lower()).replace("\u2019", "'")
+
+
 def _rewrite(
     words: Sequence[str],
     rule: Literal["alias", "snap"],
-    replace: Callable[[str], str | None],
+    replace: Callable[[str, str, str], str | None],
 ) -> tuple[list[str], list[Edit]]:
-    """Replace runs leftmost-longest, never overlapping, wherever `replace` matches one."""
+    """Replace runs leftmost-longest, never overlapping, wherever `replace` matches one.
+
+    `replace` is given the run, and the words before and after it, "" where there is none.
+    """
     out: list[str] = []
     edits: list[Edit] = []
     start = 0
@@ -311,7 +342,12 @@ def _rewrite(
             # A punctuation-only run has no letters to match, so any match would invent them.
             if not _key(before):
                 continue
-            after = replace(before)
+            end = start + size
+            after = replace(
+                before,
+                words[start - 1] if start else "",
+                words[end] if end < len(words) else "",
+            )
             if after is not None:
                 out.extend(after.split())
                 if after != before:

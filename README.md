@@ -655,7 +655,8 @@ never snapped to. Use an alias for those. A possessive "'s" on the run is kept:
 "voice ink's" becomes "VoiceInk's", with the apostrophe as it was heard. An
 alias does the same: with `herder => herdr`, "herder's" comes back as "herdr's".
 An alias whose written side ends in "'s", such as `mcdonald => McDonald's`, gets
-no second one. The file is re-read when it changes.
+no second one, and with `joe => Joe's Diner` a dictated "Joe's Diner" stays as it
+is. The file is re-read when it changes.
 
 `--override-terms FILE` names a second file in the same format, yours to edit
 when `--terms` is generated elsewhere: append `heard => written` and the next

@@ -122,3 +122,46 @@ def test_a_possessive_quoted_apart_from_the_name_stays_where_it_was_heard() -> N
     assert deliver(['"herder"\'s'], vocab)[0] == ['"herdr"\'s']
     # Punctuation the alias hears is part of the name, even as a word of its own.
     assert deliver(["c", "++'s"], vocab)[0] == ["C++'s"]
+
+
+def test_a_phrase_the_alias_writes_is_not_written_into_itself() -> None:
+    vocab = Vocab(
+        terms=(),
+        aliases=(
+            Alias(heard="joe", written="Joe's Diner"),
+            Alias(heard="arbee", written="Arby\u2019s & Sons"),
+            Alias(heard="o'brien", written="Pat O'Brien's"),
+            Alias(heard="trader jo", written="Big Trader Joe's"),
+            Alias(heard="jo", written="Josephine"),
+            Alias(heard="the old mac donald", written="The Old Mac Donald's Farm"),
+            Alias(heard="levi", written="Levi's Men's Store"),
+            Alias(heard="mark", written="Mark Cook"),
+        ),
+    )
+
+    # A word beside the "'s" is the one the alias writes there, so the phrase was said in full.
+    for said in (
+        "Joe's Diner is open",
+        "at joe\u2019s diner, then",
+        "Joe's Diner's hours",
+        "-- Joe's DINER\u2019S hours",
+        "arbee's & sons",
+        "Pat O'Brien's bar",
+        "(Pat O'Brien\u2019s)",
+        "big trader jo's",
+        "the old mac donald's farm",
+        "Levi's Men's Store",
+    ):
+        assert deliver(said.split(), vocab) == (said.split(), [])
+    # Any other word beside it leaves a possessive of the name alone.
+    assert deliver(["at", "joe's", "house"], vocab)[0] == ["at", "Joe's", "Diner's", "house"]
+    assert deliver(["the", "o'brien's", "Pat"], vocab)[0] == ["the", "Pat", "O'Brien's", "Pat"]
+    assert deliver(["arbee's", "-", "sons"], vocab)[0] == [
+        "Arby\u2019s",
+        "&",
+        "Sons's",
+        "-",
+        "sons",
+    ]
+    # An alias that writes no possessive has none for the one heard to be.
+    assert deliver(["mark's", "cook"], vocab)[0] == ["Mark", "Cook's", "cook"]
