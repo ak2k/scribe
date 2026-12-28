@@ -48,3 +48,26 @@ def test_the_readme_says_an_alias_rewrites_a_possessive() -> None:
     assert (
         'An alias does the same: with `herder => herdr`, "herder\'s" comes back as "herdr\'s".'
     ) in " ".join(readme.split())
+
+
+def test_an_alias_written_with_a_possessive_gains_no_second_one() -> None:
+    vocab = Vocab(
+        terms=(),
+        aliases=(
+            Alias(heard="mcdonald", written="McDonald's"),
+            Alias(heard="trader joe", written="Trader Joe\u2019s"),
+            Alias(heard="arby", written="(Arby's)"),
+            Alias(heard="wendy", written="WENDY'S"),
+            Alias(heard="joe", written="Joe's Diner"),
+        ),
+    )
+
+    # Already as the alias writes it, so there is no edit to report.
+    assert deliver(["at", "McDonald's."], vocab) == (["at", "McDonald's."], [])
+    # The name comes back as written, whichever apostrophe was heard.
+    assert deliver(["mcdonald\u2019s,"], vocab)[0] == ["McDonald's,"]
+    assert deliver(["trader", "joe's"], vocab)[0] == ["Trader", "Joe\u2019s"]
+    assert deliver(["arby's!"], vocab)[0] == ["(Arby's)!"]
+    assert deliver(["wendy's"], vocab)[0] == ["WENDY'S"]
+    # One inside the written side does not end it.
+    assert deliver(["joe's"], vocab)[0] == ["Joe's", "Diner's"]

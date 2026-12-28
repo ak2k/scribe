@@ -654,7 +654,8 @@ at least 3 letters and digits; so `TODO`, `c++` and `.bashrc` are sent to xAI bu
 never snapped to. Use an alias for those. A possessive "'s" on the run is kept:
 "voice ink's" becomes "VoiceInk's", with the apostrophe as it was heard. An
 alias does the same: with `herder => herdr`, "herder's" comes back as "herdr's".
-The file is re-read when it changes.
+An alias that itself writes a possessive last, such as `mcdonald => McDonald's`,
+gets no second one. The file is re-read when it changes.
 
 `--override-terms FILE` names a second file in the same format, yours to edit
 when `--terms` is generated elsewhere: append `heard => written` and the next
