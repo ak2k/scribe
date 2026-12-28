@@ -29,6 +29,7 @@ from scribe.claude_cli import DEFAULT_MODEL, Completion
 from scribe.errors import InputValidationError
 from scribe.schema import Turn
 from scribe.spoken_numbers import (
+    LONGER_ORDINAL,
     MEASURES,
     ORDINAL_WORDS,
     WORD_ORDINAL,
@@ -1132,7 +1133,8 @@ def _ordinals_in_words(text: str, other: str) -> str:
     """
 
     def in_words(where: str) -> Counter[str]:
-        found = WORD_ORDINAL.finditer(where)
+        ends = {longer.end() for longer in LONGER_ORDINAL.finditer(where)}
+        found = (one for one in WORD_ORDINAL.finditer(where) if one.start() not in ends)
         return Counter((one[3] or f"{one[1]} {one[2]}").lower() for one in found)
 
     def in_digits(where: str) -> Counter[str]:

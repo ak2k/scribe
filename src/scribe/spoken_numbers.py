@@ -255,6 +255,15 @@ _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 # A hyphen with a blank beside it is a dash where a number meets its unit or its
 # quantifier ("he is the one - dollars don't scare him"), as in cleanup's amounts.
 _DASHLESS_JOIN = re.compile(rf"{_BLANK}+|{_HYPHEN.pattern}")
+# What makes the ordinal after it the end of a longer one that `digitize` leaves in words:
+# "one hundred and tenth", "one sixty-fifth", "one oh first". A "hundred" that sizes a
+# quantifier and the "one" of "one third-party loan" do not.
+LONGER_ORDINAL = re.compile(
+    rf"\b(?:(?:{'|'.join(_TENS)}|{''.join(rf'(?<!{word} )' for word in sorted(_QUANTIFIERS))}"
+    rf"(?:hundred|{'|'.join(_SCALES)}))(?:{_JOIN.pattern})(?:and(?:{_JOIN.pattern}))?"
+    rf"|one(?:{_JOIN.pattern})(?!(?:{'|'.join(_ORDINAL_TO_19[:9])})\b)|oh(?:{_JOIN.pattern}))",
+    re.ASCII | re.IGNORECASE,
+)
 # The worth of a bill or a coin, after its count.
 _BILL = re.compile(
     rf"{_BLANK}+(?:{'|'.join(sorted(_WORTHS))}){_HYPHEN.pattern}dollar"

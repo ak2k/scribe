@@ -83,3 +83,26 @@ def test_digits_that_are_no_ordinal_said_in_words_are_still_added() -> None:
     }
 
     assert [verify_numbers(*pair).added for pair in added] == [[value] for value in added.values()]
+
+
+def test_the_end_of_a_longer_ordinal_is_not_the_ordinal_in_digits() -> None:
+    changed = {
+        ("the one hundred and tenth loan", "the 10th loan"): "10",
+        ("the one-hundred-tenth loan", "the 10th loan"): "10",
+        ("the two hundred and twenty first loan", "the 21st loan"): "21",
+        ("the one thousand and first night", "the 1st night"): "1",
+        ("the twenty tenth loan", "the 10th loan"): "10",
+        ("the one sixty fifth wing", "the 65th wing"): "65",
+        ("the one oh first wing", "the 1st wing"): "1",
+    }
+    # A "hundred" that sizes a quantifier and a "one" that counts are no part of an ordinal.
+    same = [
+        ("a few hundred third-party loans", "a few hundred 3rd-party loans"),
+        ("one third-party loan", "one 3rd-party loan"),
+    ]
+
+    assert [verify_numbers(*pair).added for pair in changed] == [[at] for at in changed.values()]
+    assert [verify_numbers(*pair[::-1]).missing for pair in changed] == [
+        [at] for at in changed.values()
+    ]
+    assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
