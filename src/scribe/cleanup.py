@@ -220,9 +220,7 @@ _FILLERS = rf"(?:[ \t,]+{_FILLER})+[ \t,]+"
 
 # The word after an ordinal, across all that cleanup can add or drop between the two. "p. m."
 # and "U.S." are one word each, and a hyphen or an apostrophe ends one. A stutter is the start of
-# the word after its hyphen and any fillers ("w- uh, we"). None comes from the next speaker: a
-# paragraph break ends a turn, but in a cleaned text it can also be a chunk's end, unless a
-# sentence ends there.
+# the word after its hyphen and any fillers ("w- uh, we"). None comes from the next speaker.
 def _next_word_before(turn_end: str) -> re.Pattern[str]:
     skipped = rf"(?!{turn_end})(?:[\s{PUNCTUATION}]|-(?=\s)|(?:{_FILLER}|(?:sort|kind) of)\b)"
     return re.compile(
@@ -234,8 +232,9 @@ def _next_word_before(turn_end: str) -> re.Pattern[str]:
 
 
 _BREAK = r"\n[^\S\n]*\n"
-_NEXT_SPOKEN = _next_word_before(_BREAK)
-_NEXT_CLEANED = _next_word_before(rf"[.!?\u2026][^\w\n]{{0,20}}{_BREAK}")
+_NEXT_IN_TURN = _next_word_before(_BREAK)
+# For a cleaned text with a turn cut in chunks: a break with no end of a sentence can be the cut.
+_NEXT_IN_CHUNKS = _next_word_before(rf"[.!?\u2026][^\w\n]{{0,20}}{_BREAK}")
 # A sign after a number, unless a number follows it ("May 10 $5 million").
 _SIGN_AFTER = re.compile(r"[^\S\n]{0,8}(?P<sign>[^\w\s])(?![^\S\n]?\.?\d)")
 _ONE_LAST = re.compile(rf"\bone{_SCALE_JOIN}\Z", re.IGNORECASE)
@@ -1281,7 +1280,9 @@ def _split(ordinals: list[_Ordinal]) -> tuple[list[_Ordinal], list[_Ordinal]]:
     return whole, [ordinal for ordinal in ordinals if ordinal.longer and ordinal.after_one]
 
 
-def _ordinals_in_words(text: str, other: str, *, spoken: bool) -> str:
+def _ordinals_in_words(
+    text: str, other: str, ours: re.Pattern[str], theirs: re.Pattern[str]
+) -> str:
     """Put in words the ordinals that `text` has in digits and `other` in words.
 
     An ordinal in words is no number to the check, but the 10 of "10th" is. One is put in
@@ -1292,9 +1293,8 @@ def _ordinals_in_words(text: str, other: str, *, spoken: bool) -> str:
     longer ordinal is none of its own, but "one tenth" is where the digits keep its "one".
     Of equal ordinals the first to go in words is one before the same word as in `other`, and the
     last is one that `other` has in digits: a stutter after it ("May 10, 10 people") still folds.
-    `spoken` says that `text` is the spoken one of the two, and not the cleaned one.
+    `ours` and `theirs` find the word after an ordinal in `text` and in `other`.
     """
-    ours, theirs = (_NEXT_SPOKEN, _NEXT_CLEANED) if spoken else (_NEXT_CLEANED, _NEXT_SPOKEN)
     said, kept = _in_words(other, theirs), _in_words(text, ours)
     digits, others = _in_digits(text, ours), _in_digits(other, theirs)
 
@@ -1342,9 +1342,11 @@ def _ordinals_in_words(text: str, other: str, *, spoken: bool) -> str:
 
 def _number_diff(before: str, after: str) -> NumberDiff:
     said, kept = _marked_values(before), _marked_values(after)
+    turns, pieces = (len(_PARAGRAPH_BREAK.findall(text)) for text in (said, kept))
+    spoken_next, kept_next = _NEXT_IN_TURN, _NEXT_IN_CHUNKS if pieces > turns else _NEXT_IN_TURN
     said, kept = (
-        _ordinals_in_words(said, kept, spoken=True),
-        _ordinals_in_words(kept, said, spoken=False),
+        _ordinals_in_words(said, kept, spoken_next, kept_next),
+        _ordinals_in_words(kept, said, kept_next, spoken_next),
     )
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))

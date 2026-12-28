@@ -491,3 +491,8 @@ def test_a_dash_before_more_digits_can_end_a_day() -> None:
     said = "The call is May tenth, eleven a.m."
     assert verify_numbers(said, "The call is May 10\u201311 a.m.").added == ["10"]
     assert verify_numbers("the tenth, 12 people", "May 10\u201312 people").added == ["10"]
+
+
+def test_a_reply_says_no_word_after_a_day_that_cleanup_left_without_a_full_stop() -> None:
+    said = "The deadline is May 10 a.m.\n\nAm I too late?"
+    assert verify_numbers(said, "The deadline is May tenth\n\nAm I too late?").missing == ["10"]
