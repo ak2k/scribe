@@ -33,6 +33,7 @@ from scribe.spoken_numbers import (
     LONGER_ORDINAL,
     MEASURES,
     ORDINAL_WORDS,
+    PUNCTUATION,
     WORD_ORDINAL,
     WRITTEN_DAY,
     digitize,
@@ -203,7 +204,16 @@ _SCALE_JOIN = rf"(?:{_SCALE_GAP}|[-\u2010\u2011])"
 _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 # The fillers rule 2 of the prompt removes, less "sort of" and "kind of", which before
 # a measure word qualify it.
-_FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
+_FILLER = r"(?:um|uh|er|like|you know|I mean)"
+_FILLERS = rf"(?:[ \t,]+{_FILLER})+[ \t,]+"
+# The word after an ordinal, across all that cleanup can add or drop between the two. "p. m."
+# and "U.S." are one word each, and a hyphen or an apostrophe ends one.
+_NEXT_WORD = re.compile(
+    rf"(?:[\s{PUNCTUATION}]|-(?=\s)|(?:{_FILLER}|(?:sort|kind) of)\b)*+"
+    rf"([ap]\.?{_SCALE_GAP}m\b|(?:[^\W\d_]\.)+[^\W\d_]\b|[^\s{PUNCTUATION}\u2010\u2011-]*)",
+    re.IGNORECASE,
+)
+_PHRASE_ENDS = re.compile(rf"[^\S\n]*(?:[{PUNCTUATION}\n]|-\s|\Z)")
 # A number after a measure word makes a reference of the two ("6, page 2 for details"),
 # unless that number is a percentage or itself the size of what follows ("3 day 2 person
 # trips"). A hyphen or one of these words shows that, or a hyphen before the measure word.
@@ -1118,11 +1128,46 @@ def _surplus(
     return folded | (certain - count(other, _size_in(other, digits)))
 
 
-def _said(found: re.Match[str]) -> str:
-    """The words of an ordinal in digits; empty for what is none ("11st", "May 0")."""
-    if found["day"]:
-        return _DAY_IN_WORDS.get(int(found["day"]), "")
-    return ORDINAL_WORDS.get(found[0].lower(), "")
+@dataclass(frozen=True)
+class _Ordinal:
+    """An ordinal from 1st to 99th that a text has in words or in digits."""
+
+    words: str
+    start: int
+    end: int
+    # The word after it; None after digits that a suffix or the end of the phrase makes an
+    # ordinal whatever comes next.
+    after: str | None
+
+
+def _next_word(text: str, end: int) -> str:
+    found = _NEXT_WORD.match(text, end)
+    word = re.sub(r"[.\s]", "", found[1]).lower() if found else ""
+    # "3rd" and "third" follow alike.
+    return ORDINAL_WORDS.get(word, word).partition(" ")[0]
+
+
+def _in_words(text: str) -> list[_Ordinal]:
+    ends = {longer.end() for longer in LONGER_ORDINAL.finditer(text)}
+    return [
+        _Ordinal((one[3] or f"{one[1]} {one[2]}").lower(), *one.span(), _next_word(text, one.end()))
+        for one in WORD_ORDINAL.finditer(text)
+        if one.start() not in ends
+    ]
+
+
+def _in_digits(text: str) -> list[_Ordinal]:
+    ordinals: list[_Ordinal] = []
+    for found in _ORDINAL_IN_DIGITS.finditer(text):
+        day = found["day"]
+        words = _DAY_IN_WORDS.get(int(day)) if day else ORDINAL_WORDS.get(found[0].lower())
+        # "11st" and "May 0" are none.
+        if words is None:
+            continue
+        start, end = found.span("day" if day else 0)
+        marked = not day or _PHRASE_ENDS.match(text, end)
+        ordinals.append(_Ordinal(words, start, end, None if marked else _next_word(text, end)))
+    return ordinals
 
 
 def _ordinals_in_words(text: str, other: str) -> str:
@@ -1131,26 +1176,32 @@ def _ordinals_in_words(text: str, other: str) -> str:
     An ordinal in words is no number to the check, but the 10 of "10th" is. One is put in
     words only while `other` has more of it in words and fewer in digits: without the first
     limit an invented "10th" would go unreported, without the second a day `other` lost.
+    Cleanup keeps the words and their order, so a day before a word that does not follow the
+    ordinal in `other` is an amount or a time ("May 10 euros", "May 10 people").
     """
+    said, kept, digits = _in_words(other), _in_words(text), _in_digits(text)
 
-    def in_words(where: str) -> Counter[str]:
-        ends = {longer.end() for longer in LONGER_ORDINAL.finditer(where)}
-        found = (one for one in WORD_ORDINAL.finditer(where) if one.start() not in ends)
-        return Counter((one[3] or f"{one[1]} {one[2]}").lower() for one in found)
+    def places(ordinals: Iterable[_Ordinal]) -> Counter[tuple[str, str | None]]:
+        return Counter((ordinal.words, ordinal.after) for ordinal in ordinals)
 
-    def in_digits(where: str) -> Counter[str]:
-        return Counter(map(_said, _ORDINAL_IN_DIGITS.finditer(where)))
+    def count(ordinals: Iterable[_Ordinal]) -> Counter[str]:
+        return Counter(ordinal.words for ordinal in ordinals)
 
-    due = (in_words(other) - in_words(text)) & (in_digits(text) - in_digits(other))
+    in_place = places(said) - places(kept)
+    amounts = {place for place in places(digits) if place[1] is not None} - set(in_place)
 
-    def put(found: re.Match[str]) -> str:
-        words = _said(found)
-        if not due[words]:
-            return found[0]
-        due[words] -= 1
-        return found[0].replace(found["day"] or found[0], words)
+    def is_day(ordinal: _Ordinal) -> bool:
+        return (ordinal.words, ordinal.after) not in amounts
 
-    return _ORDINAL_IN_DIGITS.sub(put, text)
+    due = count(said) - count(kept)
+    due &= count(filter(is_day, digits)) - count(filter(is_day, _in_digits(other)))
+    pieces, start = list[str](), 0
+    for ordinal in filter(is_day, digits):
+        if due[ordinal.words]:
+            due[ordinal.words] -= 1
+            pieces += (text[start : ordinal.start], ordinal.words)
+            start = ordinal.end
+    return "".join((*pieces, text[start:]))
 
 
 def _number_diff(before: str, after: str) -> NumberDiff:

@@ -140,3 +140,41 @@ def test_an_amount_or_a_time_after_a_month_is_no_day() -> None:
     assert [verify_numbers("the tenth", at).added for at in amounts] == [["10"]] * len(amounts)
     assert [verify_numbers(at, "the tenth").missing for at in amounts] == [["10"]] * len(amounts)
     assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
+
+
+def _reports(value: str, texts: list[str], said: str = "We plan for May tenth") -> None:
+    """Each text holds a number that `said` has not, whichever of the two is the cleaned one."""
+    assert [verify_numbers(said, text).added for text in texts] == [[value]] * len(texts)
+    assert [verify_numbers(text, said).missing for text in texts] == [[value]] * len(texts)
+
+
+def test_a_number_before_a_word_that_does_not_follow_the_ordinal_is_no_day() -> None:
+    units = ["US dollars", "U.S. dollars", "Canadian dollars", "Swiss francs", "kroner", "people"]
+    _reports("10", [f"We plan for May 10 {unit}" for unit in units])
+    # Cleanup keeps the words and their order, less fillers and stutters.
+    same = [
+        ("On October tenth we met", "On October 10 we met"),
+        ("On October tenth, um, you know, we met", "On October 10 we met"),
+        ("On October tenth we we met", "On October 10, we met"),
+        ("On October tenth. We met", "On October 10 we met"),
+        ("On October tenth so we met", "On October 10 - so we met"),
+        ("On May tenth US stocks fell", "On May 10 U.S. stocks fell"),
+        ("On May tenth follow up calls", "On May 10 follow-up calls"),
+        ("On May tenth Swiss francs rose", "On May 10 Swiss francs rose"),
+        ("On May tenth third quarter results", "On May 10 3rd quarter results"),
+        ("May 10 euros and the tenth loan", "May 10 euros and the 10th loan"),
+    ]
+    assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
+    assert [verify_numbers(*pair[::-1]).missing for pair in same] == [[]] * len(same)
+    # An amount covers no ordinal that is gone, and an ordinal that is kept covers no amount.
+    amounts = [
+        ("the 10th loan and the tenth fee", "May 10 euros and the 10th loan"),
+        ("the tenth people, May tenth", "the tenth people, May 10 people"),
+    ]
+    assert [verify_numbers(*pair).added for pair in amounts] == [["10"]] * len(amounts)
+
+
+def test_a_time_with_a_blank_inside_am_or_pm_is_no_day() -> None:
+    halves = ["p. m.", "a. m.", "P M", "a.\u00a0m."]
+    _reports("10", [f"We plan for May 10 {half}" for half in halves])
+    _reports("10", ["On May 10 a. m. a meeting began"], "On May tenth a meeting began")
