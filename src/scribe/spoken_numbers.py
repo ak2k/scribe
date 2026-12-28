@@ -203,9 +203,10 @@ PUNCTUATION = r".,;:!?()\[\]'\"*_\u2013\u2014\u2018\u2019\u201c\u201d\u2026"
 # A day in digits after its month name. A capital tells the month from the verb "may", and an
 # amount, a time, a decimal, a grouped number or the size in a measure is no day. A unit after
 # a blank is not looked for here: the number check compares the word there with the other text.
+# A blank that is no plain space can group digits ("10\\u202f500").
 WRITTEN_DAY = re.compile(
     rf"\b(?:{'|'.join(month.title() for month in sorted(_MONTHS))}) (?P<day>\d{{1,2}})"
-    rf"(?![^\W_]|[-\u2010\u2011{CURRENCY_SIGNS}%]|[:.,]\d)"
+    rf"(?![^\W_]|[-\u2010\u2011{CURRENCY_SIGNS}%]|[:.,]\d|[^\S \t\n]\d{{3}}(?!\d))"
 )
 # A number after a month name is a day only before a year of the 1900s or 2000s,
 # so a run of small numbers after the verb "may" or "march" stays a clock time.

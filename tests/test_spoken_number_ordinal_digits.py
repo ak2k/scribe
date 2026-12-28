@@ -183,3 +183,15 @@ def test_a_time_with_a_blank_inside_am_or_pm_is_no_day() -> None:
 def test_a_percent_sign_after_a_comma_or_blanks_makes_no_day() -> None:
     _reports("10%", ["We plan for May 10, percent", "We plan for May 10, %"])
     _reports("10", ["We plan for May 10 \u00a0%", "We plan for May 10,\u00a0%"])
+
+
+def test_the_first_group_of_a_number_grouped_by_blanks_is_no_day() -> None:
+    said = "On May tenth, 500 tickets were sold"
+    blanks = "\u00a0\u2009\u202f"
+    _reports("10", [f"On May 10{blank}500 tickets were sold" for blank in blanks], said)
+    # A year has four digits, and a plain space groups none.
+    same = [
+        ("On October tenth, 2026", "On October 10\u00a02026"),
+        ("On May tenth, 500 tickets were sold", "On May 10 500 tickets were sold"),
+    ]
+    assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
