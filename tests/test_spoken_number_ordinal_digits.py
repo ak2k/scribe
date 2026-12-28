@@ -179,6 +179,21 @@ def test_a_number_before_a_word_that_does_not_follow_the_ordinal_is_no_day() -> 
     assert [verify_numbers(*pair).added for pair in amounts] == [["10"]] * len(amounts)
 
 
+def test_a_day_that_the_other_text_has_in_digits_too_is_no_amount() -> None:
+    # One ordinal only changes its digits, and another one of the same value its words.
+    same = [
+        (
+            "On May 31st US stocks fell, by October thirty first",
+            "On May 31 US stocks fell, by October 31st",
+        ),
+        ("On May 10, we met, by October tenth", "On May 10 we met, by October 10"),
+    ]
+    assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
+    assert [verify_numbers(*pair[::-1]).missing for pair in same] == [[]] * len(same)
+    said, cleaned = "the 10th loan, the tenth fee", "the 10th loan, the 10th fee, May 10 euros"
+    assert verify_numbers(said, cleaned).added == ["10"]
+
+
 def test_a_time_with_a_blank_inside_am_or_pm_is_no_day() -> None:
     halves = ["p. m.", "a. m.", "P M", "a.\u00a0m."]
     _reports("10", [f"We plan for May 10 {half}" for half in halves])
