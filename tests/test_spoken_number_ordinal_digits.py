@@ -190,8 +190,14 @@ def test_a_day_that_the_other_text_has_in_digits_too_is_no_amount() -> None:
     ]
     assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
     assert [verify_numbers(*pair[::-1]).missing for pair in same] == [[]] * len(same)
-    said, cleaned = "the 10th loan, the tenth fee", "the 10th loan, the 10th fee, May 10 euros"
-    assert verify_numbers(said, cleaned).added == ["10"]
+    # The amount beside them is still one, also where the other text has the same amount.
+    added = [
+        ("the 10th loan, the tenth fee", "the 10th loan, the 10th fee, May 10 euros"),
+        ("the tenth loan, May 10 euros", "the loan, May 10 euros, and May 10 euros"),
+        ("the tenth", "the 10th people, May 10 people"),
+        ("the one hundred and tenth people, the tenth loan", "the loan, May 10 people"),
+    ]
+    assert [verify_numbers(*pair).added for pair in added] == [["10"]] * len(added)
 
 
 def test_a_time_with_a_blank_inside_am_or_pm_is_no_day() -> None:
