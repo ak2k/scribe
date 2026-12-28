@@ -36,7 +36,7 @@ from pydantic import BaseModel, ConfigDict, NonNegativeInt
 from scribe.errors import AppError, InputValidationError
 from scribe.schema import Word
 from scribe.speakers import DEFAULT_CONCURRENCY, SpeakerBackend, ask_all, cut_points, render
-from scribe.spoken_numbers import digitize
+from scribe.spoken_numbers import ORDINAL_DIGITS, ORDINAL_WORDS, WORD_ORDINAL, digitize
 from scribe.vote import (
     FILLERS,
     align_words,
@@ -120,35 +120,6 @@ _CLIPPED_AT = re.compile(
     r"(?<![\w'\u2018\u2019])(['\u2018\u2019]+)(?ai:(cause|cos|em|til))"
     r"(?=(['\u2018\u2019]*))(?!['\u2018\u2019]*\w)"
 )
-# `digitize` leaves ordinals as written, so "1st" and "first" would differ. The table runs through
-# "99th", where "21st" reads as the two words "twenty first".
-_ORDINAL_TO_19 = (
-    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
-    "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
-    "eighteenth", "nineteenth",
-)
-_TENS_ORDINAL = (
-    "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth",
-    "ninetieth",
-)
-_TENS_CARDINAL = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
-_ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd"}
-_FIRST_TENS = 2  # "20th" is the first ordinal written as tens and ones
-
-
-def _ordinal_row(number: int) -> tuple[str, str]:
-    tens, ones = divmod(number, 10)
-    suffix = "th" if tens == 1 else _ORDINAL_SUFFIX.get(ones, "th")
-    if tens < _FIRST_TENS:
-        words = _ORDINAL_TO_19[number - 1]
-    elif ones == 0:
-        words = _TENS_ORDINAL[tens - _FIRST_TENS]
-    else:
-        words = f"{_TENS_CARDINAL[tens - _FIRST_TENS]} {_ORDINAL_TO_19[ones - 1]}"
-    return f"{number}{suffix}", words
-
-
-_ORDINALS = dict(map(_ordinal_row, range(1, 100)))
 # fmt: on
 _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "oh", "like"}
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
@@ -161,12 +132,7 @@ _SPLIT_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
-_IN_DIGITS = {words: digits for digits, words in _ORDINALS.items()}
-_WORD_ORDINAL = re.compile(
-    rf"(?i)\b(?:({'|'.join(_TENS_CARDINAL)})[\s\u2010\u2011-]+({'|'.join(_ORDINAL_TO_19[:9])})"
-    rf"|({'|'.join((*_ORDINAL_TO_19, *_TENS_ORDINAL))}))\b"
-)
-# The unit separator, which no word holds and `_WORD_ORDINAL` reads as a space.
+# The unit separator, which no word holds and `WORD_ORDINAL` reads as a space.
 _WORD_APART = "\x1f"
 
 
@@ -360,14 +326,14 @@ def _read(text: str) -> list[str]:
 
 
 def _parts(token: str) -> list[str]:
-    return _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
+    return _CONTRACTIONS.get(token, ORDINAL_WORDS.get(token, token)).split()
 
 
 def _in_digits(said: Sequence[str]) -> list[str]:
     """Write each ordinal in words through "ninety-ninth" in digits: "twenty", "first" as "21st"."""
     # Each word led by the separator splits back out as one, and an empty reading stays empty.
-    joined = _WORD_ORDINAL.sub(
-        lambda found: _IN_DIGITS[(found[3] or f"{found[1]} {found[2]}").lower()],
+    joined = WORD_ORDINAL.sub(
+        lambda found: ORDINAL_DIGITS[(found[3] or f"{found[1]} {found[2]}").lower()],
         "".join(_WORD_APART + text for text in said),
     )
     return joined.split(_WORD_APART)[1:]
