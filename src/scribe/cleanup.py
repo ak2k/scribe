@@ -28,7 +28,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from scribe.claude_cli import DEFAULT_MODEL, Completion
 from scribe.errors import InputValidationError
 from scribe.schema import Turn
-from scribe.spoken_numbers import MEASURES, digitize, ends_in_quantifier
+from scribe.spoken_numbers import (
+    MEASURES,
+    ORDINAL_WORDS,
+    WORD_ORDINAL,
+    WRITTEN_DAY,
+    digitize,
+    ends_in_quantifier,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -146,6 +153,13 @@ _CURRENCY = r"(?:(?<![A-Za-z])[A-Z]{1,2}(?=\$))?[$€£] ?"
 _NUMERIC_TOKEN = re.compile(
     rf"\d{{1,2}}:\d{{2}}|{_SIGN}?(?:{_CURRENCY})?\d[\d,]*(?:\.\d+)?(?: ?%)?"
 )
+# An ordinal with its suffix ("10th") or a day after its month. An amount, a signed number
+# and the end of a longer number are none, whatever suffix they have.
+_ORDINAL_IN_DIGITS = re.compile(
+    rf"(?<![\d.,/$€£])(?<![$€£] )(?<!{_SIGN})\d{{1,2}}(?i:st|nd|rd|th)(?![^\W\d_])"
+    rf"|{WRITTEN_DAY.pattern}"
+)
+_DAY_IN_WORDS = dict(enumerate(ORDINAL_WORDS.values(), 1))
 # `_fold_amount` puts this after a price that is one word. A noncharacter, which is
 # no letter, digit or blank; `spoken_values` takes it out of the text it is given.
 _ONE_WORD = "\ufdd0"
@@ -1102,8 +1116,43 @@ def _surplus(
     return folded | (certain - count(other, _size_in(other, digits)))
 
 
+def _said(found: re.Match[str]) -> str:
+    """The words of an ordinal in digits; empty for what is none ("11st", "May 0")."""
+    if found["day"]:
+        return _DAY_IN_WORDS.get(int(found["day"]), "")
+    return ORDINAL_WORDS.get(found[0].lower(), "")
+
+
+def _ordinals_in_words(text: str, other: str) -> str:
+    """Put in words the ordinals that `text` has in digits and `other` in words.
+
+    An ordinal in words is no number to the check, but the 10 of "10th" is. One is put in
+    words only while `other` has more of it in words and fewer in digits: without the first
+    limit an invented "10th" would go unreported, without the second a day `other` lost.
+    """
+
+    def in_words(where: str) -> Counter[str]:
+        found = WORD_ORDINAL.finditer(where)
+        return Counter((one[3] or f"{one[1]} {one[2]}").lower() for one in found)
+
+    def in_digits(where: str) -> Counter[str]:
+        return Counter(map(_said, _ORDINAL_IN_DIGITS.finditer(where)))
+
+    due = (in_words(other) - in_words(text)) & (in_digits(text) - in_digits(other))
+
+    def put(found: re.Match[str]) -> str:
+        words = _said(found)
+        if not due[words]:
+            return found[0]
+        due[words] -= 1
+        return found[0].replace(found["day"] or found[0], words)
+
+    return _ORDINAL_IN_DIGITS.sub(put, text)
+
+
 def _number_diff(before: str, after: str) -> NumberDiff:
     said, kept = spoken_values(before), spoken_values(after)
+    said, kept = _ordinals_in_words(said, kept), _ordinals_in_words(kept, said)
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"

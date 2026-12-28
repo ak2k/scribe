@@ -196,9 +196,52 @@ _MONTHS = frozenset(
         "december",
     }
 )
+# A day in digits after its month name. A capital tells the month from the verb "may", and a
+# percent, a time, a decimal, a grouped number or the size in a measure is no day.
+WRITTEN_DAY = re.compile(
+    rf"\b(?:{'|'.join(month.title() for month in sorted(_MONTHS))}) "
+    r"(?P<day>\d{1,2})(?![^\W_]|[-\u2010\u2011]| ?%|[:.,]\d)"
+)
 # A number after a month name is a day only before a year of the 1900s or 2000s,
 # so a run of small numbers after the verb "may" or "march" stays a clock time.
 _DATE_CENTURIES = frozenset({"nineteen", "twenty"})
+
+# fmt: off
+# `digitize` leaves ordinals as written, so "1st" and "first" would differ. The table runs through
+# "99th", where "21st" reads as the two words "twenty first".
+_ORDINAL_TO_19 = (
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
+    "eighteenth", "nineteenth",
+)
+_TENS_ORDINAL = (
+    "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth",
+    "ninetieth",
+)
+_TENS_CARDINAL = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd"}
+_FIRST_TENS = 2  # "20th" is the first ordinal written as tens and ones
+
+
+def _ordinal_row(number: int) -> tuple[str, str]:
+    tens, ones = divmod(number, 10)
+    suffix = "th" if tens == 1 else _ORDINAL_SUFFIX.get(ones, "th")
+    if tens < _FIRST_TENS:
+        words = _ORDINAL_TO_19[number - 1]
+    elif ones == 0:
+        words = _TENS_ORDINAL[tens - _FIRST_TENS]
+    else:
+        words = f"{_TENS_CARDINAL[tens - _FIRST_TENS]} {_ORDINAL_TO_19[ones - 1]}"
+    return f"{number}{suffix}", words
+
+
+ORDINAL_WORDS = dict(map(_ordinal_row, range(1, 100)))
+# fmt: on
+ORDINAL_DIGITS = {words: digits for digits, words in ORDINAL_WORDS.items()}
+WORD_ORDINAL = re.compile(
+    rf"(?i)\b(?:({'|'.join(_TENS_CARDINAL)})[\s\u2010\u2011-]+({'|'.join(_ORDINAL_TO_19[:9])})"
+    rf"|({'|'.join((*_ORDINAL_TO_19, *_TENS_ORDINAL))}))\b"
+)
 
 _WORD = re.compile(r"[A-Za-z]+")
 # Words join into one number across spaces or one hyphen ("forty-two"), never
