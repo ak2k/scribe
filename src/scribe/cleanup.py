@@ -222,7 +222,9 @@ _NEXT_WORD = re.compile(
 )
 _ONE_LAST = re.compile(rf"\bone{_SCALE_JOIN}\Z", re.IGNORECASE)
 _MONTH_LAST = re.compile(rf"{MONTH_NAME}\Z")
-_PHRASE_ENDS = re.compile(rf"[^\S\n]*(?:[{PUNCTUATION}\n]|-\s|\Z)")
+# A quote mark alone ends no phrase: it can be a foot or an inch ("10' boards").
+_QUOTES = r"'\"\u2018\u2019\u201c\u201d"
+_PHRASE_ENDS = re.compile(rf"(?:[^\S\n]|[{_QUOTES}])*+(?:[{PUNCTUATION}\n]|-\s|\Z)")
 # A number after a measure word makes a reference of the two ("6, page 2 for details"),
 # unless that number is a percentage or itself the size of what follows ("3 day 2 person
 # trips"). A hyphen or one of these words shows that, or a hyphen before the measure word.

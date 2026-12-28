@@ -313,3 +313,19 @@ def test_a_word_cut_off_and_said_again_after_a_day_is_a_stutter() -> None:
     # A unit is no start of the word after it, and one with no hyphen is no cut-off word.
     amounts = ["On May 10 m- people left", "On May 10 p people left"]
     _reports("10", amounts, "On May tenth people left")
+
+
+def test_a_quote_mark_after_a_day_does_not_end_its_phrase() -> None:
+    marks = ["'", '"', "\u2019", "\u201d"]
+    # The mark can be a foot or an inch, or put the unit in quotes.
+    feet = [f"In May 10{mark} boards arrived" for mark in marks]
+    _reports("10", [*feet, 'In May 10 "boards" arrived'], "In May the tenth board arrived")
+    same = [
+        ('the "October tenth" call', 'the "October 10" call'),
+        ("the October tenth call", "the \u201cOctober 10\u201d call"),
+        ('He said "October tenth," and left', 'He said "October 10", and we left'),
+        ('He said "October tenth"', 'He said "October 10"'),
+        ("the October tenth's call", "the October 10's call"),
+    ]
+    assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
+    assert [verify_numbers(*pair[::-1]).missing for pair in same] == [[]] * len(same)
