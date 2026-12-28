@@ -350,3 +350,17 @@ def test_the_ordinal_put_in_words_is_the_one_before_the_same_word() -> None:
     written = "On May 10, 10 people came to the 10th call"
     assert verify_numbers(said, written) == NumberDiff(checked=1)
     assert verify_numbers(written, said) == NumberDiff(checked=1)
+
+
+def test_a_percent_or_currency_sign_in_both_texts_makes_no_day() -> None:
+    # "\u2030" is a sign for a rate as "%" is, and a comma does not part it from its number.
+    for sign in ("%", "\u00a0%", ", %", "\u2030", "\uff05", "\u20ac", "$"):
+        said = f"The May tenth {sign} increase was disputed"
+        written = f"The May 10 {sign} increase was disputed"
+        assert len(verify_numbers(said, written).added) == 1, sign
+        assert len(verify_numbers(written, said).missing) == 1, sign
+    # The percentage is none in either text, however it is spaced.
+    spaced = "In May 10 % of tenth graders passed", "In May 10% of 10th graders passed"
+    assert verify_numbers(*spaced) == NumberDiff(checked=1)
+    # A currency sign before a number belongs to that number.
+    assert verify_numbers("May tenth $5 fees", "May 10 $5 fees") == NumberDiff(checked=1)

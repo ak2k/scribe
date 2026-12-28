@@ -221,6 +221,8 @@ _NEXT_WORD = re.compile(
     rf"(?P<word>[ap]\.?{_SCALE_GAP}m\b|(?:[^\W\d_]\.)+[^\W\d_]\b|[^\s{PUNCTUATION}\u2010\u2011-]*)",
     re.IGNORECASE,
 )
+# A sign after a number, unless a number follows it ("May 10 $5 million").
+_SIGN_AFTER = re.compile(r"[^\S\n]{0,8}(?P<sign>[^\w\s])(?![^\S\n]?\.?\d)")
 _ONE_LAST = re.compile(rf"\bone{_SCALE_JOIN}\Z", re.IGNORECASE)
 _MONTH_LAST = re.compile(rf"{MONTH_NAME}\Z")
 # A quote mark alone ends no phrase: it can be a foot or an inch ("10' boards").
@@ -1204,10 +1206,12 @@ def _in_words(text: str) -> list[_Ordinal]:
     return ordinals
 
 
-def _is_priced(text: str, start: int) -> bool:
-    """Whether a currency sign comes before the number at `start`, across a few blanks at most."""
-    last = text[max(0, start - 9) : start].rstrip()[-1:]
-    return bool(last) and unicodedata.category(last) == "Sc"
+def _is_priced(text: str, start: int, end: int) -> bool:
+    """Whether a currency sign is next to the number, across a few blanks at most."""
+    signs = text[max(0, start - 9) : start].rstrip()[-1:]
+    after = _SIGN_AFTER.match(text, end)
+    signs += after["sign"] if after else ""
+    return any(unicodedata.category(sign) == "Sc" for sign in signs)
 
 
 def _in_digits(text: str) -> list[_Ordinal]:
@@ -1215,10 +1219,10 @@ def _in_digits(text: str) -> list[_Ordinal]:
     for found in _ORDINAL_IN_DIGITS.finditer(text):
         day = found["day"]
         words = _DAY_IN_WORDS.get(int(day)) if day else ORDINAL_WORDS.get(found[0].lower())
-        # "11st" and "May 0" are none, and "$10th" is an amount.
-        if words is None or (not day and _is_priced(text, found.start())):
-            continue
         start, end = found.span("day" if day else 0)
+        # "11st" and "May 0" are none, and "$10th" is an amount.
+        if words is None or _is_priced(text, start, end):
+            continue
         after = _next_word(text, end)
         # A sign with no value of its own can belong to the day across a comma ("10,%").
         ended = _PHRASE_ENDS.match(text, end) and (not after or any(map(str.isalnum, after)))

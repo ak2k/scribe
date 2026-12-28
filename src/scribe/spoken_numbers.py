@@ -202,13 +202,15 @@ MONTH_NAME = rf"\b(?:{'|'.join(month.title() for month in sorted(_MONTHS))})"
 _BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 # For a character class: what can end a phrase or stand between two words of one.
 PUNCTUATION = r".,;:!?()\[\]'\"*_\u2013\u2014\u2018\u2019\u201c\u201d\u2026"
+# After a number: a sign that makes it a rate, across blanks and commas.
+RATE_SIGN = rf"(?:{_BLANK}|,)*+[%\u2030\u2031\u066a\ufe6a\uff05]"
 # A day in digits after its month name. An amount, a time, a decimal, a grouped number or the
 # size in a measure is no day: only a blank or the punctuation of a phrase ends one. A unit after
 # a blank is not looked for here: the number check compares the word there with the other text.
 # A blank that is no plain space can group digits ("10\u202f500").
 WRITTEN_DAY = re.compile(
     rf"{MONTH_NAME}{_BLANK}+(?P<day>\d{{1,2}})"
-    rf"(?=\s|\Z|[{PUNCTUATION}](?!\d))(?![^\S \t\n]\d{{3}}(?!\d))"
+    rf"(?=\s|\Z|[{PUNCTUATION}](?!\d))(?![^\S \t\n]\d{{3}}(?!\d))(?!{RATE_SIGN})"
 )
 # A number after a month name is a day only before a year of the 1900s or 2000s,
 # so a run of small numbers after the verb "may" or "march" stays a clock time.
