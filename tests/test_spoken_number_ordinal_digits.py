@@ -178,3 +178,8 @@ def test_a_time_with_a_blank_inside_am_or_pm_is_no_day() -> None:
     halves = ["p. m.", "a. m.", "P M", "a.\u00a0m."]
     _reports("10", [f"We plan for May 10 {half}" for half in halves])
     _reports("10", ["On May 10 a. m. a meeting began"], "On May tenth a meeting began")
+
+
+def test_a_percent_sign_after_a_comma_or_blanks_makes_no_day() -> None:
+    _reports("10%", ["We plan for May 10, percent", "We plan for May 10, %"])
+    _reports("10", ["We plan for May 10 \u00a0%", "We plan for May 10,\u00a0%"])

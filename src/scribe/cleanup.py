@@ -1165,8 +1165,10 @@ def _in_digits(text: str) -> list[_Ordinal]:
         if words is None:
             continue
         start, end = found.span("day" if day else 0)
-        marked = not day or _PHRASE_ENDS.match(text, end)
-        ordinals.append(_Ordinal(words, start, end, None if marked else _next_word(text, end)))
+        after = _next_word(text, end)
+        # A sign with no value of its own can belong to the day across a comma ("10,%").
+        ended = _PHRASE_ENDS.match(text, end) and (not after or any(map(str.isalnum, after)))
+        ordinals.append(_Ordinal(words, start, end, None if not day or ended else after))
     return ordinals
 
 
