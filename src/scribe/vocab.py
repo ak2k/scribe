@@ -245,8 +245,30 @@ def _wrap(run: str, matched: str, replacement: str) -> str:
 
 
 def _alias(run: str, heard: Mapping[str, Sequence[tuple[str, str, Alias]]]) -> str | None:
-    """Rewrite `run` by the first alias heard as it, keyed by lowercased core."""
+    """Rewrite `run` by the first alias heard as it, keyed by lowercased core.
+
+    A run no alias matches whole is tried again without its possessive "'s",
+    which is then put back as heard.
+    """
     lead, core, trail = _edges(run)
+    # Whole first: an alias may itself hear a possessive.
+    whole = _first_alias(run, lead, core, trail, heard)
+    possessive = _POSSESSIVE.search(core)
+    if whole is not None or possessive is None:
+        return whole
+    stem = lead + core[: possessive.start()]
+    rewritten = _first_alias(stem, *_edges(stem), heard)
+    return None if rewritten is None else rewritten + possessive[0] + trail
+
+
+def _first_alias(
+    run: str,
+    lead: str,
+    core: str,
+    trail: str,
+    heard: Mapping[str, Sequence[tuple[str, str, Alias]]],
+) -> str | None:
+    """Rewrite `run`, already split by `_edges`, by the first alias its edges allow."""
     for heard_lead, heard_trail, alias in heard.get(core.lower(), ()):
         if lead.endswith(heard_lead) and trail.startswith(heard_trail):
             return _wrap(run, alias.heard, alias.written)
