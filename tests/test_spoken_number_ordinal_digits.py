@@ -364,3 +364,22 @@ def test_a_percent_or_currency_sign_in_both_texts_makes_no_day() -> None:
     assert verify_numbers(*spaced) == NumberDiff(checked=1)
     # A currency sign before a number belongs to that number.
     assert verify_numbers("May tenth $5 fees", "May 10 $5 fees") == NumberDiff(checked=1)
+
+
+def test_the_next_speaker_does_not_say_the_word_after_a_day() -> None:
+    turns = [
+        ("a.m.", "Am I too late?"),
+        ("euros", "Euros are fine."),
+        ("euros", "e- Euros are fine."),
+    ]
+    for unit, reply in turns:
+        for end in (".", "", '."', " ...", " e-"):
+            said = f"The deadline is May tenth{end}\n\n{reply}"
+            written = f"The deadline is May 10 {unit}.\n\n{reply}"
+            assert verify_numbers(said, written).added == ["10"], (said, written)
+        for end in (".", '."', "?\u201d"):
+            words = f"The deadline is May tenth{end}\n\n{reply}"
+            assert verify_numbers(written, words).missing == ["10"], (written, words)
+    # A chunk can end between a day and its next word, and then no sentence ends there.
+    split = "We meet on October tenth\n\nfor lunch."
+    assert verify_numbers("We meet on October 10 for lunch.", split) == NumberDiff(checked=0)
