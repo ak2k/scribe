@@ -430,6 +430,9 @@ side's words and prints a line naming the wordless side. Read that line: the
 side was muted or missed by the recording, as when the Application block names
 the wrong app. Files from one Audio Hijack session need no offset; for files
 recorded apart, `--offset SECONDS` gives how much later the microphone runs.
+When the microphone's words repeat the call app's at a steady offset other than
+the one applied, `merge` prints a second line naming that offset and does not
+apply it.
 It writes `call-mic.merged.json` beside the microphone's transcript, or the
 path `--out` gives, and prints a line counting the words kept and dropped. A write
 that fails partway (a full disk) leaves a regular output file as it was. On
