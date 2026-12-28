@@ -166,6 +166,10 @@ _DAY_IN_WORDS = dict(enumerate(ORDINAL_WORDS.values(), 1))
 # `_fold_amount` puts this after a price that is one word. A noncharacter, which is
 # no letter, digit or blank; `spoken_values` takes it out of the text it is given.
 _ONE_WORD = "\ufdd0"
+# It puts this after a decimal that a scale makes a number of one or two digits ("0.01K"),
+# which can be no day. Only the ordinals are read with it in the text.
+_SCALED = "\ufdd1"
+_DAY_DIGITS = 2
 # Turns are joined with a blank line, so a newline in the gap is a turn boundary
 # and a repeat across it is two values, not a stutter. A hyphen or slash is
 # how cleanup writes a spoken "fifty fifty", which collapses the same way.
@@ -186,7 +190,7 @@ _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # negative five") leaves it a sign. It runs after amount folding, so "ten dollars"
 # already reads "$10" and one rule covers both sides.
 _SPOKEN_SIGN = re.compile(
-    rf"\b(?:(?<![\d%][ \t])(?<!\d{_ONE_WORD}[ \t])"
+    rf"\b(?:(?<![\d%{_SCALED}][ \t])(?<!\d{_ONE_WORD}[ \t])"
     r"(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
     r"|(?i:negative))"
     rf"(?:{_SCALE_GAP}|[-\u2010\u2011])(?=(?:{_CURRENCY})?\d)"
@@ -855,6 +859,8 @@ def _fold_amount(match: re.Match[str]) -> str:
         exact = Context(prec=len(number) + len(str(factor)))
         value = exact.multiply(Decimal(number.replace(",", "")), factor)
         number = f"{exact.normalize(value):f}"
+        if unit is None and len(number) <= _DAY_DIGITS:
+            number += _SCALED
     unit = (unit or "").lower()
     if unit.startswith("per"):
         return f"{sign or ''}{currency or ''}{number}%"
@@ -880,9 +886,14 @@ def _join_hundreds(text: str) -> str:
 
 def spoken_values(text: str) -> str:
     """Rewrite every value in `text` to the one form both sides are compared in."""
+    return _marked_values(text).replace(_SCALED, "")
+
+
+def _marked_values(text: str) -> str:
+    """`spoken_values`, with `_SCALED` after each number it stands for."""
     # One blank between words, so the sign rule's fixed-width look-behinds see
     # "plus  or minus" as the tolerance it is.
-    joined = _join_hundreds(text.replace(_ONE_WORD, "\ufffd"))
+    joined = _join_hundreds(re.sub(f"[{_ONE_WORD}{_SCALED}]", "\ufffd", text))
     spaced = _BLANKS.sub(" ", digitize(joined))
     zeroed = _BARE_POINT.sub("0", spaced)
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
@@ -1244,11 +1255,11 @@ def _ordinals_in_words(text: str, other: str) -> str:
             due[ordinal.words] -= 1
             pieces += (text[start : ordinal.start], ordinal.words)
             start = ordinal.end
-    return "".join((*pieces, text[start:]))
+    return "".join((*pieces, text[start:])).replace(_SCALED, "")
 
 
 def _number_diff(before: str, after: str) -> NumberDiff:
-    said, kept = spoken_values(before), spoken_values(after)
+    said, kept = _marked_values(before), _marked_values(after)
     said, kept = _ordinals_in_words(said, kept), _ordinals_in_words(kept, said)
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))

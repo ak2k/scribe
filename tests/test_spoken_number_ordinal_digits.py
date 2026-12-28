@@ -229,3 +229,8 @@ def test_a_hundred_that_sizes_a_quantifier_ends_no_ordinal_across_any_join() -> 
         [f"{lead} third-party loans and 3rd-party fees" for lead in few],
         "A few hundred third-party loans and fees",
     )
+
+
+def test_a_decimal_scaled_to_a_small_number_is_no_day() -> None:
+    _reports("10", ["We plan for May 0.01K", "We plan for May 0.01 thousand"])
+    _reports("10", ["We plan for May 0.1 hundred"])
