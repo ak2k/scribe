@@ -540,3 +540,10 @@ def test_a_chunk_ends_between_a_month_and_an_amount_but_not_a_day_in_digits() ->
     for size in range(2, 9):
         cleaned = "\n\n".join(cut(text, size)).replace("tenth", "10th")
         assert not verify_numbers(text, cleaned).drifted, cleaned
+
+
+def test_a_sentence_that_ends_with_a_day_ends_a_turn_beside_a_chunk_cut() -> None:
+    said = "The deadline is May 10 a.m.\n\nAm I too late or too early?"
+    for end in (".", '."', "?\u201d "):
+        written = f"The deadline is May tenth{end}\n\nAm I too late\n\nor too early?"
+        assert verify_numbers(said, written).missing == ["10"], written
