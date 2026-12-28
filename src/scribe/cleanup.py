@@ -17,6 +17,7 @@ import os
 import re
 import stat
 import time
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
@@ -29,7 +30,6 @@ from scribe.claude_cli import DEFAULT_MODEL, Completion
 from scribe.errors import InputValidationError
 from scribe.schema import Turn
 from scribe.spoken_numbers import (
-    CURRENCY_SIGNS,
     LONGER_ORDINAL,
     MEASURES,
     ORDINAL_WORDS,
@@ -156,10 +156,10 @@ _CURRENCY = r"(?:(?<![A-Za-z])[A-Z]{1,2}(?=\$))?[$€£] ?"
 _NUMERIC_TOKEN = re.compile(
     rf"\d{{1,2}}:\d{{2}}|{_SIGN}?(?:{_CURRENCY})?\d[\d,]*(?:\.\d+)?(?: ?%)?"
 )
-# An ordinal with its suffix ("10th") or a day after its month. An amount, a signed number
-# and the end of a time or of a longer number are none, whatever suffix they have.
+# An ordinal with its suffix ("10th") or a day after its month. A signed number and the end
+# of a time or of a longer number are none, whatever suffix they have.
 _ORDINAL_IN_DIGITS = re.compile(
-    rf"(?<![\d.,/{CURRENCY_SIGNS}])(?<![{CURRENCY_SIGNS}]\s)(?<!\d:)(?<!{_SIGN})"
+    rf"(?<![\d.,/])(?<!\d:)(?<!{_SIGN})"
     rf"\d{{1,2}}(?i:st|nd|rd|th)(?![^\W\d_])|{WRITTEN_DAY.pattern}"
 )
 _DAY_IN_WORDS = dict(enumerate(ORDINAL_WORDS.values(), 1))
@@ -1156,13 +1156,19 @@ def _in_words(text: str) -> list[_Ordinal]:
     ]
 
 
+def _is_priced(text: str, start: int) -> bool:
+    """Whether a currency sign comes before the number at `start`, across a few blanks at most."""
+    last = text[max(0, start - 9) : start].rstrip()[-1:]
+    return bool(last) and unicodedata.category(last) == "Sc"
+
+
 def _in_digits(text: str) -> list[_Ordinal]:
     ordinals: list[_Ordinal] = []
     for found in _ORDINAL_IN_DIGITS.finditer(text):
         day = found["day"]
         words = _DAY_IN_WORDS.get(int(day)) if day else ORDINAL_WORDS.get(found[0].lower())
-        # "11st" and "May 0" are none.
-        if words is None:
+        # "11st" and "May 0" are none, and "$10th" is an amount.
+        if words is None or (not day and _is_priced(text, found.start())):
             continue
         start, end = found.span("day" if day else 0)
         after = _next_word(text, end)

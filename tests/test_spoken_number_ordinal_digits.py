@@ -195,3 +195,10 @@ def test_the_first_group_of_a_number_grouped_by_blanks_is_no_day() -> None:
         ("On May tenth, 500 tickets were sold", "On May 10 500 tickets were sold"),
     ]
     assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
+
+
+def test_a_number_with_any_currency_sign_is_no_ordinal() -> None:
+    signs = ["\u0e3f", "\u060b", "\u20bf", "\uffe6", "\U0001e2ff"]
+    _reports("10", [f"We plan for the {sign}10th" for sign in signs])
+    _reports("10", [f"We plan for the {sign}{blank}10th" for sign in signs for blank in " \u00a0"])
+    _reports("10", [f"We plan for May 10{blank}{sign}" for sign in signs for blank in ("", " ")])
