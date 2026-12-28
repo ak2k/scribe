@@ -234,3 +234,17 @@ def test_a_hundred_that_sizes_a_quantifier_ends_no_ordinal_across_any_join() -> 
 def test_a_decimal_scaled_to_a_small_number_is_no_day() -> None:
     _reports("10", ["We plan for May 0.01K", "We plan for May 0.01 thousand"])
     _reports("10", ["We plan for May 0.1 hundred"])
+
+
+def test_a_month_and_its_day_can_have_any_one_line_blank_between() -> None:
+    same = [
+        (f"On October{blank}{day} we met", "On October 10 we met")
+        for blank in ("\u00a0", "\u202f", " \u00a0")
+        for day in ("tenth", "10")
+    ]
+    same += [
+        ("On October tenth we met", "On October\u00a010 we met"),
+        ("October\u00a010, the tenth loan", "October 10, the loan"),
+    ]
+    assert [verify_numbers(*pair).drifted for pair in same] == [False] * len(same)
+    _reports("10", ["We met in May\n\n10 of us"], "We met in May\n\ntenth of us")
