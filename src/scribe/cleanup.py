@@ -1157,11 +1157,13 @@ def _is_after_one(text: str, start: int) -> bool:
 
 
 def _in_words(text: str) -> list[_Ordinal]:
-    ends = {longer.end() for longer in LONGER_ORDINAL.finditer(text)}
+    leads = {lead.end(): lead.start() for lead in LONGER_ORDINAL.finditer(text)}
     ordinals: list[_Ordinal] = []
     for found in WORD_ORDINAL.finditer(text):
         start, end = found.span()
-        longer = start in ends
+        lead = leads.get(start)
+        # A window as wide as a quantifier and a few blanks, so a long text is not read again.
+        longer = lead is not None and not ends_in_quantifier(text[max(0, lead - 20) : lead])
         # "one sixty fifth" counts nothing, so only an ordinal of one word can follow a count.
         after_one = bool(found[3]) and _is_after_one(text, start)
         words = (found[3] or f"{found[1]} {found[2]}").lower()

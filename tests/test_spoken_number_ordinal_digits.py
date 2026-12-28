@@ -218,3 +218,14 @@ def test_one_before_an_ordinal_counts_where_the_digits_keep_it() -> None:
         "We hired a tenth-grade teacher and an aide",
     )
     _reports("10", ["the 10th loan"], "the one tenth loan")
+
+
+def test_a_hundred_that_sizes_a_quantifier_ends_no_ordinal_across_any_join() -> None:
+    few = [f"A few{join}hundred" for join in (" ", "-", "\u00a0", " \u00a0", "\u2011")]
+    same = [(f"{lead} third-party loans", f"{lead} 3rd-party loans") for lead in few]
+    assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
+    _reports(
+        "3",
+        [f"{lead} third-party loans and 3rd-party fees" for lead in few],
+        "A few hundred third-party loans and fees",
+    )

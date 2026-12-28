@@ -261,11 +261,12 @@ _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 # quantifier ("he is the one - dollars don't scare him"), as in cleanup's amounts.
 _DASHLESS_JOIN = re.compile(rf"{_BLANK}+|{_HYPHEN.pattern}")
 # What makes the ordinal after it the end of a longer one that `digitize` leaves in words:
-# "one hundred and tenth", "one sixty-fifth", "one oh first". A "hundred" that sizes a
-# quantifier, the "one" of "one third-party loan" and an "oh" after no number do not.
+# "one hundred and tenth", "one sixty-fifth", "one oh first". The "one" of "one third-party
+# loan" and an "oh" after no number do not, nor does a "hundred" after a quantifier, which the
+# caller has to look for: the blanks between the two have no fixed width.
 LONGER_ORDINAL = re.compile(
-    rf"\b(?:(?:{'|'.join(_TENS)}|{''.join(rf'(?<!{word} )' for word in sorted(_QUANTIFIERS))}"
-    rf"(?:hundred|{'|'.join(_SCALES)}))(?:{_JOIN.pattern})(?:and(?:{_JOIN.pattern}))?"
+    rf"\b(?:(?:{'|'.join(_TENS)}|hundred|{'|'.join(_SCALES)})(?:{_JOIN.pattern})"
+    rf"(?:and(?:{_JOIN.pattern}))?"
     rf"|(?:one|\d+)(?:{_JOIN.pattern})oh(?:{_JOIN.pattern})"
     rf"|one(?:{_JOIN.pattern})(?!(?:{'|'.join(_ORDINAL_TO_19[:9])})\b))",
     re.ASCII | re.IGNORECASE,
