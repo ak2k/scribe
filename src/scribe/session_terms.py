@@ -72,6 +72,9 @@ _DIGIT_LED = re.compile(r"[~$]?\d")
 # Case-uniform, as a hash or id prints; a digit is required so that words
 # spelled only in a-f, such as "defaced", are not taken for one.
 _HEX_RUN = re.compile(r"(?=[a-f]*\d)[\da-f]{7,}|(?=[A-F]*\d)[\dA-F]{7,}")
+# A whole run between other characters, as a Nix store hash or a lower-case key prints.
+# DIVERGE: 20 characters, as `_OPAQUE`; 3 digits keep a long word with a version digit.
+_LOWERCASE_RUN = re.compile(r"(?<![A-Za-z\d])(?=(?:[a-z]*\d){3})[a-z\d]{20,}(?![A-Za-z\d])")
 # A known key prefix followed by key material; "xai-stt" is not a key.
 # A Hugging Face key holds no "_" or "-" after its prefix, so "hf_hub_download" is not one.
 _KEY_PREFIX = re.compile(
@@ -318,6 +321,7 @@ def _admissible(term: str) -> bool:
         and not (term.isalpha() and term.isupper())
         and _DIGIT_LED.match(term) is None
         and _HEX_RUN.search(term) is None
+        and _LOWERCASE_RUN.search(term) is None
         and not _credential_shaped(term)
     )
 
