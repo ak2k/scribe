@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from scribe.cleanup import NumberDiff, verify_numbers
+
+
+def test_an_ordinal_written_in_digits_is_the_one_said_in_words() -> None:
+    # One text has the ordinal in words and the other in digits: no difference, either way.
+    same = [
+        ("the tenth loan", "the 10th loan"),
+        ("the 10th loan", "the tenth loan"),
+        ("the twenty first century", "the 21st century"),
+        ("October tenth", "October 10"),
+        ("October 10", "October tenth"),
+        ("October tenth", "October 10th"),
+        ("on May tenth.", "on May 10."),
+        ("the tenth loan", "the 10TH loan"),
+    ]
+    # A number left beside the ordinal is still checked, a day before its repeat included.
+    beside = [
+        ("October tenth ten-year loans", "October 10, 10-year loans"),
+        ("October tenth, 2026", "October 10, 2026"),
+        ("October ten, the tenth loan", "October 10, the loan"),
+        ("the tenth loan and the 10th fee", "the tenth loan and the 10th fee"),
+    ]
+    # A changed or invented ordinal, and digits that are no ordinal or day, are still reported.
+    added = {
+        ("the tenth loan", "the 11th loan"): "11",
+        ("the loan", "the 10th loan"): "10",
+        ("the tenth", "May 10%"): "10%",
+        ("the tenth", "May 10 %"): "10%",
+        ("the tenth", "May 10-year"): "10",
+        ("the tenth", "May 10:30"): "10:30",
+        ("the tenth", "May 10.5"): "10.5",
+        ("the tenth", "May 10,500"): "10500",
+        ("the tenth", "may 10"): "10",
+        ("the tenth", "Room 10"): "10",
+        ("the tenth", "the 1,010th"): "1010",
+        ("the tenth", "the 1.10th"): "1.10",
+        ("the tenth", "the $10th"): "$10",
+        ("the tenth", "the $ 10th"): "$10",
+        ("the tenth", "minus 10th"): "-10",
+        ("the tenth", "1-10th"): "1",
+        ("5 and the tenth", "5/10th"): "10",
+        ("the tenth", "May 10\u2010year"): "10",
+        ("the tenth", "May 10\u2011year"): "10",
+        ("the tenth", "the 10ths"): "10",
+    }
+
+    assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
+    assert [verify_numbers(*pair) for pair in beside] == [NumberDiff(checked=1)] * len(beside)
+    assert [verify_numbers(*pair).added for pair in added] == [[value] for value in added.values()]
+
+
+def test_the_readme_says_an_ordinal_in_digits_is_no_difference() -> None:
+    text = " ".join((Path(__file__).parent.parent / "README.md").read_text().split())
+
+    assert (
+        "An ordinal from 1st to 99th that one side has in words and the other in digits, "
+        'as "tenth" and "10th" or "October tenth" and "October 10", is no difference.'
+    ) in text
