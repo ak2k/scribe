@@ -476,3 +476,18 @@ def test_a_filler_inside_a_stutter_after_a_day_is_skipped() -> None:
     _reports("10", ["On May 10 m- um, people left"], "On May tenth people left")
     said = "The deadline is May tenth e- um\n\nEuros are fine."
     assert verify_numbers(said, "The deadline is May 10 euros.\n\nEuros are fine.").added == ["10"]
+
+
+def test_a_dash_before_more_digits_can_end_a_day() -> None:
+    same = [
+        ("Closed May tenth\u2013twelfth.", "Closed May 10\u201312th."),
+        ("Closed May tenth through twelfth.", "Closed May 10\u201312th."),
+    ]
+    assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
+    assert [verify_numbers(*pair[::-1]) for pair in same] == [NumberDiff(checked=0)] * len(same)
+    paused = "On May tenth, twelve people came", "On May 10\u201412 people came"
+    assert verify_numbers(*paused) == NumberDiff(checked=1)
+    # Without a suffix the two ends can be an amount or a time of day.
+    said = "The call is May tenth, eleven a.m."
+    assert verify_numbers(said, "The call is May 10\u201311 a.m.").added == ["10"]
+    assert verify_numbers("the tenth, 12 people", "May 10\u201312 people").added == ["10"]

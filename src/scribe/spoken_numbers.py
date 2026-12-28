@@ -210,10 +210,12 @@ RATE_SIGN = rf"(?:{_BLANK}|,)*+[%\u2030\u2031\u066a\ufe6a\uff05]"
 # size in a measure is no day: only a blank or the punctuation of a phrase ends one. A unit after
 # a blank is not looked for here: the number check compares the word there with the other text.
 # A blank that is no plain space can group digits ("10\u202f500"), and an en dash before any other
-# word than the end of a range is the hyphen of a size ("10\u2013year loans").
+# word than the end of a range is the hyphen of a size ("10\u2013year loans"). Of two numbers with
+# an en dash between, only a suffix tells a range of days from one of amounts ("10\u201312th").
 WRITTEN_DAY = re.compile(
     rf"{MONTH_NAME}{_BLANK}+(?P<day>\d{{1,2}})"
-    rf"(?=\s|\Z|[{PUNCTUATION}](?!\d))(?![^\S \t\n]\d{{3}}(?!\d))(?!{RATE_SIGN})"
+    rf"(?=\s|\Z|[{PUNCTUATION}](?!\d)|\u2014|\u2013\d{{1,2}}(?i:st|nd|rd|th)\b)"
+    rf"(?![^\S \t\n]\d{{3}}(?!\d))(?!{RATE_SIGN})"
     rf"(?!\u2013(?!{RANGE_END})[^\W\d_])"
 )
 # A number after a month name is a day only before a year of the 1900s or 2000s,
