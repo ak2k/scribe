@@ -448,3 +448,17 @@ def test_a_chunk_parts_no_amount_to_keep_it_with_a_month() -> None:
         turn = Turn(speaker="Speaker 1", text=text, start=0.0, end=1.0)
         pieces = [cut.text for chunk in chunk_turns([turn], max_words=size) for cut in chunk]
         assert not verify_numbers(text, "\n\n".join(pieces)).drifted, pieces
+
+
+def test_a_comma_put_before_an_amount_leaves_it_an_amount() -> None:
+    same = [
+        ("In May 10 euros covered the tenth loan.", "In May, 10 euros covered the 10th loan."),
+        ("In May 10 a.m. was the tenth call.", "In May, 10 a.m. was the 10th call."),
+        # The word after the day is dropped here, and no plain 2 stands before it.
+        ("On October 2 so we met for a second.", "On October 2, we met."),
+    ]
+    assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=1)] * len(same)
+    assert [verify_numbers(*pair[::-1]).drifted for pair in same] == [False] * len(same)
+    # An ordinal nobody said is still added beside the same edit.
+    said = "In May 10 euros covered the loan."
+    assert verify_numbers(said, "In May, 10 euros covered the 10th loan.").added == ["10"]

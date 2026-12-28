@@ -167,6 +167,7 @@ _ORDINAL_IN_DIGITS = re.compile(
     rf"(?![.,:]\d)|{WRITTEN_DAY.pattern}"
 )
 _SUFFIX = re.compile(r"(?i:st|nd|rd|th)(?![^\W\d_])")
+_SHORT_NUMBER = re.compile(r"(?<![\w.,:/])\d{1,2}(?![^\W_]|[.,:]\d)")
 _DAY_IN_WORDS = dict(enumerate(ORDINAL_WORDS.values(), 1))
 # `_fold_amount` puts this after a price that is one word. A noncharacter, which is
 # no letter, digit or blank; `spoken_values` takes it out of the text it is given.
@@ -1262,6 +1263,18 @@ def _in_digits(text: str, next_word: re.Pattern[str]) -> list[_Ordinal]:
     return ordinals
 
 
+def _plain_places(
+    text: str, ordinals: list[_Ordinal], next_word: re.Pattern[str]
+) -> set[tuple[str, str]]:
+    """The value and the next word of each number to 99 that is no ordinal, as `places` has them."""
+    starts = {ordinal.start for ordinal in ordinals}
+    return {
+        (words, _next_word(text, found.end(), next_word))
+        for found in _SHORT_NUMBER.finditer(text)
+        if found.start() not in starts and (words := _DAY_IN_WORDS.get(int(found[0])))
+    }
+
+
 def _split(ordinals: list[_Ordinal]) -> tuple[list[_Ordinal], list[_Ordinal]]:
     """The ordinals that end no longer one, and those that may, right after a "one"."""
     whole = [ordinal for ordinal in ordinals if not ordinal.longer]
@@ -1296,15 +1309,20 @@ def _ordinals_in_words(text: str, other: str, *, spoken: bool) -> str:
     told, unchanged = places(whole) - places(kept), places(others)
     amounts -= set(told)
     amounts -= set(places(ordinal for ordinal in others if ordinal.marked))
+    # Cleanup can also put a comma between the month and the amount ("In May, 10 euros").
+    others_amounts = amounts | _plain_places(text, digits, ours)
 
     def is_day(ordinal: _Ordinal) -> bool:
         return ordinal.marked or (ordinal.words, ordinal.after) not in amounts
+
+    def is_others_day(ordinal: _Ordinal) -> bool:
+        return ordinal.marked or (ordinal.words, ordinal.after) not in others_amounts
 
     counted = count(ones) & count(ordinal for ordinal in digits if ordinal.after_one)
     # Cleanup can make a kept ordinal the end of a longer one ("a tenth" as "one tenth"), so
     # the words also have to be fewer with those ends counted.
     due = (count(whole) + counted - count(_split(kept)[0])) & (count(said) - count(kept))
-    due &= count(filter(is_day, digits)) - count(filter(is_day, others))
+    due &= count(filter(is_day, digits)) - count(filter(is_others_day, others))
 
     def rank(ordinal: _Ordinal) -> tuple[bool, bool]:
         place = (ordinal.words, ordinal.after)
