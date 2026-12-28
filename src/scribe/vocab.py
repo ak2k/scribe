@@ -248,7 +248,8 @@ def _alias(run: str, heard: Mapping[str, Sequence[tuple[str, str, Alias]]]) -> s
     """Rewrite `run` by the first alias heard as it, keyed by lowercased core.
 
     A run no alias matches whole is tried again without its possessive "'s",
-    which is then put back as heard, unless the alias writes one of its own.
+    which is then put back as heard. One the alias writes itself is not doubled,
+    but takes the apostrophe that was heard.
     """
     lead, core, trail = _edges(run)
     # Whole first: an alias may itself hear a possessive.
@@ -260,9 +261,11 @@ def _alias(run: str, heard: Mapping[str, Sequence[tuple[str, str, Alias]]]) -> s
     rewritten = _first_alias(stem, *_edges(stem), heard)
     if rewritten is None:
         return None
-    # Lowercased, as an alias may write its possessive in capitals: "WENDY'S".
-    if _POSSESSIVE.search(_edges(rewritten)[1].lower()):
-        return rewritten + trail
+    own_lead, own, own_trail = _edges(rewritten)
+    # Lowercased, as an alias may write its possessive in capitals: "WENDY'S". Sliced
+    # from the end, as lowercasing can change the length of what comes before.
+    if _POSSESSIVE.search(own.lower()):
+        return own_lead + own[:-2] + core[possessive.start()] + own[-1] + own_trail + trail
     return rewritten + possessive[0] + trail
 
 

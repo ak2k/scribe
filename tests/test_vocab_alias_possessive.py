@@ -64,10 +64,36 @@ def test_an_alias_written_with_a_possessive_gains_no_second_one() -> None:
 
     # Already as the alias writes it, so there is no edit to report.
     assert deliver(["at", "McDonald's."], vocab) == (["at", "McDonald's."], [])
-    # The name comes back as written, whichever apostrophe was heard.
-    assert deliver(["mcdonald\u2019s,"], vocab)[0] == ["McDonald's,"]
-    assert deliver(["trader", "joe's"], vocab)[0] == ["Trader", "Joe\u2019s"]
+    # Otherwise the name comes back as the alias writes it.
+    assert deliver(["mcdonald's,"], vocab)[0] == ["McDonald's,"]
+    assert deliver(["trader", "joe\u2019s"], vocab)[0] == ["Trader", "Joe\u2019s"]
     assert deliver(["arby's!"], vocab)[0] == ["(Arby's)!"]
     assert deliver(["wendy's"], vocab)[0] == ["WENDY'S"]
     # One inside the written side does not end it.
     assert deliver(["joe's"], vocab)[0] == ["Joe's", "Diner's"]
+
+
+def test_a_possessive_the_alias_writes_takes_the_apostrophe_heard() -> None:
+    for heard, other in (("'", "\u2019"), ("\u2019", "'")):
+        vocab = Vocab(
+            terms=(),
+            aliases=(
+                Alias(heard="mcdonald", written=f"McDonald{other}s"),
+                Alias(heard="arby", written=f"(Arby{other}s)"),
+                Alias(heard="wendy", written=f"WENDY{other}S"),
+                Alias(heard="o'brien", written=f"Pat O{other}Brien{other}s"),
+                Alias(heard="ipek", written=f"\u0130pek{other}s"),
+            ),
+        )
+
+        # Already right but for the apostrophe, which is the speaker's: no edit to report.
+        name = ["at", f"McDonald{heard}s,"]
+        assert deliver(name, vocab) == (name, [])
+        # Everything else is as the alias writes it: punctuation, capitals, an earlier apostrophe.
+        assert deliver([f"arby{heard}s!"], vocab)[0] == [f"(Arby{heard}s)!"]
+        assert deliver([f"wendy{heard}s"], vocab)[0] == [f"WENDY{heard}S"]
+        assert deliver([f"o'brien{heard}s"], vocab)[0] == ["Pat", f"O{other}Brien{heard}s"]
+        # Lowercasing this capital makes the word longer.
+        assert deliver([f"ipek{heard}s"], vocab)[0] == [f"\u0130pek{heard}s"]
+        # With no possessive heard, the alias's own apostrophe stands.
+        assert deliver(["mcdonald"], vocab)[0] == [f"McDonald{other}s"]
