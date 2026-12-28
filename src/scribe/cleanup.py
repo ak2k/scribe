@@ -29,6 +29,7 @@ from scribe.claude_cli import DEFAULT_MODEL, Completion
 from scribe.errors import InputValidationError
 from scribe.schema import Turn
 from scribe.spoken_numbers import (
+    CURRENCY_SIGNS,
     LONGER_ORDINAL,
     MEASURES,
     ORDINAL_WORDS,
@@ -157,8 +158,8 @@ _NUMERIC_TOKEN = re.compile(
 # An ordinal with its suffix ("10th") or a day after its month. An amount, a signed number
 # and the end of a time or of a longer number are none, whatever suffix they have.
 _ORDINAL_IN_DIGITS = re.compile(
-    rf"(?<![\d.,/$€£])(?<![$€£]\s)(?<!\d:)(?<!{_SIGN})\d{{1,2}}(?i:st|nd|rd|th)(?![^\W\d_])"
-    rf"|{WRITTEN_DAY.pattern}"
+    rf"(?<![\d.,/{CURRENCY_SIGNS}])(?<![{CURRENCY_SIGNS}]\s)(?<!\d:)(?<!{_SIGN})"
+    rf"\d{{1,2}}(?i:st|nd|rd|th)(?![^\W\d_])|{WRITTEN_DAY.pattern}"
 )
 _DAY_IN_WORDS = dict(enumerate(ORDINAL_WORDS.values(), 1))
 # `_fold_amount` puts this after a price that is one word. A noncharacter, which is

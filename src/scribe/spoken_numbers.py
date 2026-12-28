@@ -196,11 +196,22 @@ _MONTHS = frozenset(
         "december",
     }
 )
-# A day in digits after its month name. A capital tells the month from the verb "may", and a
-# percent, a time, a decimal, a grouped number or the size in a measure is no day.
+# For a character class: "$", the cent to yen signs and the block of currency symbols.
+CURRENCY_SIGNS = r"$\u00a2-\u00a5\u20a0-\u20cf"
+# What makes the number before it an amount or a time. "dollars" is missing: the number check
+# has put it in a sign before it looks for a day. A code can open an amount ("EUR 5").
+_AFTER_AMOUNT = (
+    r"euros?|pounds?|quid|cents?|pence|penn(?:y|ies)|yen|yuan|rupees?|francs?|pesos?"
+    r"|(?:eur|gbp|usd|cad|aud|chf|jpy|cny|inr)(?!\s?\d)|bps|basis\spoints?"
+    rf"|{'|'.join(sorted(_UNIT_WORDS))}|o['\u2018\u2019]?\s?clock|[ap]\.?m"
+)
+# A day in digits after its month name. A capital tells the month from the verb "may", and an
+# amount, a time, a decimal, a grouped number or the size in a measure is no day. A sign after
+# a blank can open an amount of its own too.
 WRITTEN_DAY = re.compile(
-    rf"\b(?:{'|'.join(month.title() for month in sorted(_MONTHS))}) "
-    r"(?P<day>\d{1,2})(?![^\W_]|[-\u2010\u2011]|\s?%|[:.,]\d)"
+    rf"\b(?:{'|'.join(month.title() for month in sorted(_MONTHS))}) (?P<day>\d{{1,2}})"
+    rf"(?![^\W_]|[-\u2010\u2011{CURRENCY_SIGNS}]|\s?%|[:.,]\d|\s[{CURRENCY_SIGNS}](?!\s?\d)"
+    rf"|\s(?i:{_AFTER_AMOUNT})\b)"
 )
 # A number after a month name is a day only before a year of the 1900s or 2000s,
 # so a run of small numbers after the verb "may" or "march" stays a clock time.
