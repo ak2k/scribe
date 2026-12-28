@@ -213,6 +213,7 @@ _NEXT_WORD = re.compile(
     rf"([ap]\.?{_SCALE_GAP}m\b|(?:[^\W\d_]\.)+[^\W\d_]\b|[^\s{PUNCTUATION}\u2010\u2011-]*)",
     re.IGNORECASE,
 )
+_ONE_LAST = re.compile(rf"\bone{_SCALE_JOIN}\Z", re.IGNORECASE)
 _PHRASE_ENDS = re.compile(rf"[^\S\n]*(?:[{PUNCTUATION}\n]|-\s|\Z)")
 # A number after a measure word makes a reference of the two ("6, page 2 for details"),
 # unless that number is a percentage or itself the size of what follows ("3 day 2 person
@@ -1138,6 +1139,10 @@ class _Ordinal:
     # The word after it; None after digits that a suffix or the end of the phrase makes an
     # ordinal whatever comes next.
     after: str | None
+    # Whether it is the end of a longer ordinal in words ("one hundred and tenth").
+    longer: bool = False
+    # Whether "one" comes right before it: "one tenth" is 110th, or a count of one.
+    after_one: bool = False
 
 
 def _next_word(text: str, end: int) -> str:
@@ -1147,13 +1152,22 @@ def _next_word(text: str, end: int) -> str:
     return ORDINAL_WORDS.get(word, word).partition(" ")[0]
 
 
+def _is_after_one(text: str, start: int) -> bool:
+    return _ONE_LAST.search(text, max(0, start - 12), start) is not None
+
+
 def _in_words(text: str) -> list[_Ordinal]:
     ends = {longer.end() for longer in LONGER_ORDINAL.finditer(text)}
-    return [
-        _Ordinal((one[3] or f"{one[1]} {one[2]}").lower(), *one.span(), _next_word(text, one.end()))
-        for one in WORD_ORDINAL.finditer(text)
-        if one.start() not in ends
-    ]
+    ordinals: list[_Ordinal] = []
+    for found in WORD_ORDINAL.finditer(text):
+        start, end = found.span()
+        longer = start in ends
+        # "one sixty fifth" counts nothing, so only an ordinal of one word can follow a count.
+        after_one = bool(found[3]) and _is_after_one(text, start)
+        words = (found[3] or f"{found[1]} {found[2]}").lower()
+        after = _next_word(text, end)
+        ordinals.append(_Ordinal(words, start, end, after, longer=longer, after_one=after_one))
+    return ordinals
 
 
 def _is_priced(text: str, start: int) -> bool:
@@ -1174,8 +1188,22 @@ def _in_digits(text: str) -> list[_Ordinal]:
         after = _next_word(text, end)
         # A sign with no value of its own can belong to the day across a comma ("10,%").
         ended = _PHRASE_ENDS.match(text, end) and (not after or any(map(str.isalnum, after)))
-        ordinals.append(_Ordinal(words, start, end, None if not day or ended else after))
+        ordinals.append(
+            _Ordinal(
+                words,
+                start,
+                end,
+                None if not day or ended else after,
+                after_one=_is_after_one(text, start),
+            )
+        )
     return ordinals
+
+
+def _split(ordinals: list[_Ordinal]) -> tuple[list[_Ordinal], list[_Ordinal]]:
+    """The ordinals that end no longer one, and those that may, right after a "one"."""
+    whole = [ordinal for ordinal in ordinals if not ordinal.longer]
+    return whole, [ordinal for ordinal in ordinals if ordinal.longer and ordinal.after_one]
 
 
 def _ordinals_in_words(text: str, other: str) -> str:
@@ -1185,7 +1213,8 @@ def _ordinals_in_words(text: str, other: str) -> str:
     words only while `other` has more of it in words and fewer in digits: without the first
     limit an invented "10th" would go unreported, without the second a day `other` lost.
     Cleanup keeps the words and their order, so a day before a word that does not follow the
-    ordinal in `other` is an amount or a time ("May 10 euros", "May 10 people").
+    ordinal in `other` is an amount or a time ("May 10 euros", "May 10 people"). The end of a
+    longer ordinal is none of its own, but "one tenth" is where the digits keep its "one".
     """
     said, kept, digits = _in_words(other), _in_words(text), _in_digits(text)
 
@@ -1195,13 +1224,17 @@ def _ordinals_in_words(text: str, other: str) -> str:
     def count(ordinals: Iterable[_Ordinal]) -> Counter[str]:
         return Counter(ordinal.words for ordinal in ordinals)
 
-    in_place = places(said) - places(kept)
+    whole, ones = _split(said)
+    in_place = places((*whole, *ones)) - places(kept)
     amounts = {place for place in places(digits) if place[1] is not None} - set(in_place)
 
     def is_day(ordinal: _Ordinal) -> bool:
         return (ordinal.words, ordinal.after) not in amounts
 
-    due = count(said) - count(kept)
+    counted = count(ones) & count(ordinal for ordinal in digits if ordinal.after_one)
+    # Cleanup can make a kept ordinal the end of a longer one ("a tenth" as "one tenth"), so
+    # the words also have to be fewer with those ends counted.
+    due = (count(whole) + counted - count(_split(kept)[0])) & (count(said) - count(kept))
     due &= count(filter(is_day, digits)) - count(filter(is_day, _in_digits(other)))
     pieces, start = list[str](), 0
     for ordinal in filter(is_day, digits):

@@ -202,3 +202,19 @@ def test_a_number_with_any_currency_sign_is_no_ordinal() -> None:
     _reports("10", [f"We plan for the {sign}10th" for sign in signs])
     _reports("10", [f"We plan for the {sign}{blank}10th" for sign in signs for blank in " \u00a0"])
     _reports("10", [f"We plan for May 10{blank}{sign}" for sign in signs for blank in ("", " ")])
+
+
+def test_one_before_an_ordinal_counts_where_the_digits_keep_it() -> None:
+    same = [
+        ("We hired one tenth-grade teacher", "We hired one 10th-grade teacher"),
+        ("We read one nineteenth century novel", "We read one 19th century novel"),
+    ]
+    assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
+    assert [verify_numbers(*pair[::-1]) for pair in same] == [NumberDiff(checked=0)] * len(same)
+    # An ordinal that both texts have in words covers no other one, and "one tenth" can be 110th.
+    _reports(
+        "10",
+        ["We hired one tenth-grade teacher and a 10th-grade aide"],
+        "We hired a tenth-grade teacher and an aide",
+    )
+    _reports("10", ["the 10th loan"], "the one tenth loan")
