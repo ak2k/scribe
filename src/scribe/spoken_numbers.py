@@ -203,7 +203,7 @@ CURRENCY_SIGNS = r"$\u00a2-\u00a5\u20a0-\u20cf"
 _AFTER_AMOUNT = (
     r"euros?|pounds?|quid|cents?|pence|penn(?:y|ies)|yen|yuan|rupees?|francs?|pesos?"
     r"|(?:eur|gbp|usd|cad|aud|chf|jpy|cny|inr)(?!\s?\d)|bps|basis\spoints?"
-    rf"|{'|'.join(sorted(_UNIT_WORDS))}|o['\u2018\u2019]?\s?clock|[ap]\.?m"
+    r"|o['\u2018\u2019]?\s?clock|[ap]\.?m"
 )
 # A day in digits after its month name. A capital tells the month from the verb "may", and an
 # amount, a time, a decimal, a grouped number or the size in a measure is no day. A sign after
@@ -268,11 +268,12 @@ _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 _DASHLESS_JOIN = re.compile(rf"{_BLANK}+|{_HYPHEN.pattern}")
 # What makes the ordinal after it the end of a longer one that `digitize` leaves in words:
 # "one hundred and tenth", "one sixty-fifth", "one oh first". A "hundred" that sizes a
-# quantifier and the "one" of "one third-party loan" do not.
+# quantifier, the "one" of "one third-party loan" and an "oh" after no number do not.
 LONGER_ORDINAL = re.compile(
     rf"\b(?:(?:{'|'.join(_TENS)}|{''.join(rf'(?<!{word} )' for word in sorted(_QUANTIFIERS))}"
     rf"(?:hundred|{'|'.join(_SCALES)}))(?:{_JOIN.pattern})(?:and(?:{_JOIN.pattern}))?"
-    rf"|one(?:{_JOIN.pattern})(?!(?:{'|'.join(_ORDINAL_TO_19[:9])})\b)|oh(?:{_JOIN.pattern}))",
+    rf"|(?:one|\d+)(?:{_JOIN.pattern})oh(?:{_JOIN.pattern})"
+    rf"|one(?:{_JOIN.pattern})(?!(?:{'|'.join(_ORDINAL_TO_19[:9])})\b))",
     re.ASCII | re.IGNORECASE,
 )
 # The worth of a bill or a coin, after its count.

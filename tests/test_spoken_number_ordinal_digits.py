@@ -94,11 +94,13 @@ def test_the_end_of_a_longer_ordinal_is_not_the_ordinal_in_digits() -> None:
         ("the twenty tenth loan", "the 10th loan"): "10",
         ("the one sixty fifth wing", "the 65th wing"): "65",
         ("the one oh first wing", "the 1st wing"): "1",
+        ("the two oh first wing", "the 1st wing"): "1",
     }
-    # A "hundred" that sizes a quantifier and a "one" that counts are no part of an ordinal.
+    # A "hundred" that sizes a quantifier, a "one" that counts and an "oh" that is no zero.
     same = [
         ("a few hundred third-party loans", "a few hundred 3rd-party loans"),
         ("one third-party loan", "one 3rd-party loan"),
+        ("oh first we signed", "oh 1st we signed"),
     ]
 
     assert [verify_numbers(*pair).added for pair in changed] == [[at] for at in changed.values()]
@@ -124,15 +126,15 @@ def test_an_amount_or_a_time_after_a_month_is_no_day() -> None:
         "May 10 o\u2019clock",
         "May 10 a.m.",
         "May 10 PM",
-        "May 10 minutes",
         "the \u00a510th",
         "the \u00a5 10th",
     ]
-    # An amount of its own after the day, and a word that only begins like a unit.
+    # An amount of its own after the day, a word that only begins like a unit, and a noun.
     same = [
         ("October tenth five million dollars", "October 10 $5 million"),
         ("October tenth EUR 5 million", "October 10 EUR 5 million"),
         ("October tenth central bank rate", "October 10 central bank rate"),
+        ("the October tenth minutes", "the October 10 minutes"),
     ]
 
     assert [verify_numbers("the tenth", at).added for at in amounts] == [["10"]] * len(amounts)
