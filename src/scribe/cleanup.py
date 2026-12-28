@@ -32,6 +32,7 @@ from scribe.schema import Turn
 from scribe.spoken_numbers import (
     LONGER_ORDINAL,
     MEASURES,
+    MONTH_NAME,
     ORDINAL_WORDS,
     PUNCTUATION,
     WORD_ORDINAL,
@@ -218,6 +219,7 @@ _NEXT_WORD = re.compile(
     re.IGNORECASE,
 )
 _ONE_LAST = re.compile(rf"\bone{_SCALE_JOIN}\Z", re.IGNORECASE)
+_MONTH_LAST = re.compile(rf"{MONTH_NAME}\Z")
 _PHRASE_ENDS = re.compile(rf"[^\S\n]*(?:[{PUNCTUATION}\n]|-\s|\Z)")
 # A number after a measure word makes a reference of the two ("6, page 2 for details"),
 # unless that number is a percentage or itself the size of what follows ("3 day 2 person
@@ -535,6 +537,10 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
             words[stop - 1].end(),
         )
         whole, before, after = text[first:last], text[first:left], text[right:last]
+        rest = digitize(after)
+        # The number check reads a day only beside its month.
+        if (rest[:1].isdigit() or WORD_ORDINAL.match(rest)) and _MONTH_LAST.search(before):
+            return False
         # A false start reads as a value of its own: the number check takes it
         # as said on either side of a cut, and a cut after it lets the value it
         # starts fit a piece whole.
@@ -547,7 +553,7 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
             )
             if spoken != head + tail:
                 return False
-        return digitize(whole) == digitize(before) + text[left:right] + digitize(after)
+        return digitize(whole) == digitize(before) + text[left:right] + rest
 
     def beyond(stop: int) -> int:
         return min(stop + _NUMBER_WINDOW, len(words))

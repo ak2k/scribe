@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from scribe.cleanup import NumberDiff, verify_numbers
+from scribe.cleanup import NumberDiff, chunk_turns, verify_numbers
+from scribe.schema import Turn
 
 
 def test_an_ordinal_written_in_digits_is_the_one_said_in_words() -> None:
@@ -248,3 +249,18 @@ def test_a_month_and_its_day_can_have_any_one_line_blank_between() -> None:
     ]
     assert [verify_numbers(*pair).drifted for pair in same] == [False] * len(same)
     _reports("10", ["We met in May\n\n10 of us"], "We met in May\n\ntenth of us")
+
+
+def test_a_chunk_keeps_a_day_with_its_month() -> None:
+    texts = {
+        "We meet on October tenth for lunch.": ("tenth", "10"),
+        "We meet on October 10 for lunch.": ("10", "tenth"),
+        "We may meet October twenty first for lunch.": ("twenty first", "21"),
+        "We meet on October ten for the tenth lunch.": ("tenth", "10th"),
+    }
+    for text, (said, written) in texts.items():
+        turn = Turn(speaker="Speaker 1", text=text, start=0.0, end=1.0)
+        for size in range(3, 9):
+            pieces = [cut.text for chunk in chunk_turns([turn], max_words=size) for cut in chunk]
+            cleaned = "\n\n".join(piece.replace(said, written) for piece in pieces)
+            assert not verify_numbers(text, cleaned).drifted, pieces

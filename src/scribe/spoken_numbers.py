@@ -196,17 +196,18 @@ _MONTHS = frozenset(
         "december",
     }
 )
+# Title case tells a month from the verbs "may" and "march".
+MONTH_NAME = rf"\b(?:{'|'.join(month.title() for month in sorted(_MONTHS))})"
 # A space is a tab or any Unicode space separator, no-break ones included.
 _BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 # For a character class: what can end a phrase or stand between two words of one.
 PUNCTUATION = r".,;:!?()\[\]'\"*_\u2013\u2014\u2018\u2019\u201c\u201d\u2026"
-# A day in digits after its month name. A capital tells the month from the verb "may", and an
-# amount, a time, a decimal, a grouped number or the size in a measure is no day: only a blank
-# or the punctuation of a phrase ends one. A unit after a blank is not looked for here: the
-# number check compares the word there with the other text.
-# A blank that is no plain space can group digits ("10\\u202f500").
+# A day in digits after its month name. An amount, a time, a decimal, a grouped number or the
+# size in a measure is no day: only a blank or the punctuation of a phrase ends one. A unit after
+# a blank is not looked for here: the number check compares the word there with the other text.
+# A blank that is no plain space can group digits ("10\u202f500").
 WRITTEN_DAY = re.compile(
-    rf"\b(?:{'|'.join(month.title() for month in sorted(_MONTHS))}){_BLANK}+(?P<day>\d{{1,2}})"
+    rf"{MONTH_NAME}{_BLANK}+(?P<day>\d{{1,2}})"
     rf"(?=\s|\Z|[{PUNCTUATION}](?!\d))(?![^\S \t\n]\d{{3}}(?!\d))"
 )
 # A number after a month name is a day only before a year of the 1900s or 2000s,
