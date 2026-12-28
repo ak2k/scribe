@@ -71,3 +71,15 @@ def test_a_percent_amount_or_time_is_no_ordinal() -> None:
     }
 
     assert [verify_numbers(*pair).added for pair in added] == [[value] for value in added.values()]
+
+
+def test_digits_that_are_no_ordinal_said_in_words_are_still_added() -> None:
+    added = {
+        ("the tenth loan", "the 10th loan and the 10th fee"): "10",
+        ("the tenth", "the 5,10th"): "510",
+        ("the tenth", "May 100"): "100",
+        ("the tenth", "May 10am"): "10",
+        ("the tenth", "LeMay 10"): "10",
+    }
+
+    assert [verify_numbers(*pair).added for pair in added] == [[value] for value in added.values()]
