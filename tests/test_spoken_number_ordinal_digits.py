@@ -268,6 +268,7 @@ def test_a_decimal_scaled_to_a_small_number_is_no_day() -> None:
     assert spoken_values("5\ufdd15") != "55"
     assert verify_numbers("0.01K, 10 loans", "10 loans") == NumberDiff(checked=1)
     assert verify_numbers("0.1 hundred percent", "10%") == NumberDiff(checked=1)
+    assert verify_numbers("0.01K-dollar minus 5", "$10 minus 5") == NumberDiff(checked=2)
 
 
 def test_a_month_and_its_day_can_have_any_one_line_blank_between() -> None:
