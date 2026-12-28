@@ -163,6 +163,7 @@ _ORDINAL_IN_DIGITS = re.compile(
     rf"(?<![\d.,/])(?<!\d:)(?<!{_SIGN})"
     rf"\d{{1,2}}(?i:st|nd|rd|th)(?![^\W\d_])|{WRITTEN_DAY.pattern}"
 )
+_SUFFIX = re.compile(r"(?i:st|nd|rd|th)(?![^\W\d_])")
 _DAY_IN_WORDS = dict(enumerate(ORDINAL_WORDS.values(), 1))
 # `_fold_amount` puts this after a price that is one word. A noncharacter, which is
 # no letter, digit or blank; `spoken_values` takes it out of the text it is given.
@@ -961,6 +962,12 @@ class _Number:
     repeats: bool
 
 
+def _is_suffixed(digits: str, number: re.Match[str]) -> bool:
+    """Whether the number is an ordinal from 1st to 99th in digits."""
+    suffix = _SUFFIX.match(digits, number.end())
+    return suffix is not None and f"{number[0]}{suffix[0]}".lower() in ORDINAL_WORDS
+
+
 # One comparison reads each of its two texts many times.
 @lru_cache(maxsize=2)
 def _numbers(digits: str) -> tuple[_Number, ...]:
@@ -971,6 +978,8 @@ def _numbers(digits: str) -> tuple[_Number, ...]:
             bool(numbers)
             and numbers[-1].value == value
             and _STUTTER_GAP.fullmatch(digits, numbers[-1].end, match.start()) is not None
+            # The first number counts the second ("3 3rd-party loans").
+            and not _is_suffixed(digits, match)
         )
         numbers.append(_Number(value, match.start(), match.end(), repeats))
     return tuple(numbers)
@@ -1241,6 +1250,8 @@ def _ordinals_in_words(text: str, other: str) -> str:
     Cleanup keeps the words and their order, so a day before a word that does not follow the
     ordinal in `other` is an amount or a time ("May 10 euros", "May 10 people"). The end of a
     longer ordinal is none of its own, but "one tenth" is where the digits keep its "one".
+    Of equal ordinals the first to go in words is one before the same word as in `other`, and the
+    last is one that `other` has in digits: a stutter after it ("May 10, 10 people") still folds.
     """
     said, kept = _in_words(other), _in_words(text)
     digits, others = _in_digits(text), _in_digits(other)
@@ -1253,7 +1264,8 @@ def _ordinals_in_words(text: str, other: str) -> str:
 
     whole, ones = _split(said)
     amounts = set(places(ordinal for ordinal in digits if not ordinal.marked))
-    amounts -= set(places(whole) - places(kept))
+    told, unchanged = places(whole) - places(kept), places(others)
+    amounts -= set(told)
     amounts -= set(places(ordinal for ordinal in others if ordinal.marked))
 
     def is_day(ordinal: _Ordinal) -> bool:
@@ -1264,12 +1276,20 @@ def _ordinals_in_words(text: str, other: str) -> str:
     # the words also have to be fewer with those ends counted.
     due = (count(whole) + counted - count(_split(kept)[0])) & (count(said) - count(kept))
     due &= count(filter(is_day, digits)) - count(filter(is_day, others))
-    pieces, start = list[str](), 0
-    for ordinal in filter(is_day, digits):
+
+    def rank(ordinal: _Ordinal) -> tuple[bool, bool]:
+        place = (ordinal.words, ordinal.after)
+        return place not in told, place in unchanged
+
+    chosen: list[_Ordinal] = []
+    for ordinal in sorted(filter(is_day, digits), key=rank):
         if due[ordinal.words]:
             due[ordinal.words] -= 1
-            pieces += (text[start : ordinal.start], ordinal.words)
-            start = ordinal.end
+            chosen.append(ordinal)
+    pieces, start = list[str](), 0
+    for ordinal in sorted(chosen, key=lambda ordinal: ordinal.start):
+        pieces += (text[start : ordinal.start], ordinal.words)
+        start = ordinal.end
     return "".join((*pieces, text[start:])).replace(_SCALED, "")
 
 

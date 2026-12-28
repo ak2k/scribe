@@ -374,6 +374,7 @@ A number after a month that has no suffix and does not end its phrase is such an
 ordinal only when the same word follows both: "May 10 euros" is no "May tenth".
 A number said twice running counts once, as a stutter, unless the second is the
 size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 there.
+A count right before an equal ordinal, as in "3 3rd-party loans", is no stutter either.
 The measures the check knows are day, week, month, year, page, mile and foot: in "ten
 ten-minute calls" the repeat still counts once.
 Exit 2 is a bad input or a backend failure. `--max-budget-usd` is the ceiling for ONE

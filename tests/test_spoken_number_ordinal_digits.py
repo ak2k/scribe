@@ -330,3 +330,23 @@ def test_a_quote_mark_after_a_day_does_not_end_its_phrase() -> None:
     ]
     assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
     assert [verify_numbers(*pair[::-1]).missing for pair in same] == [[]] * len(same)
+
+
+def test_a_count_before_an_equal_ordinal_is_no_stutter_of_it() -> None:
+    said, written = "we hired third-party auditors", "we hired three 3rd-party auditors"
+    # The date is the same in both texts, and its place does not matter.
+    pairs = [
+        (f"On May 3, {said}", f"On May 3, {written}"),
+        (f"{said} on May 3", f"{written} on May 3"),
+    ]
+    assert [verify_numbers(*pair).added for pair in pairs] == [["3"]] * len(pairs)
+    assert [verify_numbers(*pair[::-1]).reduced for pair in pairs] == [["3"]] * len(pairs)
+    assert verify_numbers("ten tenth graders", "10 10th graders") == NumberDiff(checked=1)
+
+
+def test_the_ordinal_put_in_words_is_the_one_before_the_same_word() -> None:
+    # "10, 10" reads as a stutter in both texts, so its first number has to stay in digits.
+    said = "On May 10, 10 people came to the tenth call"
+    written = "On May 10, 10 people came to the 10th call"
+    assert verify_numbers(said, written) == NumberDiff(checked=1)
+    assert verify_numbers(written, said) == NumberDiff(checked=1)
