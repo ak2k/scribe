@@ -60,3 +60,14 @@ def test_the_readme_says_an_ordinal_in_digits_is_no_difference() -> None:
         "An ordinal from 1st to 99th that one side has in words and the other in digits, "
         'as "tenth" and "10th" or "October tenth" and "October 10", is no difference.'
     ) in text
+
+
+def test_a_percent_amount_or_time_is_no_ordinal() -> None:
+    # A copy-edit can write a no-break space before "%" or after a currency sign.
+    added = {
+        ("the tenth", "May 10\u00a0%"): "10",
+        ("the tenth", "the $\u00a010th"): "10",
+        ("the tenth", "at 10:10th"): "10:10",
+    }
+
+    assert [verify_numbers(*pair).added for pair in added] == [[value] for value in added.values()]

@@ -154,9 +154,9 @@ _NUMERIC_TOKEN = re.compile(
     rf"\d{{1,2}}:\d{{2}}|{_SIGN}?(?:{_CURRENCY})?\d[\d,]*(?:\.\d+)?(?: ?%)?"
 )
 # An ordinal with its suffix ("10th") or a day after its month. An amount, a signed number
-# and the end of a longer number are none, whatever suffix they have.
+# and the end of a time or of a longer number are none, whatever suffix they have.
 _ORDINAL_IN_DIGITS = re.compile(
-    rf"(?<![\d.,/$€£])(?<![$€£] )(?<!{_SIGN})\d{{1,2}}(?i:st|nd|rd|th)(?![^\W\d_])"
+    rf"(?<![\d.,/$€£])(?<![$€£]\s)(?<!\d:)(?<!{_SIGN})\d{{1,2}}(?i:st|nd|rd|th)(?![^\W\d_])"
     rf"|{WRITTEN_DAY.pattern}"
 )
 _DAY_IN_WORDS = dict(enumerate(ORDINAL_WORDS.values(), 1))

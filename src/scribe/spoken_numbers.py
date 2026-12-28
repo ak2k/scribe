@@ -200,7 +200,7 @@ _MONTHS = frozenset(
 # percent, a time, a decimal, a grouped number or the size in a measure is no day.
 WRITTEN_DAY = re.compile(
     rf"\b(?:{'|'.join(month.title() for month in sorted(_MONTHS))}) "
-    r"(?P<day>\d{1,2})(?![^\W_]|[-\u2010\u2011]| ?%|[:.,]\d)"
+    r"(?P<day>\d{1,2})(?![^\W_]|[-\u2010\u2011]|\s?%|[:.,]\d)"
 )
 # A number after a month name is a day only before a year of the 1900s or 2000s,
 # so a run of small numbers after the verb "may" or "march" stays a clock time.
