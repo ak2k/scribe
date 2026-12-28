@@ -212,10 +212,12 @@ _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 _FILLER = r"(?:um|uh|er|like|you know|I mean)"
 _FILLERS = rf"(?:[ \t,]+{_FILLER})+[ \t,]+"
 # The word after an ordinal, across all that cleanup can add or drop between the two. "p. m."
-# and "U.S." are one word each, and a hyphen or an apostrophe ends one.
+# and "U.S." are one word each, and a hyphen or an apostrophe ends one. A stutter is the start of
+# the word after its hyphen ("w- we").
 _NEXT_WORD = re.compile(
-    rf"(?:[\s{PUNCTUATION}]|-(?=\s)|(?:{_FILLER}|(?:sort|kind) of)\b)*+"
-    rf"([ap]\.?{_SCALE_GAP}m\b|(?:[^\W\d_]\.)+[^\W\d_]\b|[^\s{PUNCTUATION}\u2010\u2011-]*)",
+    rf"(?:[\s{PUNCTUATION}]|-(?=\s)|(?P<cut>[^\W\d_]+)[-\u2010\u2011]\s*(?=(?P=cut))"
+    rf"|(?:{_FILLER}|(?:sort|kind) of)\b)*+"
+    rf"(?P<word>[ap]\.?{_SCALE_GAP}m\b|(?:[^\W\d_]\.)+[^\W\d_]\b|[^\s{PUNCTUATION}\u2010\u2011-]*)",
     re.IGNORECASE,
 )
 _ONE_LAST = re.compile(rf"\bone{_SCALE_JOIN}\Z", re.IGNORECASE)
@@ -1166,7 +1168,7 @@ class _Ordinal:
 
 def _next_word(text: str, end: int) -> str:
     found = _NEXT_WORD.match(text, end)
-    word = re.sub(r"[.\s]", "", found[1]).lower() if found else ""
+    word = re.sub(r"[.\s]", "", found["word"]).lower() if found else ""
     # "3rd" and "third" follow alike.
     return ORDINAL_WORDS.get(word, word).partition(" ")[0]
 

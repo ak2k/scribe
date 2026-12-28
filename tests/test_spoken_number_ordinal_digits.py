@@ -299,3 +299,17 @@ def test_a_chunk_keeps_a_day_with_its_month() -> None:
             pieces = [cut.text for chunk in chunk_turns([turn], max_words=size) for cut in chunk]
             cleaned = "\n\n".join(piece.replace(said, written) for piece in pieces)
             assert not verify_numbers(text, cleaned).drifted, pieces
+
+
+def test_a_word_cut_off_and_said_again_after_a_day_is_a_stutter() -> None:
+    same = [
+        ("On October tenth w- we met", "On October 10 we met"),
+        ("On October tenth W-we met", "On October 10 we met"),
+        ("On October tenth th\u2011the, uh, th- the board met", "On October 10 the board met"),
+        ("On October tenth we met", "On October 10 w- we met"),
+    ]
+    assert [verify_numbers(*pair).added for pair in same] == [[]] * len(same)
+    assert [verify_numbers(*pair[::-1]).missing for pair in same] == [[]] * len(same)
+    # A unit is no start of the word after it, and one with no hyphen is no cut-off word.
+    amounts = ["On May 10 m- people left", "On May 10 p people left"]
+    _reports("10", amounts, "On May tenth people left")
