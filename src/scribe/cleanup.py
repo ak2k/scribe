@@ -36,6 +36,7 @@ from scribe.spoken_numbers import (
     ORDINAL_WORDS,
     PUNCTUATION,
     RANGE_END,
+    RATE_SIGN,
     WORD_ORDINAL,
     WRITTEN_DAY,
     digitize,
@@ -158,11 +159,12 @@ _CURRENCY = r"(?:(?<![A-Za-z])[A-Z]{1,2}(?=\$))?[$€£] ?"
 _NUMERIC_TOKEN = re.compile(
     rf"\d{{1,2}}:\d{{2}}|{_SIGN}?(?:{_CURRENCY})?\d[\d,]*(?:\.\d+)?(?: ?%)?"
 )
-# An ordinal with its suffix ("10th") or a day after its month. A signed number and the end
-# of a time or of a longer number are none, whatever suffix they have.
+# An ordinal with its suffix ("10th") or a day after its month. A signed number, a number with a
+# unit sign and a part of a time or of a longer number are none, whatever suffix they have.
 _ORDINAL_IN_DIGITS = re.compile(
     rf"(?<![\d.,/])(?<!\d:)(?<!{_SIGN})"
-    rf"\d{{1,2}}(?i:st|nd|rd|th)(?![^\W\d_])|{WRITTEN_DAY.pattern}"
+    rf"\d{{1,2}}(?i:st|nd|rd|th)(?=[\s{PUNCTUATION}/&+\u2010\u2011-]|\Z)(?!{RATE_SIGN})"
+    rf"(?![.,:]\d)|{WRITTEN_DAY.pattern}"
 )
 _SUFFIX = re.compile(r"(?i:st|nd|rd|th)(?![^\W\d_])")
 _DAY_IN_WORDS = dict(enumerate(ORDINAL_WORDS.values(), 1))

@@ -401,3 +401,35 @@ def test_a_number_that_a_dash_joins_to_a_word_is_no_day() -> None:
     ]
     assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
     assert [verify_numbers(*pair[::-1]) for pair in same] == [NumberDiff(checked=0)] * len(same)
+
+
+def test_a_suffix_before_a_sign_or_more_digits_makes_no_ordinal() -> None:
+    signs = [
+        "%",
+        " %",
+        ", %",
+        "\u2030",
+        " \u2030",
+        "$",
+        " $",
+        "\u20ac",
+        " \u20ac",
+        "\u00b0",
+        "\u2033",
+    ]
+    _reports("10", [f"We plan for the 10th{sign}" for sign in signs], "We plan for the tenth")
+    # The digits after it are the end of a decimal, a time or a grouped number.
+    for tail in (".5", ":30", ",000"):
+        said, written = f"the tenth and {tail[1:]}", f"the 10th{tail}"
+        assert verify_numbers(said, written).added == ["10"], written
+        assert verify_numbers(written, said).missing == ["10"], written
+    same = [
+        ("the tenth-grade class", "the 10th-grade class"),
+        ("the tenth/eleventh grade", "the 10th/eleventh grade"),
+        ("the tenth, eleventh and twelfth", "the 10th, 11th & 12th"),
+        ("the tenth to twelfth", "the 10th\u201312th"),
+        ("the tenth's fee", "the 10th\u2019s fee"),
+        ("by the tenth. (Not the ninth)", "by the 10th. (Not the 9th)"),
+    ]
+    assert [verify_numbers(*pair) for pair in same] == [NumberDiff(checked=0)] * len(same)
+    assert verify_numbers("the tenth $5 fee", "the 10th $5 fee") == NumberDiff(checked=1)
