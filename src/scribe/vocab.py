@@ -248,38 +248,50 @@ def _alias(run: str, heard: Mapping[str, Sequence[tuple[str, str, Alias]]]) -> s
     """Rewrite `run` by the first alias heard as it, keyed by lowercased core.
 
     A run no alias matches whole is tried again without its possessive "'s",
-    which is then put back as heard. One the alias writes itself is not doubled,
-    but takes the apostrophe that was heard.
+    which is then put back as heard. One the alias writes itself is not doubled:
+    it takes the apostrophe that was heard, or is left out when punctuation parts
+    the one heard from the name.
     """
     lead, core, trail = _edges(run)
     # Whole first: an alias may itself hear a possessive.
-    whole = _first_alias(run, lead, core, trail, heard)
+    whole = _first_alias(lead, core, trail, heard)
+    if whole is not None:
+        return _wrap(run, whole.heard, whole.written)
     possessive = _POSSESSIVE.search(core)
-    if whole is not None or possessive is None:
-        return whole
-    stem = lead + core[: possessive.start()]
-    rewritten = _first_alias(stem, *_edges(stem), heard)
-    if rewritten is None:
+    if possessive is None:
         return None
-    own_lead, own, own_trail = _edges(rewritten)
+    stem = lead + core[: possessive.start()]
+    stem_edges = _edges(stem)
+    alias = _first_alias(*stem_edges, heard)
+    if alias is None:
+        return None
+    between = stem_edges[2].removeprefix(_edges(alias.heard)[2])
+    # The "'s" is in a later word than the name, so it is not the name's: 'herder ("'s")'.
+    if " " in between:
+        return None
+    written, mark = alias.written, possessive[0]
+    own_lead, own, own_trail = _edges(written)
     # Lowercased, as an alias may write its possessive in capitals: "WENDY'S". Sliced
     # from the end, as lowercasing can change the length of what comes before.
     if _POSSESSIVE.search(own.lower()):
-        return own_lead + own[:-2] + core[possessive.start()] + own[-1] + own_trail + trail
-    return rewritten + possessive[0] + trail
+        name = own_lead + own[:-2]
+        if between:
+            written = name + own_trail
+        else:
+            written, mark = name + mark[0] + own[-1] + own_trail, ""
+    return _wrap(stem, alias.heard, written) + mark + trail
 
 
 def _first_alias(
-    run: str,
     lead: str,
     core: str,
     trail: str,
     heard: Mapping[str, Sequence[tuple[str, str, Alias]]],
-) -> str | None:
-    """Rewrite `run`, already split by `_edges`, by the first alias its edges allow."""
+) -> Alias | None:
+    """Return the first alias heard as `core` whose own edge punctuation is there too."""
     for heard_lead, heard_trail, alias in heard.get(core.lower(), ()):
         if lead.endswith(heard_lead) and trail.startswith(heard_trail):
-            return _wrap(run, alias.heard, alias.written)
+            return alias
     return None
 
 

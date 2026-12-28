@@ -97,3 +97,28 @@ def test_a_possessive_the_alias_writes_takes_the_apostrophe_heard() -> None:
         assert deliver([f"ipek{heard}s"], vocab)[0] == [f"\u0130pek{heard}s"]
         # With no possessive heard, the alias's own apostrophe stands.
         assert deliver(["mcdonald"], vocab)[0] == [f"McDonald{other}s"]
+
+
+def test_a_possessive_quoted_apart_from_the_name_stays_where_it_was_heard() -> None:
+    vocab = Vocab(
+        terms=(),
+        aliases=(
+            Alias(heard="mcdonald", written="McDonald's"),
+            Alias(heard="herder", written="herdr"),
+            Alias(heard="c ++", written="C++"),
+        ),
+    )
+
+    # A word of its own is no part of the name before it.
+    for quoted in ("\u201c\u2019s\u201d", "('s)", '"\'s"', "-'s"):
+        for heard, written in (("mcdonald", "McDonald's"), ("herder", "herdr")):
+            assert deliver(["the", heard, quoted, "sign"], vocab) == (
+                ["the", written, quoted, "sign"],
+                [Edit(rule="alias", before=heard, after=written)],
+            )
+    # In the same word, the alias's own "'s" gives way to the one heard.
+    assert deliver(["mcdonald('s)"], vocab)[0] == ["McDonald('s)"]
+    assert deliver(['"mcdonald"\'s,'], vocab)[0] == ['"McDonald"\'s,']
+    assert deliver(['"herder"\'s'], vocab)[0] == ['"herdr"\'s']
+    # Punctuation the alias hears is part of the name, even as a word of its own.
+    assert deliver(["c", "++'s"], vocab)[0] == ["C++'s"]
