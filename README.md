@@ -88,10 +88,21 @@ with `--vote` or `--no-cross-check`, or where Parakeet cannot run, and
 `scribe disputes talk.transcript.json` writes `talk.disputes.md`: every spot
 the pick recorded, and every span the fill filled or could not repair, each
 with where it is, the reading the transcript holds and the engine that heard
-it, and the reading set aside and its engine. No recorded spot is left out;
-entries are ranked so the likeliest errors come first:
+it, and the reading set aside and its engine. It also lists every stretch of 3
+or more words only the reference recognizer (Parakeet) heard, with its time and
+words, where the transcript's pick recorded them; a transcript picked by an
+earlier scribe gets them when it is picked again. `scribe pick` refuses a
+transcript picked before, so give it the one from before that pick, with
+`--sides-from` the picked one to reuse its picks, or run `scribe transcribe`
+again. A stretch's words are counted as the pick counts them: fillers and
+repeats aside, a number written in words as one, a contraction as the words it
+stands for. A stretch where the transcript holds a filler is not listed, and
+words a later fill from the same reference put in are listed only with the
+fill; after more than one fill, so are the words any of them put in. No
+recorded spot is left out; entries are ranked so the likeliest errors come
+first:
 
-- A, words missing on one side: a reading 5 or more words shorter than the other as the pick counts them, fillers and repeats aside; a guarded or restored pick; a filled or unresolved span.
+- A, words missing on one side: a reading 5 or more words shorter than the other as the pick counts them, fillers and repeats aside; a guarded or restored pick; a filled or unresolved span; a stretch of 3 or more words only the reference heard.
 - B, the pick was unsure or gave no answer.
 - C, 4 or more words differ.
 - D, 1 to 3 words differ.
@@ -101,9 +112,10 @@ entries are ranked so the likeliest errors come first:
 `talk.disputes.clips/`, and each entry names its clip; it needs `ffmpeg`, and
 reads `--audio` or the source audio, which must match its recorded sha256.
 A failed cut leaves the clips directory and any earlier list as they were.
-Not listed: short stretches only one engine heard, unless the fill filled or
-flagged them, and words both got wrong the same way. Unlisted text is
-unverified. The command sends nothing over the network.
+Not listed: shorter stretches only one engine heard and stretches only the
+transcript's engine heard, unless the fill filled or flagged them, and words
+both got wrong the same way. Unlisted text is unverified. The command sends
+nothing over the network.
 
 `transcribe` writes this list itself, without clips, beside `--out`
 (`talk.disputes.md`) wherever its pick rewrites the transcript, and prints its
@@ -370,8 +382,13 @@ warning; alone it does not change the exit code, but beside a number cleanup
 added it reads as a changed number and exits 3. A number cleanup added with
 none missing or reduced (as "about half" cleaned to "about 50%") also exits 3,
 with a `new after cleanup` warning.
+An ordinal from 1st to 99th that one side has in words and the other in digits,
+as "tenth" and "10th" or "October tenth" and "October 10", is no difference.
+A number after a month that has no suffix and does not end its phrase is such an
+ordinal only when the same word follows both: "May 10 euros" is no "May tenth".
 A number said twice running counts once, as a stutter, unless the second is the
 size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 there.
+A count right before an equal ordinal, as in "3 3rd-party loans", is no stutter either.
 The measures the check knows are day, week, month, year, page, mile and foot: in "ten
 ten-minute calls" the repeat still counts once.
 Exit 2 is a bad input or a backend failure. `--max-budget-usd` is the ceiling for ONE

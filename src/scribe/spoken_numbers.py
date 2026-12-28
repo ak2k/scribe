@@ -196,22 +196,90 @@ _MONTHS = frozenset(
         "december",
     }
 )
+# Title case tells a month from the verbs "may" and "march".
+MONTH_NAME = rf"\b(?:{'|'.join(month.title() for month in sorted(_MONTHS))})"
+# A space is a tab or any Unicode space separator, no-break ones included.
+_BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
+# For a character class: what can end a phrase or stand between two words of one.
+PUNCTUATION = r".,;:!?()\[\]'\"*_\u2013\u2014\u2018\u2019\u201c\u201d\u2026"
+# What a dash after a day joins to it in a range ("May 10\u2013June 5").
+RANGE_END = rf"(?:{MONTH_NAME}|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)\b"
+# After a number: a sign that makes it a rate, across blanks and commas.
+RATE_SIGN = rf"(?:{_BLANK}|,)*+[%\u2030\u2031\u066a\ufe6a\uff05]"
+# A day in digits after its month name. An amount, a time, a decimal, a grouped number or the
+# size in a measure is no day: only a blank or the punctuation of a phrase ends one. A unit after
+# a blank is not looked for here: the number check compares the word there with the other text.
+# A blank that is no plain space can group digits ("10\u202f500"), and an en dash before any other
+# word than the end of a range is the hyphen of a size ("10\u2013year loans"). Of two numbers with
+# an en dash between, only a suffix tells a range of days from one of amounts ("10\u201312th").
+WRITTEN_DAY = re.compile(
+    rf"{MONTH_NAME}{_BLANK}+(?P<day>\d{{1,2}})"
+    rf"(?=\s|\Z|[{PUNCTUATION}](?!\d)|\u2014|\u2013\d{{1,2}}(?i:st|nd|rd|th)\b)"
+    rf"(?![^\S \t\n]\d{{3}}(?!\d))(?!{RATE_SIGN})"
+    rf"(?!\u2013(?!{RANGE_END})[^\W\d_])"
+)
 # A number after a month name is a day only before a year of the 1900s or 2000s,
 # so a run of small numbers after the verb "may" or "march" stays a clock time.
 _DATE_CENTURIES = frozenset({"nineteen", "twenty"})
 
+# fmt: off
+# `digitize` leaves ordinals as written, so "1st" and "first" would differ. The table runs through
+# "99th", where "21st" reads as the two words "twenty first".
+_ORDINAL_TO_19 = (
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
+    "eighteenth", "nineteenth",
+)
+_TENS_ORDINAL = (
+    "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth",
+    "ninetieth",
+)
+_TENS_CARDINAL = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd"}
+_FIRST_TENS = 2  # "20th" is the first ordinal written as tens and ones
+
+
+def _ordinal_row(number: int) -> tuple[str, str]:
+    tens, ones = divmod(number, 10)
+    suffix = "th" if tens == 1 else _ORDINAL_SUFFIX.get(ones, "th")
+    if tens < _FIRST_TENS:
+        words = _ORDINAL_TO_19[number - 1]
+    elif ones == 0:
+        words = _TENS_ORDINAL[tens - _FIRST_TENS]
+    else:
+        words = f"{_TENS_CARDINAL[tens - _FIRST_TENS]} {_ORDINAL_TO_19[ones - 1]}"
+    return f"{number}{suffix}", words
+
+
+ORDINAL_WORDS = dict(map(_ordinal_row, range(1, 100)))
+# fmt: on
+ORDINAL_DIGITS = {words: digits for digits, words in ORDINAL_WORDS.items()}
+WORD_ORDINAL = re.compile(
+    rf"(?i)\b(?:({'|'.join(_TENS_CARDINAL)})[\s\u2010\u2011-]+({'|'.join(_ORDINAL_TO_19[:9])})"
+    rf"|({'|'.join((*_ORDINAL_TO_19, *_TENS_ORDINAL))}))\b"
+)
+
 _WORD = re.compile(r"[A-Za-z]+")
 # Words join into one number across spaces or one hyphen ("forty-two"), never
-# across punctuation: "five, six" is two numbers. A space is a tab or any
-# Unicode space separator, no-break ones included; a Unicode or no-break hyphen
+# across punctuation: "five, six" is two numbers. A Unicode or no-break hyphen
 # is a hyphen; a dash is punctuation.
-_BLANK = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
 _HYPHEN = re.compile(r"[-\u2010\u2011]")
 _BLANKS_ONLY = re.compile(rf"{_BLANK}+")
 _JOIN = re.compile(rf"{_BLANK}+|{_BLANK}*{_HYPHEN.pattern}{_BLANK}*")
 # A hyphen with a blank beside it is a dash where a number meets its unit or its
 # quantifier ("he is the one - dollars don't scare him"), as in cleanup's amounts.
 _DASHLESS_JOIN = re.compile(rf"{_BLANK}+|{_HYPHEN.pattern}")
+# What makes the ordinal after it the end of a longer one that `digitize` leaves in words:
+# "one hundred and tenth", "one sixty-fifth", "one oh first". The "one" of "one third-party
+# loan" and an "oh" after no number do not, nor does a "hundred" after a quantifier, which the
+# caller has to look for: the blanks between the two have no fixed width.
+LONGER_ORDINAL = re.compile(
+    rf"\b(?:(?:{'|'.join(_TENS)}|hundred|{'|'.join(_SCALES)})(?:{_JOIN.pattern})"
+    rf"(?:and(?:{_JOIN.pattern}))?"
+    rf"|(?:one|\d+)(?:{_JOIN.pattern})oh(?:{_JOIN.pattern})"
+    rf"|one(?:{_JOIN.pattern})(?!(?:{'|'.join(_ORDINAL_TO_19[:9])})\b))",
+    re.ASCII | re.IGNORECASE,
+)
 # The worth of a bill or a coin, after its count.
 _BILL = re.compile(
     rf"{_BLANK}+(?:{'|'.join(sorted(_WORTHS))}){_HYPHEN.pattern}dollar"
