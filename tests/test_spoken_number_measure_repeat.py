@@ -735,3 +735,13 @@ def test_a_copy_too_many_before_the_sentence_end_is_added() -> None:
         said.replace("five five", "five five five"), "Meet at 5, 5. 5-page reports."
     )
     assert not kept.drifted
+
+
+def test_a_comma_in_another_place_leaves_a_count_and_its_equal_size() -> None:
+    said, kept = "Meet at five five page reports are due.", "Meet at 5. 5-page reports are due."
+    faithful = [
+        (f"At five page the doctor.\n\n{said}", f"At 5, page the doctor.\n\n{kept}"),
+        (f"{said}\n\nAt five page the doctor.", f"{kept}\n\nAt 5, page the doctor."),
+        (f"At five, uh, five page the doctor. {said}", f"At 5, page the doctor. {kept}"),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
