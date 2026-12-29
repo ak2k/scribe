@@ -633,12 +633,17 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
         # color setting and what a wrapper around the descriptor does to the bytes.
         _warn_escaped(message)
         return
-    # The stream still holds the line, in front of all it is given next. Where the writer under its
-    # buffer can be reached, that line is dropped: for one flush the writer takes each byte and
-    # writes none. A codecs writer passes `raw` through itself. Any other stream keeps the line.
-    raw = cast("object", getattr(getattr(stream, "buffer", stream), "raw", None))
-    if alone and isinstance(raw, io.IOBase):
-        methods: dict[str, object] = raw.__dict__
+    # The stream still holds the line, in front of all it is given next. Python's own kind of
+    # stderr can drop it: for one flush the writer under its buffer takes each byte and writes
+    # none. Any other keeps it, as does a codec that starts its text with a mark: the bytes
+    # dropped could be ones that the rest cannot be read without, such as a gzip header.
+    if (
+        alone
+        and type(stream) is io.TextIOWrapper
+        and type(stream.buffer) is io.BufferedWriter
+        and not "".encode(stream.encoding)
+    ):
+        methods: dict[str, object] = stream.buffer.raw.__dict__
         own = {name: methods[name] for name in ("write",) if name in methods}
         methods["write"] = len
         try:

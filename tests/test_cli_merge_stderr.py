@@ -320,7 +320,8 @@ def test_lines_that_a_full_stderr_loses_cost_no_later_line(
     said = os.read(reader, 1 << 20)
     os.close(reader)
 
-    assert said == b"a later line\n"
+    # A codecs writer keeps the line that it could not write, and writes it first.
+    assert said.splitlines()[-1:] == [b"a later line"]
 
 
 def _run_wrapped(
@@ -487,6 +488,37 @@ def test_strict_errors_escape_only_the_letters_that_the_stream_cannot_encode(
     first, second = said.decode(encoding).splitlines()
     assert first.startswith(f"scribe: APP {tmp_path}/{shown}.json has no words;")
     assert second.startswith(_SUMMARY)
+
+
+class _SmallWrites(io.BytesIO):
+    """A stderr that refuses a write of more than `most` bytes."""
+
+    most = 320
+
+    @override
+    def write(self, data: Buffer, /) -> int:
+        if memoryview(data).nbytes > self.most:
+            raise BlockingIOError(errno.EAGAIN, os.strerror(errno.EAGAIN))
+        return super().write(data)
+
+
+def test_a_utf_16_stderr_that_refuses_the_first_line_still_starts_with_its_byte_order_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / f"{'x' * 150}.json")
+    log = _SmallWrites()
+    stderr = io.TextIOWrapper(io.BufferedWriter(cast("io.RawIOBase", log)), "utf-16")
+    monkeypatch.setattr(sys, "stderr", stderr)
+
+    app(["merge", str(mic), str(far)], standalone_mode=False)
+    log.most = 1 << 20
+    stderr.write("a later line\n")
+    stderr.flush()
+
+    said = log.getvalue()
+    assert said.startswith("".encode("utf-16"))
+    assert said.decode("utf-16").splitlines()[-1] == "a later line"
 
 
 def test_the_readme_says_a_failed_write_to_stderr_does_not_fail_a_finished_merge() -> None:
