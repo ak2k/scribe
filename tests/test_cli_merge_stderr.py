@@ -521,6 +521,42 @@ def test_a_utf_16_stderr_that_refuses_the_first_line_still_starts_with_its_byte_
     assert said.decode("utf-16").splitlines()[-1] == "a later line"
 
 
+def test_an_offset_line_lost_after_the_path_on_one_stream_does_not_fail_the_merge(
+    tmp_path: Path,
+) -> None:
+    mic, far = _far_pair(tmp_path, [1.2] * 6)
+    out = tmp_path / "merged.json"
+    # One stream of no descriptor for stdout and stderr, whose reader leaves once it has the path.
+    program = """
+import io, os, sys
+from scribe.cli import app
+class Reader(io.RawIOBase):
+    said = b""
+    def writable(self):
+        return True
+    def write(self, data):
+        if self.said.endswith(b"merged.json\\n"):
+            raise BrokenPipeError
+        self.said += bytes(data)
+        return os.write(1, data)
+sys.stdout = sys.stderr = io.TextIOWrapper(io.BufferedRWPair(io.BytesIO(), Reader()), "utf-8")
+app()
+"""
+
+    # S603: this interpreter, a program of this module's and test-chosen paths. A run of its
+    # own, as the interpreter's end flushes the standard streams and sets the exit code.
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", program, "merge", mic, far, "--out", out],
+        stdout=subprocess.PIPE,
+        check=False,
+        timeout=60,
+    )
+
+    summary, path = result.stdout.decode().splitlines()
+    assert summary.startswith("scribe: merged 48 app words and 54 of 54 mic words")
+    assert (result.returncode, path) == (0, str(out))
+
+
 def test_the_readme_says_a_failed_write_to_stderr_does_not_fail_a_finished_merge() -> None:
     readme = Path(__file__).parent.parent / "README.md"
 

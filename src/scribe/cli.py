@@ -662,7 +662,7 @@ def _release_unwritable_stderr() -> None:
     """Put an empty stderr in place of one that at exit still cannot write what it holds.
 
     The interpreter's last flush of it would exit 120. Its descriptor stays as it is, since
-    stdout may share it, and a path that stdout did not take must fail the run.
+    stdout may write there too, and a path that stdout did not take must fail the run.
     """
     stream = sys.stderr
     if stream is None:
@@ -670,6 +670,9 @@ def _release_unwritable_stderr() -> None:
     try:
         stream.flush()
     except (OSError, ValueError):
+        # One stream for both is flushed as stdout too. A path it refused has raised already.
+        if sys.stdout is stream:
+            sys.stdout = io.StringIO()
         sys.stderr = io.StringIO()
 
 
