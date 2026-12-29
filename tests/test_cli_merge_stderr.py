@@ -129,6 +129,47 @@ def test_a_terminal_escape_in_a_wordless_name_is_printed_only_on_a_terminal(
     assert said == [f"{start}b.json".encode(), f"{start}\x1b[31mb.json".encode()]
 
 
+# A stderr that passes its bytes on through a buffer of its own, over a reader that leaves.
+_WRAPPED = {
+    "a buffer over a stream with no descriptor": """
+class Reader(io.BytesIO):
+    def write(self, data):
+        if self.getvalue():
+            raise BrokenPipeError
+        return super().write(data)
+sys.stderr = io.TextIOWrapper(io.BufferedWriter(Reader()), encoding="utf-8")
+""",
+    "a compressor over a pipe": """
+sys.stderr = io.TextIOWrapper(gzip.GzipFile(fileobj=sys.stderr.buffer, mode="wb"), "utf-8")
+""",
+}
+
+
+@pytest.mark.parametrize("wrap", _WRAPPED.values(), ids=_WRAPPED)
+def test_a_line_that_a_buffer_still_holds_at_shutdown_does_not_fail_the_merge(
+    tmp_path: Path, wrap: str
+) -> None:
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / "call.app.json")
+    out = tmp_path / "merged.json"
+    program = f"import gzip, io, sys; from scribe.cli import app{wrap}app()"
+    reader, writer = os.pipe()
+    os.close(reader)
+
+    # S603: this interpreter, a program of this module's and test-chosen paths. A run of its
+    # own, as only the interpreter's end flushes the line still held.
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", program, "merge", mic, far, "--out", out],
+        stdout=subprocess.PIPE,
+        stderr=writer,
+        check=False,
+        timeout=60,
+    )
+    os.close(writer)
+
+    assert (result.returncode, result.stdout) == (0, f"{out}\n".encode())
+
+
 def test_the_readme_says_a_failed_write_to_stderr_does_not_fail_a_finished_merge() -> None:
     readme = Path(__file__).parent.parent / "README.md"
 

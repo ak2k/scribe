@@ -594,9 +594,9 @@ def _warn(message: str) -> None:
 def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
     """Print a line that a stderr with no room or no reader loses, which must not fail or hang.
 
-    It goes past the stream's buffer: a line held there fails again at interpreter shutdown,
-    which exits 120. Without `ask_room` it waits for room as any write does: a pipe can take a
-    line that `select` reports no room for.
+    A stream's buffer keeps a line it could not write, and fails again on it at interpreter
+    shutdown, which exits 120: that line is dropped. Without `ask_room` it waits for room as any
+    write does: a pipe can take a line that `select` reports no room for.
     """
     stream = sys.stderr
     # A process started with no stderr has None here.
@@ -615,6 +615,19 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
             line = io.StringIO()
             typer.echo(f"scribe: {_one_line(message)}", file=line, color=stream.isatty())
             os.write(descriptor, line.getvalue().encode(stream.encoding, "backslashreplace"))
+        return
+    # A codecs writer passes `raw` through itself; other streams keep it on their buffer.
+    raw = cast("object", getattr(getattr(stream, "buffer", stream), "raw", None))
+    if not isinstance(raw, io.IOBase):
+        _drop_unwritable_stderr()
+        return
+    # For one flush the writer under the buffer takes each byte and writes none, so that this
+    # line alone is lost: /dev/null in the descriptor's place would lose every later one.
+    raw.write = len
+    try:
+        _drop_unwritable_stderr()
+    finally:
+        del raw.write
 
 
 def _kept_as_is(out: Path) -> str | None:
