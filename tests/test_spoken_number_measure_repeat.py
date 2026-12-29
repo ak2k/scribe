@@ -863,3 +863,16 @@ def test_a_stutter_on_the_measure_word_leaves_a_count_and_its_size() -> None:
         (f"At five. Five men came. {said}", f"At 5. 5 men came. {kept}"),
     ]
     assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+
+
+def test_a_dropped_number_leaves_each_count_and_its_equal_size() -> None:
+    dropped = [
+        ("See six six page forms.", "Bring six men. See six six page cards."),
+        ("See six six page forms.", "See six six day passes. See six six page cards."),
+        ("Ship six page memos. See six six page forms.", "See six six page cards."),
+    ]
+    diffs = [
+        verify_numbers(" ".join(said), "See 6. 6-page forms. See 6. 6-page cards.")
+        for said in dropped
+    ]
+    assert [(diff.missing, diff.reduced, diff.added) for diff in diffs] == [([], ["6"], [])] * 3
