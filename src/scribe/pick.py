@@ -684,6 +684,10 @@ class _Alignment:
                 return start, stop
             start, stop = low, high
 
+    def throughout(self, words: set[int], extents: dict[int, tuple[int, int]]) -> set[int]:
+        """Return the words of `words` whose steps, first to last by `extents`, all match."""
+        return {word for word in words if None not in self.matched[slice(*extents[word])]}
+
     def spans(self) -> list[tuple[int, int]]:
         """Return the step ranges of the spots, before any is judged a difference in form."""
         spans: list[tuple[int, int]] = []
@@ -727,10 +731,49 @@ def _words(side: Sequence[int | None]) -> range:
     return range(held[0], held[-1] + 1)
 
 
+def _names(words: Sequence[Word]) -> set[int]:
+    """Return the words holding an "&" inside them."""
+    return {index for index, word in enumerate(words) if _AMPERSAND.search(word.text)}
+
+
+def _written_apart(words: Sequence[Word], names: Collection[int]) -> list[Word]:
+    """Write each "&" inside the words of `names` as " and "."""
+    return [
+        word.model_copy(update={"text": _AMPERSAND.sub(" and ", word.text)})
+        if index in names
+        else word
+        for index, word in enumerate(words)
+    ]
+
+
 def _aligned(
     transcript: Sequence[Word], reference: Sequence[Word]
 ) -> tuple[_Alignment, list[Word], list[Word]]:
     """Align the two transcripts as compared; return the alignment and each side as read."""
+    aligned, said_as, heard_as = _aligned_apart(transcript, reference, set(), set())
+    # "R&D" is one token, so the aligner pairs an "and" beside it with the one in "R and D". A
+    # name it leaves unmatched is aligned again as written apart, and kept so only where every
+    # step of it matches: "AT&T" against "AT" stays a spot.
+    said_and = _names(said_as) - aligned.held(aligned.transcript)
+    heard_and = _names(heard_as) - aligned.held(aligned.reference)
+    if not said_and and not heard_and:
+        return aligned, said_as, heard_as
+    while True:
+        aligned, said_as, heard_as = _aligned_apart(transcript, reference, said_and, heard_and)
+        said_whole = aligned.throughout(said_and, aligned.transcript_extents)
+        heard_whole = aligned.throughout(heard_and, aligned.reference_extents)
+        if said_whole == said_and and heard_whole == heard_and:
+            return aligned, said_as, heard_as
+        said_and, heard_and = said_whole, heard_whole
+
+
+def _aligned_apart(
+    transcript: Sequence[Word],
+    reference: Sequence[Word],
+    said_and: Collection[int],
+    heard_and: Collection[int],
+) -> tuple[_Alignment, list[Word], list[Word]]:
+    """Align as `_aligned` does, with the names at `said_and` and `heard_and` written apart."""
     # Aligned and read as compared: the name "Em" and "'em" do not match, and "'cause" and
     # "because" do. A "%" written apart reads as "percent", as `_read` reads it, where that token
     # matches the other side. Matched nowhere it would join the spot beside it, and a pick would
@@ -739,7 +782,9 @@ def _aligned(
     while True:
         said_as = _unclipped_words(transcript, said_on)
         heard_as = _unclipped_words(reference, heard_on)
-        aligned = _Alignment.of(said_as, heard_as)
+        aligned = _Alignment.of(
+            _written_apart(said_as, said_and), _written_apart(heard_as, heard_and)
+        )
         said_held, heard_held = aligned.held(aligned.transcript), aligned.held(aligned.reference)
         if said_on <= said_held and heard_on <= heard_held:
             break
