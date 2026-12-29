@@ -6,16 +6,19 @@ from scribe.pick import find_spots, spot_contexts
 from scribe.schema import Word
 
 
-def _said(text: str) -> list[Word]:
-    """One word a second, each 0.4 s long."""
+def _said(text: str, start: float = 0.0, step: float = 1.0) -> list[Word]:
+    """One word every `step` seconds from `start`, each 0.4 of a step long."""
     return [
-        Word(text=word, start=float(index), end=index + 0.4, speaker=0)
+        Word(text=word, start=start + index * step, end=start + (index + 0.4) * step, speaker=0)
         for index, word in enumerate(text.split())
     ]
 
 
 def _readings(said: str, heard: str) -> list[tuple[str, str]]:
-    one, other = _said(said), _said(heard)
+    return _spots(_said(said), _said(heard))
+
+
+def _spots(one: list[Word], other: list[Word]) -> list[tuple[str, str]]:
     return [
         (
             " ".join(one[at].text for at in spot.transcript),
@@ -44,3 +47,28 @@ def test_an_ampersand_reads_as_and_beside_another_and() -> None:
     # A name both sides write with "&" stays one token beside a spot.
     contexts = spot_contexts(_said("with R&D sad down"), _said("with R&D sat down"))
     assert list(contexts.values()) == [(["with", "rd"], ["down"])]
+
+
+def test_a_name_heard_in_part_beside_its_own_first_word_is_a_spot_either_way() -> None:
+    cases = {
+        "word before": (
+            _said("sales and R&D at AT&T today"),
+            _said("sales and R and D at AT today"),
+        ),
+        "two words before": (_said("the R and R&D today"), _said("the R and R and today", 2.0)),
+        # The word after the name is nearer in time to the "AT" than to its own copy.
+        "word after": (_said("AT&T at home"), _said("AT at home", 1.0)),
+        # The name said twice, the second time heard in part.
+        "the name before": (_said("with AT&T AT today"), _said("with AT&T AT&T today", 2.0)),
+    }
+    expected = {
+        "word before": [("AT&T", "AT")],
+        "two words before": [("R&D", "R and")],
+        "word after": [("AT&T", "AT")],
+        "the name before": [("AT", "AT&T")],
+    }
+
+    assert {name: _spots(one, other) for name, (one, other) in cases.items()} == expected
+    assert {name: _spots(other, one) for name, (one, other) in cases.items()} == {
+        name: [(heard, said) for said, heard in spots] for name, spots in expected.items()
+    }
