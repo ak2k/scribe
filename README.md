@@ -713,10 +713,15 @@ way: from this machine's `terms/current.txt` (see above) and from each
 `--session-terms-host HOST`, whose file is read over
 `ssh -o BatchMode=yes HOST` every 3 s in the background, so a dictation never
 waits on it. A host that stops answering keeps its last list until each
-session's block expires. Sessions take turns, most recently prompted first, up
-to xAI's 100 keyterms; the file's terms and the Dictionary's words always go
-first. `--no-session-terms` sends none. `GET /health` shows each source's live
-sessions, terms and the age of its last read.
+session's block expires. From each file it leaves out a term with a hash or key
+shape that the hook refuses (a run of 7 or more hex digits in one case, at least
+one of them 0-9; a run of 20 or more lower-case letters and digits, at least 3
+of them digits; a mixed-case or capitals-and-digits key; or a known key prefix
+followed by key material), so a host with an older hook cannot send one.
+Sessions take turns, most recently prompted first, up to xAI's 100 keyterms; the
+file's terms and the Dictionary's words always go first. `--no-session-terms`
+sends none. `GET /health` shows each source's live sessions, terms and the age
+of its last read.
 
 On macOS, each dictation also asks Ghostty which tab is focused, waiting at most
 0.25 s for the answer. When it shows a Claude Code session on this machine,
