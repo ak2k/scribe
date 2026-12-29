@@ -592,6 +592,22 @@ def _warn(message: str) -> None:
     typer.echo(f"scribe: {_one_line(message)}", err=True)
 
 
+def _warn_escaped(message: str) -> None:
+    """Print a line with each character that a stderr of strict errors cannot encode escaped."""
+    while True:
+        try:
+            _warn(message)
+        except UnicodeEncodeError as exc:
+            # The stream names what it refused: its codec's name can be missing or another's.
+            refused = exc.object[exc.start : exc.end]
+            escaped = message.translate({ord(char): ascii(char)[1:-1] for char in refused})
+            if escaped == message:
+                raise
+            message = escaped
+        else:
+            return
+
+
 def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
     """Print a line that a stderr with no room or no reader loses, which must not fail or hang.
 
@@ -615,11 +631,7 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
         alone = True
         # The stream writes the line, not its descriptor: only the stream knows its encoding, its
         # color setting and what a wrapper around the descriptor does to the bytes.
-        try:
-            _warn(message)
-        except UnicodeEncodeError:
-            # A stream with strict errors refuses a name that it cannot encode.
-            _warn(message.encode("ascii", "backslashreplace").decode())
+        _warn_escaped(message)
         return
     # The stream still holds the line, in front of all it is given next. Where the writer under its
     # buffer can be reached, that line is dropped: for one flush the writer takes each byte and

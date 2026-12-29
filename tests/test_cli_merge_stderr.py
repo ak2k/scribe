@@ -8,6 +8,7 @@ import os
 import pty
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, cast, override
 
@@ -462,6 +463,30 @@ def test_text_that_stderr_held_before_the_merge_is_not_lost_with_a_line_that_doe
     os.close(reader)
 
     assert said == b"caller: result ready\n"
+
+
+@pytest.mark.parametrize(
+    ("over", "name", "shown"),
+    [
+        (partial(io.TextIOWrapper, encoding="utf-8"), "caf\u00e9\udcff", "caf\u00e9\\udcff"),
+        (partial(io.TextIOWrapper, encoding="cp1252"), "\u20ac\u4e00", "\u20ac\\u4e00"),
+        (codecs.getwriter("cp1252"), "\u20ac\u4e00\u20ac\u4e01", "\u20ac\\u4e00\u20ac\\u4e01"),
+    ],
+    ids=["utf-8", "cp1252", "a codecs writer"],
+)
+def test_strict_errors_escape_only_the_letters_that_the_stream_cannot_encode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    over: Callable[[IO[bytes]], IO[str]],
+    name: str,
+    shown: str,
+) -> None:
+    said, _ = _said(tmp_path, monkeypatch, over, f"{name}.json")
+
+    encoding = "utf-8" if "\u00e9" in name else "cp1252"
+    first, second = said.decode(encoding).splitlines()
+    assert first.startswith(f"scribe: APP {tmp_path}/{shown}.json has no words;")
+    assert second.startswith(_SUMMARY)
 
 
 def test_the_readme_says_a_failed_write_to_stderr_does_not_fail_a_finished_merge() -> None:
