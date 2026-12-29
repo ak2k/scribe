@@ -92,6 +92,29 @@ def test_a_difference_in_form_alone_is_no_spot(
     assert find_spots(reference, transcript) == []
 
 
+def test_an_ampersand_inside_a_name_reads_as_and() -> None:
+    cases = [
+        ("AT&T", "AT and T", 0),
+        ("R&D", "R and D", 0),
+        ("S&P 500", "S and P 500", 0),
+        ("M&A,", "m and a", 0),
+        # Without an "and" the letters alone are compared.
+        ("AT&T", "ATT", 0),
+        ("AT&T", "AT & T", 0),
+        ("AT&T", "A T T", 0),
+        ("R&D", "R or D", 1),
+        # An "&" that is not inside a word is left as it is.
+        ("R& D", "Rand D", 1),
+    ]
+    found: list[tuple[str, str, int]] = []
+    for said, heard, _ in cases:
+        one, other = (_said("the", *text.split(), "team", "today") for text in (said, heard))
+        spots = find_spots(one, other)
+        assert len(find_spots(other, one)) == len(spots)
+        found.append((said, heard, len(spots)))
+    assert found == cases
+
+
 def test_the_same_words_in_another_order_are_a_spot() -> None:
     transcript = _said("John", "fired", "Mary", "yesterday")
     reference = _said("Mary", "fired", "John", "yesterday")
@@ -853,6 +876,26 @@ def test_the_readme_says_the_restore_counts_a_spelled_out_number_word_by_word() 
 
     assert (
         "counted as said (a spelled-out number word by word), fillers and repeats aside"
+        in " ".join(readme.split())
+    )
+
+
+def test_the_docs_say_an_ampersand_inside_a_word_reads_as_and() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        'An "&" inside a word ("AT&T") where the other transcript has "and" makes no spot.'
+        in " ".join(readme.split())
+    )
+    assert '("AT&T", "AT and T")' in " ".join((find_spots.__doc__ or "").split())
+
+
+def test_the_readme_says_which_ampersand_pairs_are_still_spots() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        'There are exceptions: a word right beside another "and" ("and R&D" against "and R and D") '
+        'or written with points ("A.T.&T." against "A.T. and T.") can still be a spot.'
         in " ".join(readme.split())
     )
 

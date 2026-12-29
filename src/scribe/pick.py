@@ -136,6 +136,8 @@ _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
 # The unit separator, which no word holds and `WORD_ORDINAL` reads as a space.
 _WORD_APART = "\x1f"
+# An "&" inside a word ("AT&T"), not one that stands alone or ends a word.
+_AMPERSAND = re.compile(r"(?<=\w)&(?=\w)")
 
 
 @dataclass(frozen=True)
@@ -536,8 +538,14 @@ def alike(
     # A count stays a word before an ordinal in words ("two twelfth") and is read as a number before
     # one in digits ("2 12th"), so readings are also compared with every ordinal in digits, as one
     # token the number reader joins to no time or year ("two twenty first" reads as "2:20 first").
-    return _alike(first, second, before, after) or _alike(
-        *(_in_digits(side) for side in (first, second, before, after))
+    # One engine writes "AT&T" where the other writes "AT and T", and the "&" gives no token, so
+    # readings are also compared with each "&" inside a word as " and ". Only as a further
+    # comparison: rewritten in all of them, "AT&T" against "AT T" would be a spot.
+    sides = (first, second, before, after)
+    return (
+        _alike(*sides)
+        or _alike(*(_in_digits(side) for side in sides))
+        or _alike(*([_AMPERSAND.sub(" and ", text) for text in side] for side in sides))
     )
 
 
@@ -810,8 +818,9 @@ def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Sp
         both. Readings the same once normalized, with up to CONTEXT_TOKENS
         matched tokens on each side, are left out: equal, or words written apart
         on the other side (never split off as "a", "an" or "the"), or an acronym
-        against its letters said one at a time ("LLM", "L L M"). So is a spot
-        where either side holds only fillers other than "like".
+        against its letters said one at a time ("LLM", "L L M"), or an "&" inside
+        a word against "and" ("AT&T", "AT and T"). So is a spot where either side
+        holds only fillers other than "like".
 
     """
     return list(spot_contexts(transcript, reference))
