@@ -71,9 +71,12 @@ pick, at each spot where the two disagree, which of their two readings was
 said, from the conversation around it (`--context` adds background such as who
 was there); the words, not the audio, go to Anthropic through `claude`. An "&"
 inside a word ("AT&T") where the other transcript has "and" makes no spot.
-A name written with points ("A.T.&T." against "A.T. and T.") can still be a
-spot. Beside another "and", so can a name with a hyphen ("R&D-heavy" against
-"R and D heavy") or with a filler inside it ("R&D" against "R uh and D").
+A name written with points ("A.T.&T." against "A.T. and T.") or with an "A"
+apart ("AT&T" against "A T and T") can still be a spot. Beside another "and",
+so can a name with a hyphen ("R&D-heavy" against "R and D heavy") and any the
+other transcript does not have as exactly the same words, such as with a
+filler inside it ("R&D" against "R uh and D") or its letters apart ("PG&E"
+against "P G and E").
 
 Unless `--no-pick` is given, `transcribe` then runs that pick itself, on its
 filled words against Parakeet's (`--pick-model`, default opus, and
