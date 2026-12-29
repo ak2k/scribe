@@ -591,11 +591,12 @@ def _warn(message: str) -> None:
     typer.echo(f"scribe: {_one_line(message)}", err=True)
 
 
-def _warn_or_drop(message: str) -> None:
+def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
     """Print a line that a stderr with no room or no reader loses, which must not fail or hang.
 
     It goes past the stream's buffer: a line held there fails again at interpreter shutdown,
-    which exits 120.
+    which exits 120. Without `ask_room` it waits for room as any write does: a pipe can take a
+    line that `select` reports no room for.
     """
     stream = sys.stderr
     # A process started with no stderr has None here.
@@ -609,8 +610,9 @@ def _warn_or_drop(message: str) -> None:
             return
         # A write to a full pipe can wait for a reader that itself waits for this program to end;
         # one that is only behind makes room within the second.
-        if select.select([], [descriptor], [], 1)[1]:
-            os.write(descriptor, f"scribe: {_one_line(message)}\n".encode())
+        if not ask_room or select.select([], [descriptor], [], 1)[1]:
+            line = f"scribe: {_one_line(message)}\n"
+            os.write(descriptor, line.encode(stream.encoding, "backslashreplace"))
 
 
 def _kept_as_is(out: Path) -> str | None:
@@ -2481,7 +2483,10 @@ def merge(
 
     for role, side in (("MIC", mic_file), ("APP", app_file)):
         if not side.transcript.words:
-            _warn(f"{role} {side.path} has no words; merged the other side's words alone")
+            _warn_or_drop(
+                f"{role} {side.path} has no words; merged the other side's words alone",
+                ask_room=False,
+            )
     _report_merge(merged)
     # The path goes first: the offset line may use up the room left in an output they share.
     try:
@@ -2494,10 +2499,11 @@ def _report_merge(merged: Merged) -> None:
     words = merged.transcript.words
     kept = sum(word.track == MIC for word in words)
     runs = "/".join(str(count) for count in count_runs(merged.dropped))
-    _warn(
+    _warn_or_drop(
         f"merged {len(words) - kept} app words and {kept} of {kept + len(merged.dropped)} mic "
         f"words; {len(merged.dropped)} mic words dropped as {BLEED_RULE} copies, by run length "
-        f"1/2/3+: {runs}; offset {merged.offset:+.3f} s, from --offset"
+        f"1/2/3+: {runs}; offset {merged.offset:+.3f} s, from --offset",
+        ask_room=False,
     )
 
 
