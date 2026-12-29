@@ -106,6 +106,15 @@ def test_a_name_both_sides_write_with_an_ampersand_moves_no_other_name() -> None
     assert _spots(heard, said) == []
 
 
+def test_a_name_heard_in_part_a_second_late_is_a_spot_as_it_is_in_time() -> None:
+    said = _said("at AT&T home")
+
+    for late in (0.0, 1.0):
+        heard = _said("AT at home", late)
+        assert _spots(said, heard) == [("AT&T", "at")], late
+        assert _spots(heard, said) == [("at", "AT&T")], late
+
+
 def test_a_name_heard_in_part_beside_a_filler_or_another_word_is_a_spot_either_way() -> None:
     said = _said("sales and R&D at AT&T today")
     cases = {
