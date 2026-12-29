@@ -249,6 +249,47 @@ def test_a_cue_ends_with_its_last_ending_word() -> None:
     assert build_cues(transcript) == turns
 
 
+def test_a_cue_whose_words_end_by_its_start_is_still_shown() -> None:
+    # A recognizer can time a short reply with no length, or as ending before it starts. A
+    # player never shows a cue that ends by its start.
+    words = [
+        Word(text="Ready?", start=1.0, end=1.4, speaker=0),
+        Word(text="Yes.", start=2.6, end=2.5, speaker=1),
+        Word(text="Good.", start=3.0, end=3.0, speaker=0),
+        Word(text="Bye.", start=4.0, end=4.0004, speaker=1),
+    ]
+    transcript = _transcript(words)
+
+    times = [line for line in to_vtt(transcript).splitlines() if " --> " in line]
+    assert times == [
+        "00:00:01.000 --> 00:00:01.400",
+        "00:00:02.600 --> 00:00:03.600",
+        "00:00:03.000 --> 00:00:04.000",
+        "00:00:04.000 --> 00:00:05.000",
+    ]
+    assert [line for line in to_srt(transcript).splitlines() if " --> " in line] == [
+        time.replace(".", ",") for time in times
+    ]
+
+
+def test_a_cue_with_no_word_of_its_own_ends_after_it_starts() -> None:
+    # A turns-only transcript, and a turn that holds no word, give the turn itself as the cue.
+    backwards = Turn(speaker="Speaker 1", start=5.0, end=4.0, text="Yes.")
+    turns_only = Transcript(source=SOURCE, engine=ENGINE, text="Yes.", turns=[backwards])
+
+    assert build_cues(turns_only) == [Turn(speaker="Speaker 1", start=5.0, end=6.0, text="Yes.")]
+
+    words = [Word(text="Ready?", start=1.0, end=1.4, speaker=None)]
+    turns = [
+        Turn(speaker="Speaker 1", start=1.0, end=1.4, text="Ready?"),
+        Turn(speaker="Speaker 2", start=2.0, end=2.0, text=""),
+    ]
+    wordless = Transcript(source=SOURCE, engine=ENGINE, text="Ready?", words=words, turns=turns)
+
+    assert build_cues(wordless)[1] == Turn(speaker="Speaker 2", start=2.0, end=3.0, text="")
+    assert "ends one second after its start" in " ".join((build_cues.__doc__ or "").split())
+
+
 def test_a_word_snapped_onto_a_turn_it_outlasts_stays_in_the_subtitles() -> None:
     # The snap moves "budget." to the speaker before it; "Review" still ends
     # after it, and the turn has to reach that end for its cue to hold "Review".
