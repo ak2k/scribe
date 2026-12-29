@@ -22,7 +22,6 @@ from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
 from functools import lru_cache
-from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -219,6 +218,8 @@ _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 # a measure word qualify it.
 _FILLER = r"(?:um|uh|er|like|you know|I mean)"
 _FILLERS = rf"(?:[ \t,]+{_FILLER})+[ \t,]+"
+# No word but a filler. A newline is a turn boundary, so none.
+_WORDLESS = re.compile(rf"(?:[^\w\n]|{_FILLER}\b)*+", re.IGNORECASE)
 
 
 # The word after an ordinal, across all that cleanup can add or drop between the two. "p. m."
@@ -1343,42 +1344,81 @@ def _ordinals_in_words(
     return "".join((*pieces, text[start:])).replace(_SCALED, "")
 
 
-def _next_to_measures(digits: str) -> dict[tuple[str, str], list[_Number]]:
-    """The numbers of each value next to each measure word, in order."""
-    found: dict[tuple[str, str], list[_Number]] = {}
+def _places(digits: str) -> dict[str, list[list[_Number]]]:
+    """The places where a text has each value, in order.
+
+    Equal numbers with no word but a filler between them share one place, since cleanup
+    can write them as one number.
+    """
+    places: dict[str, list[list[_Number]]] = {}
+    last: _Number | None = None
     for number in _numbers(digits):
-        for measure in _measures_after(digits, number.end, later=False):
-            found.setdefault((number.value, measure), []).append(number)
-    return found
+        ours = places.setdefault(number.value, [])
+        if (
+            last is not None
+            and last.value == number.value
+            and _WORDLESS.fullmatch(digits, last.end, number.start)
+        ):
+            ours[-1].append(number)
+        else:
+            ours.append([number])
+        last = number
+    return places
 
 
-def _join_sizes(kept: str, said: str) -> str:
+def _said_apart(place: list[_Number]) -> int:
+    """How many numbers a place has with each stutter counted once."""
+    return sum(not number.repeats for number in place)
+
+
+def _tail(digits: str, end: int, next_word: re.Pattern[str]) -> tuple[str, str]:
+    """The measure word next to the number ending there, if any, and the word after it."""
+    tie = _MEASURE_NEXT.match(digits, end)
+    if tie is None:
+        return "", ""
+    hyphen = digits.startswith(("-", "\u2010", "\u2011"), tie.end())
+    return _measure(tie), _next_word(digits, tie.end() + hyphen, next_word)
+
+
+def _join_sizes(kept: str, said: str, ours: re.Pattern[str], theirs: re.Pattern[str]) -> str:
     """`kept` with a comma for a sentence end between a count and its equal size.
 
     Cleanup can write "five five page reports" as "5. 5-page reports". The comma makes the
-    two one place, as said, only where a hyphen ties the second to its measure word and
-    `said` has a repeat in the same place among the equal numbers next to that word. Where
-    `said` has more of them, each must be a repeat, as cleanup can have dropped any. Where
-    it has fewer, no place is known and none is joined. No number is removed.
+    two a repeat, where `said` has one. A hyphen must tie the second to its measure word, and
+    `said` must have the value more than once in the same place, before the same two words.
+    Cleanup keeps the order, so the same place is as far from the first place of the value
+    or from the last one. Where the two differ, this must hold for each place between them.
+    If one pair of a value was not said, none is joined: a number that cleanup dropped would
+    hide it.
+    `ours` and `theirs` find the word after a measure in `kept` and in `said`.
     """
-    spoken = _next_to_measures(said)
-    repeated: set[tuple[int, str]] = set()
-    for (value, measure), ours in _next_to_measures(kept).items():
-        theirs = [number.repeats for number in spoken.get((value, measure), ())]
-        if len(theirs) > len(ours):
-            theirs = [all(theirs)] * len(ours)
-        if len(theirs) == len(ours):
-            pairs = zip(ours, theirs, strict=True)
-            repeated.update((number.end, measure) for number, repeats in pairs if repeats)
+    spoken = _places(said)
     chars = list(kept)
-    for first, second in pairwise(_numbers(kept)):
-        if (
-            first.value == second.value
-            and _SENTENCE_GAP.fullmatch(kept, first.end, second.start)
-            and _HYPHEN_MEASURE.match(kept, second.end)
-            and (second.end, next(_measures_after(kept, second.end, later=False))) in repeated
-        ):
-            chars[first.end] = ","
+    for value, places in _places(kept).items():
+        others = spoken.get(value, [])
+        ends: list[int] = []
+        for index, place in enumerate(places):
+            size = place[-1]
+            if (
+                len(place) == 1
+                or not _SENTENCE_GAP.fullmatch(kept, place[-2].end, size.start)
+                or not _HYPHEN_MEASURE.match(kept, size.end)
+            ):
+                continue
+            first, last = sorted((index, index + len(others) - len(places)))
+            same = others[max(first, 0) : last + 1]
+            tail = _tail(kept, size.end, ours)
+            tails = [_tail(said, other[-1].end, theirs) for other in same]
+            if tail not in tails or any(
+                len(other) == 1 or measure != tail[0]
+                for other, (measure, _) in zip(same, tails, strict=True)
+            ):
+                break
+            if any(_said_apart(other) < _said_apart(place) for other in same):
+                ends.append(place[-2].end)
+        else:
+            for end in ends:
+                chars[end] = ","
     return "".join(chars)
 
 
@@ -1390,7 +1430,7 @@ def _number_diff(before: str, after: str) -> NumberDiff:
         _ordinals_in_words(said, kept, spoken_next, kept_next),
         _ordinals_in_words(kept, said, kept_next, spoken_next),
     )
-    kept = _join_sizes(kept, said)
+    kept = _join_sizes(kept, said, kept_next, spoken_next)
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"

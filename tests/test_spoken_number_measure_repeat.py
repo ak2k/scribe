@@ -685,3 +685,39 @@ def test_a_stutter_elsewhere_adds_no_count_before_an_equal_size() -> None:
         ),
     ]
     assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+
+
+def test_a_stutter_of_another_speaker_adds_no_count_before_an_equal_size() -> None:
+    due = "Meet at 6. 6-page forms are due."
+    invented = [
+        (
+            "At six, six page the doctor.\n\nMeet at six. Forms are due.",
+            f"At 6, page the doctor.\n\n{due}",
+        ),
+        (
+            "At six, six page the doctor. Meet at six. Forms are due.",
+            f"At 6, page the doctor. {due}",
+        ),
+        ("Get six, six page forms.\n\nMeet at six. Forms are due.", f"Get 6, page forms.\n\n{due}"),
+        # Cleanup dropped the stutter, and no number was said in the other place.
+        (
+            "At six, six page the doctor. Forms are due.",
+            "Page the doctor. 6. 6-page forms are due.",
+        ),
+        # A pair that was said makes no room for one that was not.
+        (
+            "Send six men. Get six six page forms. Meet at six. Cards are due.",
+            "Send men. Get 6. 6-page forms. Meet at 6. 6-page cards are due.",
+        ),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["6"] for row in invented}
+    faithful = [
+        # A pair said as two values stays apart beside one said as a repeat.
+        (
+            "Meet at six. Six page forms are due. Then six six page cards.",
+            "Meet at 6. 6-page forms are due. Then 6. 6-page cards.",
+        ),
+        ("I saw six, um, six six year old kids.", "I saw 6. 6-year-old kids."),
+        ("Six, um, six men. Six six year old kids.", "6 men. 6. 6-year-old kids."),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
