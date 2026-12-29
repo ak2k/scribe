@@ -780,3 +780,15 @@ def test_a_comma_in_another_place_leaves_a_count_and_its_equal_size() -> None:
         (f"At five, uh, five page the doctor. {said}", f"At 5, page the doctor. {kept}"),
     ]
     assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+
+
+def test_an_extra_number_elsewhere_is_added_beside_a_count_and_its_size() -> None:
+    said, kept = "We need five five page reports.", "We need 5. 5-page reports."
+    invented = [
+        (f"{said}\n\nThe rating was five.", f"{kept}\n\nThe rating was 5/5."),
+        (f"{said} We need five five day passes.", f"{kept} We need 5, 5, 5-day passes."),
+        # The number that cleanup dropped does not stand for the new one.
+        (f"Send five men. {said}", f"Send men. {kept} Bring 5."),
+        (f"Send five. At five, five men came. {said}", f"Send. At 5. 5 men came. {kept}"),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}

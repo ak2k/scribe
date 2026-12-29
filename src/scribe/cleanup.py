@@ -22,6 +22,7 @@ from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
 from functools import lru_cache
+from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -218,8 +219,15 @@ _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 # a measure word qualify it.
 _FILLER = r"(?:um|uh|er|like|you know|I mean)"
 _FILLERS = rf"(?:[ \t,]+{_FILLER})+[ \t,]+"
-# No word but a filler. A newline is a turn boundary, so none.
-_WORDLESS = re.compile(rf"(?:[^\w\n]|{_FILLER}\b)*+", re.IGNORECASE)
+# A turn boundary, a word, or what cleanup drops without a loss: a filler, a word cut off and
+# begun again ("d- day") and one said twice ("page, page").
+_SPOKEN_WORD = re.compile(
+    rf"(?P<turn>\n\s*\n)|(?:{_FILLER}|(?:sort|kind) of)\b"
+    rf"|(?P<cut>[^\W\d_]++)[-\u2010\u2011](?:[ \t,]|{_FILLER}\b)*+(?=(?P=cut))"
+    rf"|(?P<twice>[^\W\d_]++)(?:[ \t,]|{_FILLER}\b)++(?=(?P=twice)\b)"
+    r"|(?P<word>[^\W\d_]++(?:['\u2019][^\W\d_]++)*+)",
+    re.IGNORECASE,
+)
 
 
 # The word after an ordinal, across all that cleanup can add or drop between the two. "p. m."
@@ -1344,76 +1352,148 @@ def _ordinals_in_words(
     return "".join((*pieces, text[start:])).replace(_SCALED, "")
 
 
-def _places(digits: str) -> dict[str, list[list[_Number]]]:
-    """The places where a text has each value, in order.
+@dataclass(frozen=True)
+class _Words:
+    """The words of a text in order, the numbers among them as their values."""
 
-    Equal numbers with no word but a filler between them share one place, since cleanup
-    can write them as one number.
+    # Each with the number of its turn, or 0 where the turns do not count.
+    keys: list[tuple[int, str]]
+    # The offset each ends at.
+    ends: list[int]
+    # The numbers by their index.
+    numbers: dict[int, _Number]
+
+
+def _words(digits: str, *, by_turn: bool) -> _Words:
+    words = _Words([], [], {})
+    turn = start = 0
+    for number in (*_numbers(digits), None):
+        for found in _SPOKEN_WORD.finditer(digits, start, number.start if number else len(digits)):
+            if found["turn"]:
+                turn += by_turn
+            elif found["word"]:
+                words.keys.append((turn, found["word"].lower()))
+                words.ends.append(found.end())
+        if number:
+            words.numbers[len(words.keys)] = number
+            words.keys.append((turn, number.value))
+            words.ends.append(number.end)
+            start = number.end
+    return words
+
+
+def _aligned(
+    ours: Sequence[tuple[int, str]], theirs: Sequence[tuple[int, str]]
+) -> list[int | None]:
+    """The index in `theirs` of each word of `ours`, where as many as can be keep their order.
+
+    A row has a bit for each word of `ours`. It is 0 where the words up to that one have one
+    more in common with those of `theirs` read so far than the words before it have.
     """
-    places: dict[str, list[list[_Number]]] = {}
-    last: _Number | None = None
-    for number in _numbers(digits):
-        ours = places.setdefault(number.value, [])
-        if (
-            last is not None
-            and last.value == number.value
-            and _WORDLESS.fullmatch(digits, last.end, number.start)
-        ):
-            ours[-1].append(number)
-        else:
-            ours.append([number])
-        last = number
-    return places
+    places: dict[tuple[int, str], int] = {}
+    for at, word in enumerate(ours):
+        places[word] = places.get(word, 0) | 1 << at
+    every = (1 << len(ours)) - 1
+    rows = [every]
+    for word in theirs:
+        same = rows[-1] & places.get(word, 0)
+        rows.append((rows[-1] + same | rows[-1] - same) & every)
+    found: list[int | None] = [None] * len(ours)
+    row = len(theirs)
+    for at in reversed(range(len(ours))):
+        if rows[row] >> at & 1:
+            continue
+        while not rows[row - 1] >> at & 1:
+            row -= 1
+        row -= 1
+        found[at] = row
+    return found
 
 
-def _said_apart(place: list[_Number]) -> int:
-    """How many numbers a place has with each stutter counted once."""
-    return sum(not number.repeats for number in place)
+def _is_parted_size(digits: str, count: _Number, size: _Number) -> bool:
+    """Whether a sentence end parts a count from its equal size, which a hyphen ties."""
+    return (
+        count.value == size.value
+        and _SENTENCE_GAP.fullmatch(digits, count.end, size.start) is not None
+        and _HYPHEN_MEASURE.match(digits, size.end) is not None
+    )
 
 
-def _tail(digits: str, end: int, next_word: re.Pattern[str]) -> tuple[str, str]:
-    """The measure word next to the number ending there, if any, and the word after it."""
-    tie = _MEASURE_NEXT.match(digits, end)
-    if tie is None:
-        return "", ""
-    hyphen = digits.startswith(("-", "\u2010", "\u2011"), tie.end())
-    return _measure(tie), _next_word(digits, tie.end() + hyphen, next_word)
+def _window(found: Sequence[int | None], first: int, last: int, size: int) -> tuple[int, int, int]:
+    """Where the other text can have the words from `first` to `last`: from, to, words added before.
+
+    That is between the nearest words around them that it has. `size` is its number of words.
+    """
+    before, after = first - 1, last + 1
+    while before >= 0 and found[before] is None:
+        before -= 1
+    while after < len(found) and found[after] is None:
+        after += 1
+    low = found[before] if before >= 0 else None
+    high = found[after] if after < len(found) else None
+    return 0 if low is None else low + 1, size if high is None else high, first - 1 - before
 
 
-def _join_sizes(kept: str, said: str, ours: re.Pattern[str], theirs: re.Pattern[str]) -> str:
+def _join_sizes(kept: str, said: str) -> str:
     """`kept` with a comma for a sentence end between a count and its equal size.
 
     Cleanup can write "five five page reports" as "5. 5-page reports". The comma makes the
-    two a repeat, where `said` has one. A hyphen must tie the second to its measure word, and
-    `said` must have as many copies of the value in the same place, before the same measure
-    and the same word after it. Cleanup keeps the order, so the same place is as far from the
-    first place of the value or from the last one. Where the two differ, each place between
-    them must have the copies and the measure, and one of them the word. If one pair of a
-    value was not said, none is joined: a number that cleanup dropped would hide it.
-    `ours` and `theirs` find the word after a measure in `kept` and in `said`.
+    two a repeat, where `said` has one. A hyphen must tie the second to its measure word.
+    The words of the two texts are aligned, turn by turn where both have as many turns, and
+    each number of the value has to be said in its place. If one was not, no pair of that
+    value is joined: a number that cleanup dropped would hide it.
     """
-    spoken = _places(said)
+    if not any(_is_parted_size(kept, *pair) for pair in pairwise(_numbers(kept))):
+        return kept
+    turns, pieces = (len(_PARAGRAPH_BREAK.findall(text)) for text in (said, kept))
+    ours, theirs = (_words(text, by_turn=turns == pieces) for text in (kept, said))
+    found = _aligned(ours.keys, theirs.keys)
+    dropped = Counter(number.value for number in theirs.numbers.values())
+    dropped.subtract(n.value for at, n in ours.numbers.items() if found[at] is not None)
+    places: dict[str, list[list[int]]] = {}
+    for at, number in ours.numbers.items():
+        same = places.setdefault(number.value, [])
+        if same and same[-1][-1] == at - 1:
+            same[-1].append(at)
+        else:
+            same.append([at])
+
+    def is_said(place: list[int]) -> bool:
+        """Whether `said` has as many numbers there, each stutter counted once."""
+        if len(place) == 1:
+            # A new number is counted as one, unless a dropped one stands for it.
+            return found[place[0]] is not None or not dropped[ours.numbers[place[0]].value]
+        apart = sum(not ours.numbers[at].repeats for at in place[1:])
+        low, high, _ = _window(found, place[0], place[-1], len(theirs.keys))
+        return any(
+            theirs.keys[start : start + len(place)] == [ours.keys[at] for at in place]
+            and sum(not theirs.numbers[start + at].repeats for at in range(1, len(place))) >= apart
+            for start in range(low, high - len(place) + 1)
+        )
+
+    def is_said_size(place: list[int]) -> bool:
+        """Whether `said` has the numbers there right before the measure word of the last."""
+        pair = [ours.numbers[at] for at in place[-2:]]
+        if len(pair) == 1 or not _is_parted_size(kept, *pair):
+            return False
+        first, measure = place[0], place[-1] + 1
+        low, high, added = _window(found, first, measure, len(theirs.keys))
+        phrase = ours.keys[first : measure + 1]
+        # Cleanup adds no word before the numbers.
+        for last in range(low + added + len(phrase) - 1, high):
+            if theirs.keys[last + 1 - len(phrase) : last + 1] == phrase and last + 1 == high:
+                return True
+        return False
+
     chars = list(kept)
-    for value, places in _places(kept).items():
-        others = [(other, _tail(said, other[-1].end, theirs)) for other in spoken.get(value, [])]
+    for value_places in places.values():
         ends: list[int] = []
-        for index, place in enumerate(places):
-            size = place[-1]
-            if (
-                len(place) == 1
-                or not _SENTENCE_GAP.fullmatch(kept, place[-2].end, size.start)
-                or not _HYPHEN_MEASURE.match(kept, size.end)
-            ):
+        for place in value_places:
+            if is_said(place):
                 continue
-            first, last = sorted((index, index + len(others) - len(places)))
-            same = others[max(first, 0) : last + 1]
-            tail = _tail(kept, size.end, ours)
-            if all(there != tail for _, there in same) or any(
-                len(other) < len(place) or measure != tail[0] for other, (measure, _) in same
-            ):
+            if not is_said_size(place):
                 break
-            if any(_said_apart(other) < _said_apart(place) for other, _ in same):
-                ends.append(place[-2].end)
+            ends.append(ours.ends[place[-2]])
         else:
             for end in ends:
                 chars[end] = ","
@@ -1428,7 +1508,7 @@ def _number_diff(before: str, after: str) -> NumberDiff:
         _ordinals_in_words(said, kept, spoken_next, kept_next),
         _ordinals_in_words(kept, said, kept_next, spoken_next),
     )
-    kept = _join_sizes(kept, said, kept_next, spoken_next)
+    kept = _join_sizes(kept, said)
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
