@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import io
 import os
+import pty
 import subprocess
 import sys
 from pathlib import Path
@@ -109,6 +110,23 @@ def test_a_pipe_with_room_in_its_last_page_gets_both_lines_as_the_stream_spells_
     assert said[0] == line.encode("latin-1", "backslashreplace")
     assert said[1].startswith(b"scribe: merged 0 app words and 3 of 3 mic words")
     assert len(said) == 2
+
+
+def test_a_terminal_escape_in_a_wordless_name_is_printed_only_on_a_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / "a\x1b[31mb.json")
+    said: list[bytes] = []
+    for reader, writer in (os.pipe(), pty.openpty()):
+        with os.fdopen(writer, "w", encoding="utf-8") as stderr:
+            monkeypatch.setattr(sys, "stderr", stderr)
+            app(["merge", str(mic), str(far)], standalone_mode=False)
+            said.append(os.read(reader, 1 << 16).partition(b" has no words")[0])
+        os.close(reader)
+
+    start = f"scribe: APP {tmp_path}/a"
+    assert said == [f"{start}b.json".encode(), f"{start}\x1b[31mb.json".encode()]
 
 
 def test_the_readme_says_a_failed_write_to_stderr_does_not_fail_a_finished_merge() -> None:

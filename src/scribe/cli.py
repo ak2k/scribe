@@ -611,8 +611,10 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
         # A write to a full pipe can wait for a reader that itself waits for this program to end;
         # one that is only behind makes room within the second.
         if not ask_room or select.select([], [descriptor], [], 1)[1]:
-            line = f"scribe: {_one_line(message)}\n"
-            os.write(descriptor, line.encode(stream.encoding, "backslashreplace"))
+            # Off a terminal, typer strips the escapes a file name can hold.
+            line = io.StringIO()
+            typer.echo(f"scribe: {_one_line(message)}", file=line, color=stream.isatty())
+            os.write(descriptor, line.getvalue().encode(stream.encoding, "backslashreplace"))
 
 
 def _kept_as_is(out: Path) -> str | None:
