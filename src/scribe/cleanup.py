@@ -1485,8 +1485,10 @@ def _join_sizes(kept: str, said: str) -> str:
         new = None
         if measure + 1 < len(found) and found[measure + 1] is None:
             new = ours.keys[measure + 1]
-        # Cleanup adds no word before the numbers.
-        for last in range(low + added + len(phrase) - 1, high):
+        # Words added before the numbers and said after them show that cleanup moved the two.
+        before = ours.keys[first - added : first]
+        moved = added > 0 and not set(theirs.keys[low:]).isdisjoint(before)
+        for last in range(low + len(phrase) - 1 + (added if moved else 0), high):
             if theirs.keys[last + 1 - len(phrase) : last + 1] != phrase:
                 continue
             # A size that ends its sentence takes no noun from the next ("five foot. Boards").

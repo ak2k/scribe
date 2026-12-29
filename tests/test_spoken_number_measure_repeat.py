@@ -876,3 +876,18 @@ def test_a_dropped_number_leaves_each_count_and_its_equal_size() -> None:
         for said in dropped
     ]
     assert [(diff.missing, diff.reduced, diff.added) for diff in diffs] == [([], ["6"], [])] * 3
+
+
+def test_a_corrected_name_before_a_count_and_its_size_adds_no_number() -> None:
+    faithful = [
+        ("For aws five five page memos.", "For Amazon Web Services 5. 5-page memos."),
+        # The name is also said later, as it is written.
+        ("Send ackme five five page memos on Acme.", "Send Acme 5. 5-page memos on Acme."),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+    # Words said after the two stand before them, so cleanup moved the two.
+    moved = [
+        ("At five, five page forms. Forms are due.", "Page forms. 5. 5-page forms are due."),
+        ("Get five five page forms. Then we call Kim.", "Get. Then we call Kim 5. 5-page forms."),
+    ]
+    assert {row: verify_numbers(*row).added for row in moved} == {row: ["5"] for row in moved}
