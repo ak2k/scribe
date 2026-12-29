@@ -721,3 +721,18 @@ def test_a_stutter_of_another_speaker_adds_no_count_before_an_equal_size() -> No
         ("Six, um, six men. Six six year old kids.", "6 men. 6. 6-year-old kids."),
     ]
     assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+
+
+def test_a_copy_too_many_before_the_sentence_end_is_added() -> None:
+    said = "Meet at five five page reports."
+    invented = [
+        (said, "Meet at 5, 5. 5-page reports."),
+        (said, "Meet at 5/5. 5-page reports."),
+        (said.replace("five five", "five five five"), "Meet at 5, 5, 5. 5-page reports."),
+        (said.replace("five five", "five, um, five"), "Meet at 5, 5, 5. 5-page reports."),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+    kept = verify_numbers(
+        said.replace("five five", "five five five"), "Meet at 5, 5. 5-page reports."
+    )
+    assert not kept.drifted

@@ -1385,11 +1385,11 @@ def _join_sizes(kept: str, said: str, ours: re.Pattern[str], theirs: re.Pattern[
 
     Cleanup can write "five five page reports" as "5. 5-page reports". The comma makes the
     two a repeat, where `said` has one. A hyphen must tie the second to its measure word, and
-    `said` must have the value more than once in the same place, before the same two words.
-    Cleanup keeps the order, so the same place is as far from the first place of the value
-    or from the last one. Where the two differ, this must hold for each place between them.
-    If one pair of a value was not said, none is joined: a number that cleanup dropped would
-    hide it.
+    `said` must have as many copies of the value in the same place, before the same measure
+    and the same word after it. Cleanup keeps the order, so the same place is as far from the
+    first place of the value or from the last one. Where the two differ, each place between
+    them must have the copies and the measure, and one of them the word. If one pair of a
+    value was not said, none is joined: a number that cleanup dropped would hide it.
     `ours` and `theirs` find the word after a measure in `kept` and in `said`.
     """
     spoken = _places(said)
@@ -1410,7 +1410,7 @@ def _join_sizes(kept: str, said: str, ours: re.Pattern[str], theirs: re.Pattern[
             tail = _tail(kept, size.end, ours)
             tails = [_tail(said, other[-1].end, theirs) for other in same]
             if tail not in tails or any(
-                len(other) == 1 or measure != tail[0]
+                len(other) < len(place) or measure != tail[0]
                 for other, (measure, _) in zip(same, tails, strict=True)
             ):
                 break
