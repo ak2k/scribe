@@ -450,8 +450,10 @@ whose durations differ by more than 2 s, as not two sides of one call, and two
 wordless transcripts. When one side is wordless, `merge` keeps the other
 side's words and prints a line naming the wordless side. Read that line: the
 side was muted or missed by the recording, as when the Application block names
-the wrong app. Files from one Audio Hijack session need no offset; for files
-recorded apart, `--offset SECONDS` gives how much later the microphone runs.
+the wrong app. A finished merge still prints its path and exits 0 when writing
+that line or the summary to stderr fails. Files from one Audio Hijack session
+need no offset; for files recorded apart, `--offset SECONDS` gives how much
+later the microphone runs.
 When the microphone's words repeat the call app's at a steady offset other than
 the one applied, `merge` prints a second line naming that offset and does not
 apply it.
@@ -674,8 +676,11 @@ term comes back as the term ("voice ink" becomes "VoiceInk"). Identifier-shaped
 means a digit, a capital after a lowercase letter, or punctuation inside it, and
 at least 3 letters and digits; so `TODO`, `c++` and `.bashrc` are sent to xAI but
 never snapped to. Use an alias for those. A possessive "'s" on the run is kept:
-"voice ink's" becomes "VoiceInk's", with the apostrophe as it was heard. The
-file is re-read when it changes.
+"voice ink's" becomes "VoiceInk's", with the apostrophe as it was heard. An
+alias does the same: with `herder => herdr`, "herder's" comes back as "herdr's".
+An alias whose written side ends in "'s", such as `mcdonald => McDonald's`, gets
+no second one, and with `joe => Joe's Diner` a dictated "Joe's Diner" stays as it
+is. The file is re-read when it changes.
 
 `--override-terms FILE` names a second file in the same format, yours to edit
 when `--terms` is generated elsewhere: append `heard => written` and the next
