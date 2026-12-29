@@ -40,3 +40,7 @@ def test_punctuation_before_a_line_number_goes_with_the_number() -> None:
     assert extract_terms(f"prod-config.example.toml:{key}.:12") == []
     # With no line number to take off, a token is trimmed once, as any other.
     assert extract_terms("main.py((") == []
+
+
+def test_a_quoted_file_with_its_line_number_outside_the_quotes_is_the_file() -> None:
+    assert extract_terms("`src/scribe/cli.py`:120") == ["cli.py", "src/scribe/cli.py"]
