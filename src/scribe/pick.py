@@ -834,12 +834,13 @@ def _holds(
 ) -> bool:
     """Whether `said`, tokens and their starts, holds a part of a name of `names` in `side`.
 
-    The part is no farther from the name than the aligner pairs two words. Fillers aside, any
-    other word with it must leave them too few for an unheard stretch.
+    The part is more than the name's "and", and no farther from the name than the aligner pairs
+    two words. Fillers aside, any other word with it must leave them too few for an unheard
+    stretch.
     """
     kept = [said[index] for index in _filler_free([token for token, _ in said])]
     return any(
-        any(token in name and abs(start - at) <= BAND_S for token, start in kept)
+        any(token in name - {"and"} and abs(start - at) <= BAND_S for token, start in kept)
         and (len(kept) < UNHEARD_WORDS or name.issuperset(token for token, _ in kept))
         for at, name in (names[word] for word in side if word in names)
     )
