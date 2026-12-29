@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import dataclasses
 import errno
 import fcntl
@@ -591,26 +592,88 @@ def _warn(message: str) -> None:
     typer.echo(f"scribe: {_one_line(message)}", err=True)
 
 
-def _warn_or_drop(message: str) -> None:
+def _warn_escaped(message: str) -> None:
+    """Print a line with each character that a stderr of strict errors cannot encode escaped."""
+    while True:
+        try:
+            _warn(message)
+        except UnicodeEncodeError as exc:
+            # The stream names what it refused: its codec's name can be missing or another's.
+            refused = exc.object[exc.start : exc.end]
+            escaped = message.translate({ord(char): ascii(char)[1:-1] for char in refused})
+            if escaped == message:
+                raise
+            message = escaped
+        else:
+            return
+
+
+def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
     """Print a line that a stderr with no room or no reader loses, which must not fail or hang.
 
-    It goes past the stream's buffer: a line held there fails again at interpreter shutdown,
-    which exits 120.
+    Without `ask_room` it waits for room as any write does: a pipe can take a line that `select`
+    reports no room for.
     """
     stream = sys.stderr
     # A process started with no stderr has None here.
     if stream is None:
         return
+    alone = False
     with suppress(OSError, ValueError):
-        try:
-            descriptor = stream.fileno()
-        except io.UnsupportedOperation:
-            _warn(message)
-            return
         # A write to a full pipe can wait for a reader that itself waits for this program to end;
-        # one that is only behind makes room within the second.
-        if select.select([], [descriptor], [], 1)[1]:
-            os.write(descriptor, f"scribe: {_one_line(message)}\n".encode())
+        # one that is only behind makes room within the second. No descriptor, no such pipe.
+        if ask_room:
+            with suppress(AttributeError, io.UnsupportedOperation):
+                if not select.select([], [stream.fileno()], [], 1)[1]:
+                    return
+        # What the stream holds already goes first, so that this line cannot cost it.
+        stream.flush()
+        alone = True
+        # The stream writes the line, not its descriptor: only the stream knows its encoding, its
+        # color setting and what a wrapper around the descriptor does to the bytes.
+        _warn_escaped(message)
+        return
+    # The stream still holds the line, in front of all it is given next. Python's own kind of
+    # stderr can drop it: for one flush the writer under its buffer takes each byte and writes
+    # none. Any other keeps it, as does a codec that starts its text with a mark: the bytes
+    # dropped could be ones that the rest cannot be read without, such as a gzip header.
+    if (
+        alone
+        and type(stream) is io.TextIOWrapper
+        and type(stream.buffer) is io.BufferedWriter
+        and not "".encode(stream.encoding)
+    ):
+        methods: dict[str, object] = stream.buffer.raw.__dict__
+        own = {name: methods[name] for name in ("write",) if name in methods}
+        methods["write"] = len
+        try:
+            with suppress(OSError, ValueError):
+                stream.flush()
+                return
+        finally:
+            del methods["write"]
+            methods.update(own)
+    # Registered once, however many lines are held.
+    atexit.unregister(_release_unwritable_stderr)
+    atexit.register(_release_unwritable_stderr)
+
+
+def _release_unwritable_stderr() -> None:
+    """Put an empty stderr in place of one that at exit still cannot write what it holds.
+
+    The interpreter's last flush of it would exit 120. Its descriptor stays as it is, since
+    stdout may write there too, and a path that stdout did not take must fail the run.
+    """
+    stream = sys.stderr
+    if stream is None:
+        return
+    try:
+        stream.flush()
+    except (OSError, ValueError):
+        # One stream for both is flushed as stdout too. A path it refused has raised already.
+        if sys.stdout is stream:
+            sys.stdout = io.StringIO()
+        sys.stderr = io.StringIO()
 
 
 def _kept_as_is(out: Path) -> str | None:
@@ -2482,7 +2545,10 @@ def merge(
 
     for role, side in (("MIC", mic_file), ("APP", app_file)):
         if not side.transcript.words:
-            _warn(f"{role} {side.path} has no words; merged the other side's words alone")
+            _warn_or_drop(
+                f"{role} {side.path} has no words; merged the other side's words alone",
+                ask_room=False,
+            )
     _report_merge(merged)
     # The path goes first: the offset line may use up the room left in an output they share.
     try:
@@ -2495,10 +2561,11 @@ def _report_merge(merged: Merged) -> None:
     words = merged.transcript.words
     kept = sum(word.track == MIC for word in words)
     runs = "/".join(str(count) for count in count_runs(merged.dropped))
-    _warn(
+    _warn_or_drop(
         f"merged {len(words) - kept} app words and {kept} of {kept + len(merged.dropped)} mic "
         f"words; {len(merged.dropped)} mic words dropped as {BLEED_RULE} copies, by run length "
-        f"1/2/3+: {runs}; offset {merged.offset:+.3f} s, from --offset"
+        f"1/2/3+: {runs}; offset {merged.offset:+.3f} s, from --offset",
+        ask_room=False,
     )
 
 
