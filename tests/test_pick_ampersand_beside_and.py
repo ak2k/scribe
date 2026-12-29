@@ -106,13 +106,17 @@ def test_a_name_both_sides_write_with_an_ampersand_moves_no_other_name() -> None
     assert _spots(heard, said) == []
 
 
-def test_a_name_heard_in_part_a_second_late_is_a_spot_as_it_is_in_time() -> None:
-    said = _said("at AT&T home")
+def test_a_name_is_no_spot_against_a_word_said_long_before_it() -> None:
+    # The first "at" can pair with the one at 3 s, but the second was said 57 s before "AT&T".
+    said = [*_said("we looked at at"), *_said("today", 73.0)]
+    heard = [*_said("we looked"), *_said("at", 3.0), *_said("AT&T called today", 60.0)]
 
-    for late in (0.0, 1.0):
-        heard = _said("AT at home", late)
-        assert _spots(said, heard) == [("AT&T", "at")], late
-        assert _spots(heard, said) == [("at", "AT&T")], late
+    assert _spots(said, heard) == []
+    assert _spots(heard, said) == []
+    # Only the name counts, not a word said long after it.
+    said = [*_said("sales and R&D at AT&T called"), *_said("back today", 14.0)]
+    heard = [*_said("sales and R and D at AT"), *_said("today", 15.0)]
+    assert _spots(said, heard) == [("AT&T called back", "AT")]
 
 
 def test_a_name_heard_in_part_beside_a_filler_or_another_word_is_a_spot_either_way() -> None:
@@ -126,3 +130,12 @@ def test_a_name_heard_in_part_beside_a_filler_or_another_word_is_a_spot_either_w
     for name, (one, other, (whole, part)) in cases.items():
         assert _spots(one, other) == [(whole, part)], name
         assert _spots(other, one) == [(part, whole)], name
+
+
+def test_a_name_heard_in_part_a_second_late_is_a_spot_as_it_is_in_time() -> None:
+    said = _said("at AT&T home")
+
+    for late in (0.0, 1.0):
+        heard = _said("AT at home", late)
+        assert _spots(said, heard) == [("AT&T", "at")], late
+        assert _spots(heard, said) == [("at", "AT&T")], late

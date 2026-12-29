@@ -759,11 +759,12 @@ class _Alignment:
                 start -= 1
                 # The words between, steps [first, low), would pair with [start, part) instead.
                 part = low - (first - start)
+                over, left = slice(low, high), slice(part, low)
                 if (
                     self.tokens[start:part] == self.tokens[first:low]
                     and (
-                        _holds(my_names, side[low:high], self.tokens[part:low])
-                        or _holds(their_names, other[part:low], self.tokens[low:high])
+                        _holds(my_names, side[over], self._said(theirs, other, left))
+                        or _holds(their_names, other[left], self._said(mine, side, over))
                     )
                     # No farther apart than the aligner pairs two words.
                     and all(
@@ -777,6 +778,16 @@ class _Alignment:
                     side[start:low] = side[first:low] + alone
                     break
         return _Alignment.over(matched, self.tokens, other, side)
+
+    def _said(
+        self, words: Sequence[Word], side: Sequence[int | None], steps: slice
+    ) -> list[tuple[str, float]]:
+        """Return the tokens `side` has in `steps`, each with the start of its word in `words`."""
+        return [
+            (token, words[word].start)
+            for token, word in zip(self.tokens[steps], side[steps], strict=True)
+            if word is not None
+        ]
 
     def spans(self) -> list[tuple[int, int]]:
         """Return the step ranges of the spots, before any is judged a difference in form."""
@@ -816,18 +827,21 @@ def _extents(side: Sequence[int | None]) -> dict[int, tuple[int, int]]:
     return extents
 
 
-def _holds(names: dict[int, set[str]], side: Sequence[int | None], tokens: Sequence[str]) -> bool:
-    """Whether `tokens` hold a part of a name of `names` in `side`.
+def _holds(
+    names: dict[int, tuple[float, set[str]]],
+    side: Sequence[int | None],
+    said: Sequence[tuple[str, float]],
+) -> bool:
+    """Whether `said`, tokens and their starts, holds a part of a name of `names` in `side`.
 
-    Fillers aside, any other word among them must leave them too few for an unheard stretch.
+    The part is no farther from the name than the aligner pairs two words. Fillers aside, any
+    other word with it must leave them too few for an unheard stretch.
     """
-    said = [tokens[index] for index in _filler_free(tokens)]
+    kept = [said[index] for index in _filler_free([token for token, _ in said])]
     return any(
-        names[word].issuperset(said)
-        if len(said) >= UNHEARD_WORDS
-        else not names[word].isdisjoint(said)
-        for word in side
-        if word in names
+        any(token in name and abs(start - at) <= BAND_S for token, start in kept)
+        and (len(kept) < UNHEARD_WORDS or name.issuperset(token for token, _ in kept))
+        for at, name in (names[word] for word in side if word in names)
     )
 
 
@@ -851,10 +865,11 @@ def _written_apart(words: Sequence[Word], names: Collection[int]) -> list[Word]:
     ]
 
 
-def _name_tokens(words: Sequence[Word]) -> dict[int, set[str]]:
+def _name_tokens(words: Sequence[Word]) -> dict[int, tuple[float, set[str]]]:
+    """Map each name in `words` to its start and its tokens as written apart."""
     names = _names(words)
     apart = _written_apart(words, names)
-    return {name: set(norm_tokens(apart[name].text)) for name in names}
+    return {name: (words[name].start, set(norm_tokens(apart[name].text))) for name in names}
 
 
 def _aligned(
