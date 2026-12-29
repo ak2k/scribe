@@ -87,3 +87,12 @@ def test_a_name_said_three_times_is_no_spot_where_one_side_writes_it_apart() -> 
 
     assert _spots(said, heard) == []
     assert _spots(heard, said) == []
+
+
+def test_a_name_is_no_spot_against_a_word_said_after_a_long_pause() -> None:
+    # The "at" said a minute before is another word, so "AT&T" was heard on one side only.
+    said = [*_said("we looked"), *_said("at AT&T today", 60.0)]
+    heard = [*_said("we looked at"), *_said("at", 60.0), *_said("today", 62.0)]
+
+    assert _spots(said, heard) == []
+    assert _spots(heard, said) == []

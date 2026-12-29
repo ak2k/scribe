@@ -38,6 +38,7 @@ from scribe.schema import Word
 from scribe.speakers import DEFAULT_CONCURRENCY, SpeakerBackend, ask_all, cut_points, render
 from scribe.spoken_numbers import ORDINAL_DIGITS, ORDINAL_WORDS, WORD_ORDINAL, digitize
 from scribe.vote import (
+    BAND_S,
     FILLERS,
     align_words,
     first_decrease,
@@ -721,12 +722,12 @@ class _Alignment:
 
         return kept(said, self.transcript_extents), kept(heard, self.reference_extents)
 
-    def facing(self, said: dict[int, set[str]], heard: dict[int, set[str]]) -> _Alignment:
+    def facing(self, said: Sequence[Word], heard: Sequence[Word]) -> _Alignment:
         """Pair words anew where that brings a name beside the part of it the other side has.
 
-        `said` and `heard` map each side's names to their tokens as written apart. "at AT&T"
-        against "at AT" takes as few edits with its "at" paired with the "AT", and the other
-        "at" and the name then lie apart in two one-sided runs, which make no spot.
+        `said` and `heard` are the words aligned. "at AT&T" against "at AT" takes as few edits
+        with its "at" paired with the "AT", and the other "at" and the name then lie apart in
+        two one-sided runs, which make no spot.
         """
         aligned = self
         # The second round, on the steps reversed, looks past the words after a run as the first
@@ -741,9 +742,10 @@ class _Alignment:
             )
         return aligned
 
-    def _faced(self, mine: dict[int, set[str]], theirs: dict[int, set[str]]) -> _Alignment:
+    def _faced(self, mine: Sequence[Word], theirs: Sequence[Word]) -> _Alignment:
         """Do so for each run of the transcript alone, from the run before it; swap the sides."""
         matched, side, other = self.matched[:], self.transcript[:], self.reference
+        my_names, their_names = _name_tokens(mine), _name_tokens(theirs)
         for (_, first), (low, high) in pairwise(self.runs()):
             if any(word is not None for word in other[low:high]):
                 continue
@@ -752,9 +754,18 @@ class _Alignment:
                 start -= 1
                 # The words between, steps [first, low), would pair with [start, part) instead.
                 part = low - (first - start)
-                if self.tokens[start:part] == self.tokens[first:low] and (
-                    _holds(mine, side[low:high], self.tokens[part:low])
-                    or _holds(theirs, other[part:low], self.tokens[low:high])
+                if (
+                    self.tokens[start:part] == self.tokens[first:low]
+                    and (
+                        _holds(my_names, side[low:high], self.tokens[part:low])
+                        or _holds(their_names, other[part:low], self.tokens[low:high])
+                    )
+                    # No farther apart than the aligner pairs two words.
+                    and all(
+                        abs(mine[one].start - theirs[two].start) <= BAND_S
+                        for one, two in zip(side[first:low], other[start:part], strict=True)
+                        if one is not None and two is not None
+                    )
                 ):
                     alone = [None] * (first - start)
                     matched[start:low] = matched[first:low] + alone
@@ -858,7 +869,7 @@ def _aligned(
         said_tried |= said_lost
         heard_tried |= heard_lost
     if said_lost or heard_lost:
-        aligned = aligned.facing(_name_tokens(said_as), _name_tokens(heard_as))
+        aligned = aligned.facing(said_as, heard_as)
     return aligned, said_as, heard_as
 
 
