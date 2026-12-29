@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from scribe.cleanup import CleanupRequest, clean, strip_speaker_labels, verify_numbers
@@ -601,3 +602,292 @@ def test_a_measure_word_that_cleanup_drops_leaves_the_ties_to_count() -> None:
         ),
     ]
     assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+
+
+def test_a_sentence_end_between_a_count_and_its_equal_size_adds_no_number() -> None:
+    faithful = [
+        ("Meet at five five page reports are due.", "Meet at 5. 5-page reports are due."),
+        ("Is it five five page reports are due.", "Is it 5? 5-page reports are due."),
+        ("They want six six month plans are out.", "They want 6. Six-month plans are out."),
+        ("See five five page reports now.", "See 5! 5-page reports now."),
+    ]
+    drifted = {row: verify_numbers(*row) for row in faithful}
+    assert {row: diff.added for row, diff in drifted.items() if diff.drifted} == {}
+    invented = [
+        # One number was said, or fewer pairs than the cleaned text has.
+        ("Meet at five page reports are due.", "Meet at 5. 5-page reports are due.", ["5"]),
+        (
+            "Meet at five five page reports are due.",
+            "Meet at 5. 5-page reports are due. Bring 5.",
+            ["5"],
+        ),
+        # A stutter covers no new number of a later sentence.
+        ("At six, six, page Kim.", "At 6, page Kim. Send 6 nurses.", ["6"]),
+        ("At six, six, page Kim.", "At 6. 6-day passes, page Kim.", ["6"]),
+        # No hyphen shows the size, or what parts the two is no sentence end.
+        ("Meet at five five page reports.", "Meet at 5. 5 page reports.", ["5"]),
+        ("Meet at five five page reports.", "Meet at 5; 5-page reports.", ["5"]),
+        # The spoken repeat does not stand next to the same measure word.
+        ("We need five five, the day, page reports.", "We need 5. 5-page reports.", ["5"]),
+        ("They want six six day passes.", "They want 6. 6-page passes.", ["6"]),
+        # The value next to the measure word is no repeat, and the repeat is elsewhere.
+        (
+            "We need five five, the day, page reports and five page binders.",
+            "We need 5. 5-page reports and 5-page binders.",
+            ["5"],
+        ),
+        # With no blank after the sentence end, a comma would make one number of the two.
+        ("Is it five five page reports?", "Is it 5?5-page reports?", ["5"]),
+    ]
+    assert [verify_numbers(*row[:2]).added for row in invented] == [row[2] for row in invented]
+    # A sentence end between two values stays, so the first is no false start of the second.
+    parted = verify_numbers(
+        "Dial 1. Then dial 1. We want 100 100 page reports.", "Dial 1. 100-page reports."
+    )
+    assert (parted.missing, parted.reduced) == ([], ["1", "100"])
+    # A sentence end that was spoken parts two values, so one of them is still lost.
+    assert verify_numbers(
+        "Meet at five. Five page reports.", "Meet at 5-page reports."
+    ).reduced == ["5"]
+
+
+def test_readme_says_a_sentence_end_before_a_size_adds_no_number() -> None:
+    assert (
+        "A sentence end that cleanup puts between a count and its equal size adds no number "
+        'where a hyphen ties the size: "five five page reports" cleaned to "5. 5-page reports".'
+    ) in " ".join(_README.read_text(encoding="utf-8").split())
+
+
+def test_a_stutter_elsewhere_adds_no_count_before_an_equal_size() -> None:
+    forms = "We have a 6-page memo. Then we need 6. 6-page forms."
+    invented = [
+        ("We have a six, six page memo. Then we need six page forms.", forms),
+        ("We have a six, six, six page memo. Then we need six page forms.", forms),
+        (
+            "We need six page reports and six six page memos.",
+            "We need 6. 6-page reports, 6-page memos.",
+        ),
+        # The second six was not said next to the measure word.
+        ("We have a six, six page memo. Then we need forms for six.", forms),
+        # Cleanup dropped a phrase, and one of those said has no count.
+        (
+            "See six six page forms, six six page memos and a six page card.",
+            "See 6. 6-page forms and a 6. 6-page card.",
+        ),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["6"] for row in invented}
+    faithful = [
+        ("See six six page forms and a six page memo.", "See 6. 6-page forms and a 6-page memo."),
+        ("See a six page memo and six six page forms.", "See a 6-page memo and 6. 6-page forms."),
+        # Cleanup dropped a phrase, and each one said has the count.
+        (
+            "See six six page forms, six six page memos, six six page cards.",
+            "See 6. 6-page forms. 6. 6-page cards.",
+        ),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+
+
+def test_a_stutter_of_another_speaker_adds_no_count_before_an_equal_size() -> None:
+    due = "Meet at 6. 6-page forms are due."
+    invented = [
+        (
+            "At six, six page the doctor.\n\nMeet at six. Forms are due.",
+            f"At 6, page the doctor.\n\n{due}",
+        ),
+        (
+            "At six, six page the doctor. Meet at six. Forms are due.",
+            f"At 6, page the doctor. {due}",
+        ),
+        ("Get six, six page forms.\n\nMeet at six. Forms are due.", f"Get 6, page forms.\n\n{due}"),
+        # Cleanup dropped the stutter, and no number was said in the other place.
+        (
+            "At six, six page the doctor. Forms are due.",
+            "Page the doctor. 6. 6-page forms are due.",
+        ),
+        # A pair that was said makes no room for one that was not.
+        (
+            "Send six men. Get six six page forms. Meet at six. Cards are due.",
+            "Send men. Get 6. 6-page forms. Meet at 6. 6-page cards are due.",
+        ),
+        # The stutter in the place of the second pair stands before no measure word.
+        (
+            "Send six six day passes. At six, six, page Kim. Get six six day passes.",
+            "Send 6. 6-day passes. At 6. 6-day passes, page Kim. Get passes.",
+        ),
+        # The pair was said, and only the last number is new.
+        (
+            "Get six six page forms. Send six men.",
+            "Get 6. 6-page forms. Send 6 men. Bring 6.",
+        ),
+        # Two values that were said apart are no repeat, or the new number would be hidden.
+        (
+            "Meet at six. Six page forms are due. Get six six page cards.",
+            "Meet at 6. 6-page forms are due. Get 6-page cards. Bring 6.",
+        ),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["6"] for row in invented}
+    faithful = [
+        # A pair said as two values stays apart beside one said as a repeat.
+        (
+            "Meet at six. Six page forms are due. Then six six page cards.",
+            "Meet at 6. 6-page forms are due. Then 6. 6-page cards.",
+        ),
+        ("I saw six six year old kids.", "I saw 6. 6-year-old kids."),
+        # Cleanup writes the two values around a filler as one number.
+        (
+            "I saw six, um, six men. Get six six page forms. Send six six page cards.",
+            "I saw 6 men. Get 6. 6-page forms. Send 6. 6-page cards.",
+        ),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+
+
+def test_many_dropped_places_do_not_slow_the_search_for_a_count_and_its_size() -> None:
+    def seconds(pair: str) -> float:
+        before, after = (
+            "Get five five page forms now. " * 1200,
+            f"Get {pair}-page forms now. " * 600,
+        )
+        # The thread's own time, which a busy host does not add to.
+        started = time.thread_time()
+        assert not verify_numbers(before, after).drifted
+        return time.thread_time() - started
+
+    # Reading each spoken place again for each cleaned pair takes several times the plain run.
+    assert seconds("5. 5") < 2.5 * seconds("5, 5")
+
+
+def test_a_copy_too_many_before_the_sentence_end_is_added() -> None:
+    said = "Meet at five five page reports."
+    invented = [
+        (said, "Meet at 5, 5. 5-page reports."),
+        (said, "Meet at 5/5. 5-page reports."),
+        (said.replace("five five", "five five five"), "Meet at 5, 5, 5. 5-page reports."),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+    kept = verify_numbers(
+        said.replace("five five", "five five five"), "Meet at 5, 5. 5-page reports."
+    )
+    assert not kept.drifted
+
+
+def test_a_comma_in_another_place_leaves_a_count_and_its_equal_size() -> None:
+    said, kept = "Meet at five five page reports are due.", "Meet at 5. 5-page reports are due."
+    faithful = [
+        (f"At five page the doctor.\n\n{said}", f"At 5, page the doctor.\n\n{kept}"),
+        (f"{said}\n\nAt five page the doctor.", f"{kept}\n\nAt 5, page the doctor."),
+        (f"At five, uh, five page the doctor. {said}", f"At 5, page the doctor. {kept}"),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+
+
+def test_an_extra_number_elsewhere_is_added_beside_a_count_and_its_size() -> None:
+    said, kept = "We need five five page reports.", "We need 5. 5-page reports."
+    invented = [
+        (f"{said}\n\nThe rating was five.", f"{kept}\n\nThe rating was 5/5."),
+        (f"{said} We need five five day passes.", f"{kept} We need 5, 5, 5-day passes."),
+        # The number that cleanup dropped does not stand for the new one.
+        (f"Send five men. {said}", f"Send men. {kept} Bring 5."),
+        (f"Send five. At five, five men came. {said}", f"Send. At 5. 5 men came. {kept}"),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+
+
+def test_a_count_and_its_size_stand_for_none_of_another_speaker() -> None:
+    said, due = "Get five five page reports.", "Page reports are due. Send copies."
+    invented = [
+        (f"{said}\n\nGet page reports.", "Get page reports.\n\nGet 5. 5-page reports."),
+        (
+            f"{said}\n\nMeet at five. {due}",
+            "Get page reports.\n\nMeet at 5. 5-page reports are due. Send 5 copies.",
+        ),
+        ("We want five five page\n\nmemos are due.", "We want\n\n5. 5-page memos are due."),
+        # The turns do not pair up, or cleanup moved the two within a turn.
+        (f"{said}\n\nGet page reports.\n\nUm.", "Get page reports.\n\nGet 5. 5-page reports."),
+        (f"{said} Reports are due.", "Get reports. 5. 5-page reports are due."),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+    # A turn of fillers alone leaves no turn.
+    emptied = verify_numbers(f"Um.\n\n{said}", "Get 5. 5-page reports.")
+    assert not emptied.drifted
+
+
+def test_a_stutter_that_ends_a_sentence_makes_no_size_in_the_next_one() -> None:
+    invented = [
+        (
+            "We have five, five days. Passes expire tomorrow.",
+            "We have 5. 5-day passes expire tomorrow.",
+        ),
+        ("We have five, five days passes expire.", "We have 5. 5-day passes expire."),
+        ("He is five, five foot. Boards are due.", "He is 5. 5-foot boards are due."),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+    kept_end = verify_numbers(
+        "Read five five page. Reports are due.", "Read 5. 5-page. Reports are due."
+    )
+    assert not kept_end.drifted
+
+
+def test_a_corrected_word_after_the_measure_leaves_a_count_and_its_size() -> None:
+    faithful = [
+        ("We need five five page ackme reports.", "We need 5. 5-page Acme reports."),
+        ("We need five five page reports.", "We need 5. 5-page report."),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+    invented = [
+        # A word added is no correction, nor is one in the place of another phrase.
+        ("We need five five page reports.", "We need 5. 5-page annual reports."),
+        ("At five, five page the doctor. Forms are due.", "At 5. 5-page blue forms are due."),
+        # The new word is one of a phrase that cleanup dropped.
+        ("Get five five page memos and the forms.", "Get 5. 5-page forms."),
+        (
+            "Get five five page cards. See five page forms. Then five five page memos.",
+            "Get 5. 5-page cards. See 5. 5-page forms.",
+        ),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+
+
+def test_a_stutter_on_the_measure_word_leaves_a_count_and_its_size() -> None:
+    said, kept = "We need five five page reports.", "We need 5. 5-page reports."
+    faithful = [
+        (
+            f"{said}\n\nMeet at five. Five d- day passes are due.",
+            f"{kept}\n\nMeet at 5. 5-day passes are due.",
+        ),
+        ("We need five five p- page reports.", kept),
+        ("We need five five page, page reports.", kept),
+        ("We need five five, um, page kind of reports.", kept),
+        # Two values said apart, with no size, stay apart.
+        (f"At five. Five men came. {said}", f"At 5. 5 men came. {kept}"),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+
+
+def test_a_dropped_number_leaves_each_count_and_its_equal_size() -> None:
+    dropped = [
+        ("See six six page forms.", "Bring six men. See six six page cards."),
+        ("See six six page forms.", "See six six day passes. See six six page cards."),
+        ("Ship six page memos. See six six page forms.", "See six six page cards."),
+    ]
+    diffs = [
+        verify_numbers(" ".join(said), "See 6. 6-page forms. See 6. 6-page cards.")
+        for said in dropped
+    ]
+    assert [(diff.missing, diff.reduced, diff.added) for diff in diffs] == [([], ["6"], [])] * 3
+
+
+def test_a_corrected_name_before_a_count_and_its_size_adds_no_number() -> None:
+    faithful = [
+        ("For aws five five page memos.", "For Amazon Web Services 5. 5-page memos."),
+        # The name is also said later, as it is written.
+        ("Send ackme five five page memos on Acme.", "Send Acme 5. 5-page memos on Acme."),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+    # Words said after the two stand before them, so cleanup moved the two.
+    moved = [
+        ("At five, five page forms. Forms are due.", "Page forms. 5. 5-page forms are due."),
+        ("Get five five page forms. Then we call Kim.", "Get. Then we call Kim 5. 5-page forms."),
+    ]
+    assert {row: verify_numbers(*row).added for row in moved} == {row: ["5"] for row in moved}
