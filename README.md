@@ -69,7 +69,11 @@ on transcripts already written; it exits 2 when the two record different audio
 (their `source.sha256` differ). `scribe pick TRANSCRIPT REFERENCE` has a model
 pick, at each spot where the two disagree, which of their two readings was
 said, from the conversation around it (`--context` adds background such as who
-was there); the words, not the audio, go to Anthropic through `claude`.
+was there); the words, not the audio, go to Anthropic through `claude`. An "&"
+inside a word ("AT&T") where the other transcript has "and" makes no spot.
+There are exceptions: a word right beside another "and" ("and R&D" against "and
+R and D") or written with points ("A.T.&T." against "A.T. and T.") can still be
+a spot.
 
 Unless `--no-pick` is given, `transcribe` then runs that pick itself, on its
 filled words against Parakeet's (`--pick-model`, default opus, and
@@ -399,6 +403,8 @@ size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 ther
 A count right before an equal ordinal, as in "3 3rd-party loans", is no stutter either.
 The measures the check knows are day, week, month, year, page, mile and foot: in "ten
 ten-minute calls" the repeat still counts once.
+A sentence end that cleanup puts between a count and its equal size adds no number
+where a hyphen ties the size: "five five page reports" cleaned to "5. 5-page reports".
 Exit 2 is a bad input or a backend failure. `--max-budget-usd` is the ceiling for ONE
 call, and there is one call per chunk, with a floor near $0.10 a call.
 

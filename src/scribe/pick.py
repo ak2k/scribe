@@ -136,6 +136,8 @@ _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
 # The unit separator, which no word holds and `WORD_ORDINAL` reads as a space.
 _WORD_APART = "\x1f"
+# An "&" inside a word ("AT&T"), not one that stands alone or ends a word.
+_AMPERSAND = re.compile(r"(?<=\w)&(?=\w)")
 
 
 @dataclass(frozen=True)
@@ -536,8 +538,14 @@ def alike(
     # A count stays a word before an ordinal in words ("two twelfth") and is read as a number before
     # one in digits ("2 12th"), so readings are also compared with every ordinal in digits, as one
     # token the number reader joins to no time or year ("two twenty first" reads as "2:20 first").
-    return _alike(first, second, before, after) or _alike(
-        *(_in_digits(side) for side in (first, second, before, after))
+    # One engine writes "AT&T" where the other writes "AT and T", and the "&" gives no token, so
+    # readings are also compared with each "&" inside a word as " and ". Only as a further
+    # comparison: rewritten in all of them, "AT&T" against "AT T" would be a spot.
+    sides = (first, second, before, after)
+    return (
+        _alike(*sides)
+        or _alike(*(_in_digits(side) for side in sides))
+        or _alike(*([_AMPERSAND.sub(" and ", text) for text in side] for side in sides))
     )
 
 
@@ -810,8 +818,9 @@ def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Sp
         both. Readings the same once normalized, with up to CONTEXT_TOKENS
         matched tokens on each side, are left out: equal, or words written apart
         on the other side (never split off as "a", "an" or "the"), or an acronym
-        against its letters said one at a time ("LLM", "L L M"). So is a spot
-        where either side holds only fillers other than "like".
+        against its letters said one at a time ("LLM", "L L M"), or an "&" inside
+        a word against "and" ("AT&T", "AT and T"). So is a spot where either side
+        holds only fillers other than "like".
 
     """
     return list(spot_contexts(transcript, reference))
@@ -1242,8 +1251,8 @@ def pick_readings(
         words and no turns; its engine params record the model, the prompt
         version, the reference, the counts, and each spot as [start, end,
         transcript words, reference words, picked], its start and end the
-        transcript words' own. A chunk whose call raised or whose reply is
-        unusable keeps the transcript's words at all its spots.
+        transcript words' own, from 0 on. A chunk whose call raised or whose
+        reply is unusable keeps the transcript's words at all its spots.
 
     Raises:
         ValueError: A word of either transcript starts before the word ahead of it.
@@ -1409,12 +1418,16 @@ def _params(
 
 
 def _row(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> tuple[float, float, str, str]:
-    """Return a spot's pick_record row but its side: start, end, transcript and reference words."""
+    """Return a spot's pick_record row but its side: start, end, transcript and reference words.
+
+    The start and end are the transcript words' own, from 0 on.
+    """
     held = said[spot.transcript.start : spot.transcript.stop]
     # A word can end before it starts; the row still ends no earlier than it starts.
+    # A recognizer can time a word before 0, and the record's readers refuse such a time.
     return (
-        held[0].start,
-        max(held[0].start, *(word.end for word in held)),
+        max(0.0, held[0].start),
+        max(0.0, held[0].start, *(word.end for word in held)),
         _joined(held),
         _joined(heard[spot.reference.start : spot.reference.stop]),
     )
@@ -1435,9 +1448,9 @@ def assemble(
         Its engine params are its own, then `params`, then pick_diarized (true
         when any word of `transcript` has a speaker, or an earlier pick said
         so), then pick_record: each spot as [start, end, transcript words,
-        reference words, side], its start and end the transcript words' own, then
-        pick_unheard: each stretch `unheard` finds as [start, end, words], its
-        start and end the reference words' own, from 0 on.
+        reference words, side], its start and end the transcript words' own, from
+        0 on, then pick_unheard: each stretch `unheard` finds as [start, end,
+        words], its start and end the reference words' own, from 0 on.
 
     Raises:
         InputValidationError: `transcript`'s own pick_diarized is not true or false.
