@@ -416,6 +416,28 @@ def test_a_line_that_a_stream_with_no_descriptor_still_holds_does_not_fail_the_m
     assert (code, printed) == (0, f"{out}\n".encode())
 
 
+def test_text_that_a_stdout_of_its_own_loses_still_fails_a_run_whose_stderr_lost_a_line(
+    tmp_path: Path,
+) -> None:
+    lose_stdout = """
+@atexit.register
+def lose():
+    reader, writer = os.pipe()
+    os.close(reader)
+    os.dup2(writer, 1)
+    sys.stdout.write("more")
+"""
+
+    code, printed, out = _run_wrapped(
+        tmp_path,
+        f"import atexit, os{_LEAVING}sys.stderr = "
+        f'io.TextIOWrapper(io.BufferedRWPair(io.BytesIO(), Reader()), "utf-8"){lose_stdout}',
+        subprocess.DEVNULL,
+    )
+
+    assert (code, printed) == (120, f"{out}\n".encode())
+
+
 class _Delegating(io.RawIOBase):
     """A raw writer that takes its methods from the one it stands for."""
 
@@ -448,19 +470,22 @@ def test_a_line_that_does_not_fit_leaves_a_delegated_writer_for_the_summary(
     assert said.count(b"\n") == 1
 
 
+# Room for either the caller's text or one line of the merge, and for neither until it is read.
+@pytest.mark.parametrize("room", [100, 0])
 def test_text_that_stderr_held_before_the_merge_is_not_lost_with_a_line_that_does_not_fit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room: int
 ) -> None:
     mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
     far = _side(tmp_path / "call.app.json")
-    # Room for either the caller's text or one line of the merge.
-    reader, writer = _pipe_with_room(100)
+    reader, writer = _pipe_with_room(room)
 
     with os.fdopen(writer, "w", encoding="utf-8") as stderr:
         monkeypatch.setattr(sys, "stderr", stderr)
         stderr.write("caller: result ready\n")
         app(["merge", str(mic), str(far)], standalone_mode=False)
-    said = os.read(reader, 1 << 20).lstrip(b"\0")
+        said = os.read(reader, 1 << 20).lstrip(b"\0")
+    if not room:
+        said = os.read(reader, 1 << 20)
     os.close(reader)
 
     assert said == b"caller: result ready\n"
