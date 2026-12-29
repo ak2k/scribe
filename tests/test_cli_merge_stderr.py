@@ -414,6 +414,38 @@ def test_a_line_that_a_stream_with_no_descriptor_still_holds_does_not_fail_the_m
     assert (code, printed) == (0, f"{out}\n".encode())
 
 
+class _Delegating(io.RawIOBase):
+    """A raw writer that takes its methods from the one it stands for."""
+
+    def __init__(self, raw: io.FileIO) -> None:
+        self.write = raw.write
+        self.writable = raw.writable
+
+
+def test_a_line_that_does_not_fit_leaves_a_delegated_writer_for_the_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / f"{'x' * 150}.json")
+    reader, writer = _pipe_with_room(160)
+    raised = None
+
+    with io.FileIO(writer, "w") as raw:
+        stderr = io.TextIOWrapper(io.BufferedWriter(_Delegating(raw)), "utf-8")
+        monkeypatch.setattr(sys, "stderr", stderr)
+        try:
+            app(["merge", str(mic), str(far)], standalone_mode=False)
+        except NotImplementedError as exc:
+            raised = exc
+    said = os.read(reader, 1 << 20).lstrip(b"\0")
+    os.close(reader)
+
+    assert raised is None
+    assert capsys.readouterr().out == f"{tmp_path / 'call.mic.merged.json'}\n"
+    assert said.startswith(_SUMMARY.encode())
+    assert said.count(b"\n") == 1
+
+
 def test_the_readme_says_a_failed_write_to_stderr_does_not_fail_a_finished_merge() -> None:
     readme = Path(__file__).parent.parent / "README.md"
 

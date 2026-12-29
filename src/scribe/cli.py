@@ -622,13 +622,16 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
     # writes none. A codecs writer passes `raw` through itself. Any other stream keeps the line.
     raw = cast("object", getattr(getattr(stream, "buffer", stream), "raw", None))
     if isinstance(raw, io.IOBase):
-        raw.write = len
+        methods: dict[str, object] = raw.__dict__
+        own = {name: methods[name] for name in ("write",) if name in methods}
+        methods["write"] = len
         try:
             with suppress(OSError, ValueError):
                 stream.flush()
                 return
         finally:
-            del raw.write
+            del methods["write"]
+            methods.update(own)
     # Registered once, however many lines are held.
     atexit.unregister(_release_unwritable_stderr)
     atexit.register(_release_unwritable_stderr)
