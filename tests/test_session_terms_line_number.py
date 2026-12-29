@@ -31,3 +31,12 @@ def test_the_readme_says_a_cited_file_is_kept_without_its_line_number() -> None:
         "A file cited with its line number, as in `src/scribe/cli.py:120`, "
         "is kept without the number."
     ) in text
+
+
+def test_punctuation_before_a_line_number_goes_with_the_number() -> None:
+    assert extract_terms("src/scribe/cli.py::120") == ["cli.py", "src/scribe/cli.py"]
+    # A "." left after the key would hide it from the credential test.
+    key = "Zq7" * 8
+    assert extract_terms(f"prod-config.example.toml:{key}.:12") == []
+    # With no line number to take off, a token is trimmed once, as any other.
+    assert extract_terms("main.py((") == []

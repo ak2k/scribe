@@ -361,9 +361,10 @@ def extract_terms(text: str) -> list[str]:
         token = _trim(raw)
         if "://" in token or token.lower().startswith("www."):
             continue
-        cited = _LINE_NUMBER.sub("", token)
-        if "/" in cited or _EXTENSION.search(cited):
-            token = cited
+        cited, numbered = _LINE_NUMBER.subn("", token)
+        if numbered and ("/" in cited or _EXTENSION.search(cited)):
+            # What stood before the number now ends the token, and a "." there would hide a key.
+            token = _trim(cited)
         if "/" in token:
             if _credential_shaped(token):
                 continue
