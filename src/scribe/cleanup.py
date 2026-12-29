@@ -1395,7 +1395,7 @@ def _join_sizes(kept: str, said: str, ours: re.Pattern[str], theirs: re.Pattern[
     spoken = _places(said)
     chars = list(kept)
     for value, places in _places(kept).items():
-        others = spoken.get(value, [])
+        others = [(other, _tail(said, other[-1].end, theirs)) for other in spoken.get(value, [])]
         ends: list[int] = []
         for index, place in enumerate(places):
             size = place[-1]
@@ -1408,13 +1408,11 @@ def _join_sizes(kept: str, said: str, ours: re.Pattern[str], theirs: re.Pattern[
             first, last = sorted((index, index + len(others) - len(places)))
             same = others[max(first, 0) : last + 1]
             tail = _tail(kept, size.end, ours)
-            tails = [_tail(said, other[-1].end, theirs) for other in same]
-            if tail not in tails or any(
-                len(other) < len(place) or measure != tail[0]
-                for other, (measure, _) in zip(same, tails, strict=True)
+            if all(there != tail for _, there in same) or any(
+                len(other) < len(place) or measure != tail[0] for other, (measure, _) in same
             ):
                 break
-            if any(_said_apart(other) < _said_apart(place) for other in same):
+            if any(_said_apart(other) < _said_apart(place) for other, _ in same):
                 ends.append(place[-2].end)
         else:
             for end in ends:

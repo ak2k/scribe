@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from scribe.cleanup import CleanupRequest, clean, strip_speaker_labels, verify_numbers
@@ -709,6 +710,21 @@ def test_a_stutter_of_another_speaker_adds_no_count_before_an_equal_size() -> No
             "Send six men. Get six six page forms. Meet at six. Cards are due.",
             "Send men. Get 6. 6-page forms. Meet at 6. 6-page cards are due.",
         ),
+        # The stutter in the place of the second pair stands before no measure word.
+        (
+            "Send six six day passes. At six, six, page Kim. Get six six day passes.",
+            "Send 6. 6-day passes. At 6. 6-day passes, page Kim. Get passes.",
+        ),
+        # The pair was said, and only the last number is new.
+        (
+            "Get six six page forms. Send six men.",
+            "Get 6. 6-page forms. Send 6 men. Bring 6.",
+        ),
+        # Two values that were said apart are no repeat, or the new number would be hidden.
+        (
+            "Meet at six. Six page forms are due. Get six six page cards.",
+            "Meet at 6. 6-page forms are due. Get 6-page cards. Bring 6.",
+        ),
     ]
     assert {row: verify_numbers(*row).added for row in invented} == {row: ["6"] for row in invented}
     faithful = [
@@ -717,10 +733,29 @@ def test_a_stutter_of_another_speaker_adds_no_count_before_an_equal_size() -> No
             "Meet at six. Six page forms are due. Then six six page cards.",
             "Meet at 6. 6-page forms are due. Then 6. 6-page cards.",
         ),
-        ("I saw six, um, six six year old kids.", "I saw 6. 6-year-old kids."),
-        ("Six, um, six men. Six six year old kids.", "6 men. 6. 6-year-old kids."),
+        ("I saw six six year old kids.", "I saw 6. 6-year-old kids."),
+        # Cleanup writes the two values around a filler as one number.
+        (
+            "I saw six, um, six men. Get six six page forms. Send six six page cards.",
+            "I saw 6 men. Get 6. 6-page forms. Send 6. 6-page cards.",
+        ),
     ]
     assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+
+
+def test_many_dropped_places_do_not_slow_the_search_for_a_count_and_its_size() -> None:
+    def seconds(pair: str) -> float:
+        before, after = (
+            "Get five five page forms now. " * 1200,
+            f"Get {pair}-page forms now. " * 600,
+        )
+        # The thread's own time, which a busy host does not add to.
+        started = time.thread_time()
+        assert not verify_numbers(before, after).drifted
+        return time.thread_time() - started
+
+    # Reading each spoken place again for each cleaned pair takes several times the plain run.
+    assert seconds("5. 5") < 2.5 * seconds("5, 5")
 
 
 def test_a_copy_too_many_before_the_sentence_end_is_added() -> None:
