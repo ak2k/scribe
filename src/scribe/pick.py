@@ -885,7 +885,8 @@ def _aligned(
     # "R&D" is one token, so the aligner pairs an "and" beside it with the one in "R and D". A
     # name left unmatched is aligned again as written apart, and kept so only where every step
     # of it matches: "AT&T" against "AT" stays a spot. Doing so can unmatch a name matched
-    # before, so names are looked for again, each tried once.
+    # before, so names are looked for again until no new one is unmatched. The ones left out
+    # before are tried with it, as the words beside them can now pair another way.
     said_and, heard_and = set[int](), set[int]()
     said_tried, heard_tried = set[int](), set[int]()
     while True:
@@ -899,8 +900,8 @@ def _aligned(
         heard_lost = _names(heard_as) - aligned.held(aligned.reference)
         if said_lost <= said_tried and heard_lost <= heard_tried:
             break
-        said_and |= said_lost - said_tried
-        heard_and |= heard_lost - heard_tried
+        said_and |= said_lost
+        heard_and |= heard_lost
         said_tried |= said_lost
         heard_tried |= heard_lost
     if said_and and heard_and:
