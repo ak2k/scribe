@@ -890,6 +890,16 @@ def test_the_docs_say_an_ampersand_inside_a_word_reads_as_and() -> None:
     assert '("AT&T", "AT and T")' in " ".join((find_spots.__doc__ or "").split())
 
 
+def test_the_readme_says_which_ampersand_pairs_are_still_spots() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        'There are exceptions: a word right beside another "and" ("and R&D" against "and R and D") '
+        'or written with points ("A.T.&T." against "A.T. and T.") can still be a spot.'
+        in " ".join(readme.split())
+    )
+
+
 def test_a_contraction_beside_a_repeated_word_is_no_spot() -> None:
     # "not" of "don't" is no false start of "note": it is a part of one written word, so only
     # the repeat of "note" differs, and a word said twice is no spot.
