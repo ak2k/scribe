@@ -21,7 +21,7 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -44,7 +44,7 @@ from scribe.spoken_numbers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from datetime import datetime
     from pathlib import Path
 
@@ -232,6 +232,8 @@ def _next_word_before(turn_end: str) -> re.Pattern[str]:
 
 
 _BREAK = r"\n[^\S\n]*\n"
+# The blanks between the words of a glossary entry: any, short of a blank line.
+_WORD_GAP = r"(?:[^\S\n]|\n(?![^\S\n]*\n))+"
 _NEXT_IN_TURN = _next_word_before(_BREAK)
 # For a cleaned text with a turn cut in chunks: a break with no end of a sentence can be the cut.
 _NEXT_IN_CHUNKS = _next_word_before(rf"[.!?\u2026][^\w\n]{{0,20}}{_BREAK}")
@@ -1040,12 +1042,16 @@ def _value_tokens(
     return tokens
 
 
-def verify_numbers(before: str, after: str) -> NumberDiff:
+def verify_numbers(
+    before: str, after: str, *, glossary: Mapping[str, str] | None = None
+) -> NumberDiff:
     """Compare the numeric tokens of two texts, with multiplicity.
 
     Args:
         before: Text as spoken.
         after: Text as cleaned.
+        glossary: Wrong to right. Right after an ordinal, a wrong side counts as the
+            first word of its right side.
 
     Returns:
         Tokens `before` carries that `after` lacks entirely (missing), tokens
@@ -1058,9 +1064,10 @@ def verify_numbers(before: str, after: str) -> NumberDiff:
     # "$.50" stands for ".50 dollars", and also for "fifty cents", whose number is a
     # 50 with no unit: of the two readings the one that differs less was meant.
     zeroed = [_NO_ZERO.sub(r"\g<1>0", text) for text in (before, after)]
-    diffs = [_number_diff(*zeroed)]
+    entries = _glossary_entries(glossary or {})
+    diffs = [_number_diff(*zeroed, glossary=entries)]
     if zeroed != [before, after]:
-        diffs.append(_number_diff(before, after))
+        diffs.append(_number_diff(before, after, glossary=entries))
     return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
 
 
@@ -1202,18 +1209,53 @@ class _Ordinal:
     after_one: bool = False
 
 
-def _next_word(text: str, end: int, pattern: re.Pattern[str]) -> str:
+# A glossary entry as the check reads it: where its wrong side stands, and its right side.
+_Entry = tuple[re.Pattern[str], str]
+
+
+class _Reader(Protocol):
+    """Reads the word after the place `end` in a text, by default through the glossary."""
+
+    def __call__(self, text: str, end: int, *, glossary: Sequence[_Entry] = ...) -> str: ...
+
+
+def _glossary_entries(glossary: Mapping[str, str]) -> list[_Entry]:
+    """The entries with a word on each side, the longest wrong side first."""
+    pairs = [
+        (wrong.split(), right)
+        for wrong, right in glossary.items()
+        if _word_after(right, 0, _NEXT_IN_TURN)
+    ]
+    pairs.sort(key=lambda pair: len(" ".join(pair[0])), reverse=True)
+    return [
+        (re.compile(_WORD_GAP.join(map(re.escape, words)) + r"(?!\w)", re.IGNORECASE), right)
+        for words, right in pairs
+        if words
+    ]
+
+
+def _word_after(text: str, end: int, pattern: re.Pattern[str]) -> str:
     found = pattern.match(text, end)
     word = re.sub(r"[.\s]", "", found["word"]).lower() if found else ""
     # "3rd" and "third" follow alike.
     return ORDINAL_WORDS.get(word, word).partition(" ")[0]
 
 
+def _next_word(text: str, end: int, *, pattern: re.Pattern[str], glossary: Sequence[_Entry]) -> str:
+    """The word after `end`, or where a glossary entry stands there, the word it is corrected to."""
+    found = pattern.match(text, end)
+    if found:
+        for wrong, right in glossary:
+            if wrong.match(text, found.start("word")):
+                return _word_after(right, 0, pattern)
+    return _word_after(text, end, pattern)
+
+
 def _is_after_one(text: str, start: int) -> bool:
     return _ONE_LAST.search(text, max(0, start - 12), start) is not None
 
 
-def _in_words(text: str, next_word: re.Pattern[str]) -> list[_Ordinal]:
+def _in_words(text: str, next_word: _Reader) -> list[_Ordinal]:
     leads = {lead.end(): lead.start() for lead in LONGER_ORDINAL.finditer(text)}
     ordinals: list[_Ordinal] = []
     for found in WORD_ORDINAL.finditer(text):
@@ -1224,7 +1266,7 @@ def _in_words(text: str, next_word: re.Pattern[str]) -> list[_Ordinal]:
         # "one sixty fifth" counts nothing, so only an ordinal of one word can follow a count.
         after_one = bool(found[3]) and _is_after_one(text, start)
         words = (found[3] or f"{found[1]} {found[2]}").lower()
-        after = _next_word(text, end, next_word)
+        after = next_word(text, end)
         ordinals.append(_Ordinal(words, start, end, after, longer=longer, after_one=after_one))
     return ordinals
 
@@ -1237,7 +1279,7 @@ def _is_priced(text: str, start: int, end: int) -> bool:
     return any(unicodedata.category(sign) == "Sc" for sign in signs)
 
 
-def _in_digits(text: str, next_word: re.Pattern[str]) -> list[_Ordinal]:
+def _in_digits(text: str, next_word: _Reader) -> list[_Ordinal]:
     ordinals: list[_Ordinal] = []
     for found in _ORDINAL_IN_DIGITS.finditer(text):
         day = found["day"]
@@ -1246,9 +1288,11 @@ def _in_digits(text: str, next_word: re.Pattern[str]) -> list[_Ordinal]:
         # "11st" and "May 0" are none, and "$10th" is an amount.
         if words is None or _is_priced(text, start, end):
             continue
-        after = _next_word(text, end, next_word)
-        # A sign with no value of its own can belong to the day across a comma ("10,%").
-        ended = _PHRASE_ENDS.match(text, end) and (not after or any(map(str.isalnum, after)))
+        after = next_word(text, end)
+        # A sign with no value of its own can belong to the day across a comma ("10,%"),
+        # also where the glossary has a word for it.
+        stands = next_word(text, end, glossary=())
+        ended = _PHRASE_ENDS.match(text, end) and (not stands or any(map(str.isalnum, stands)))
         ordinals.append(
             _Ordinal(
                 words,
@@ -1262,13 +1306,11 @@ def _in_digits(text: str, next_word: re.Pattern[str]) -> list[_Ordinal]:
     return ordinals
 
 
-def _plain_places(
-    text: str, ordinals: list[_Ordinal], next_word: re.Pattern[str]
-) -> set[tuple[str, str]]:
+def _plain_places(text: str, ordinals: list[_Ordinal], next_word: _Reader) -> set[tuple[str, str]]:
     """The value and the next word of each number to 99 that is no ordinal, as `places` has them."""
     starts = {ordinal.start for ordinal in ordinals}
     return {
-        (words, _next_word(text, found.end(), next_word))
+        (words, next_word(text, found.end()))
         for found in _SHORT_NUMBER.finditer(text)
         if found.start() not in starts and (words := _DAY_IN_WORDS.get(int(found[0])))
     }
@@ -1280,9 +1322,7 @@ def _split(ordinals: list[_Ordinal]) -> tuple[list[_Ordinal], list[_Ordinal]]:
     return whole, [ordinal for ordinal in ordinals if ordinal.longer and ordinal.after_one]
 
 
-def _ordinals_in_words(
-    text: str, other: str, ours: re.Pattern[str], theirs: re.Pattern[str]
-) -> str:
+def _ordinals_in_words(text: str, other: str, ours: _Reader, theirs: _Reader) -> str:
     """Put in words the ordinals that `text` has in digits and `other` in words.
 
     An ordinal in words is no number to the check, but the 10 of "10th" is. One is put in
@@ -1293,7 +1333,7 @@ def _ordinals_in_words(
     longer ordinal is none of its own, but "one tenth" is where the digits keep its "one".
     Of equal ordinals the first to go in words is one before the same word as in `other`, and the
     last is one that `other` has in digits: a stutter after it ("May 10, 10 people") still folds.
-    `ours` and `theirs` find the word after an ordinal in `text` and in `other`.
+    `ours` and `theirs` read the word after an ordinal in `text` and in `other`.
     """
     said, kept = _in_words(other, theirs), _in_words(text, ours)
     digits, others = _in_digits(text, ours), _in_digits(other, theirs)
@@ -1340,10 +1380,13 @@ def _ordinals_in_words(
     return "".join((*pieces, text[start:])).replace(_SCALED, "")
 
 
-def _number_diff(before: str, after: str) -> NumberDiff:
+def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> NumberDiff:
     said, kept = _marked_values(before), _marked_values(after)
     turns, pieces = (len(_PARAGRAPH_BREAK.findall(text)) for text in (said, kept))
-    spoken_next, kept_next = _NEXT_IN_TURN, _NEXT_IN_CHUNKS if pieces > turns else _NEXT_IN_TURN
+    spoken_next, kept_next = (
+        partial(_next_word, pattern=pattern, glossary=glossary)
+        for pattern in (_NEXT_IN_TURN, _NEXT_IN_CHUNKS if pieces > turns else _NEXT_IN_TURN)
+    )
     said, kept = (
         _ordinals_in_words(said, kept, spoken_next, kept_next),
         _ordinals_in_words(kept, said, kept_next, spoken_next),

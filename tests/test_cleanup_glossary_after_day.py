@@ -101,3 +101,22 @@ def test_the_readme_counts_a_glossary_correction_as_the_same_word() -> None:
         '"May tenth Ackme" cleaned to "May 10 Acme" is no difference. '
         "Only the first word of each right side is compared."
     ) in text
+
+
+def test_a_glossary_entry_hides_no_amount_after_a_bare_day() -> None:
+    amounts = [
+        # The sign stays the unit of the number, though the entry has a word for it.
+        ("May tenth", "May 10, \u20ac", {"\u20ac": "euros"}),
+        # The right side has no word to compare.
+        ("May tenth", "May 10 Ackme left", {"ackme": "-"}),
+    ]
+
+    diffs = [verify_numbers(said, written, glossary=entry) for said, written, entry in amounts]
+
+    assert [diff.added for diff in diffs] == [["10"], ["10"]]
+
+
+def test_a_glossary_entry_is_read_in_a_turn_cut_in_chunks() -> None:
+    said, written = "May tenth Ackme signed. We left", "May 10 Ackme signed.\n\nWe left"
+
+    assert verify_numbers(said, written, glossary={"ackme": "Acme"}).added == []
