@@ -602,6 +602,7 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
     # A process started with no stderr has None here.
     if stream is None:
         return
+    alone = False
     with suppress(OSError, ValueError):
         # A write to a full pipe can wait for a reader that itself waits for this program to end;
         # one that is only behind makes room within the second. No descriptor, no such pipe.
@@ -609,6 +610,9 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
             with suppress(AttributeError, io.UnsupportedOperation):
                 if not select.select([], [stream.fileno()], [], 1)[1]:
                     return
+        # What the stream holds already goes first, so that this line cannot cost it.
+        stream.flush()
+        alone = True
         # The stream writes the line, not its descriptor: only the stream knows its encoding, its
         # color setting and what a wrapper around the descriptor does to the bytes.
         try:
@@ -621,7 +625,7 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
     # buffer can be reached, that line is dropped: for one flush the writer takes each byte and
     # writes none. A codecs writer passes `raw` through itself. Any other stream keeps the line.
     raw = cast("object", getattr(getattr(stream, "buffer", stream), "raw", None))
-    if isinstance(raw, io.IOBase):
+    if alone and isinstance(raw, io.IOBase):
         methods: dict[str, object] = raw.__dict__
         own = {name: methods[name] for name in ("write",) if name in methods}
         methods["write"] = len

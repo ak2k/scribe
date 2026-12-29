@@ -446,6 +446,24 @@ def test_a_line_that_does_not_fit_leaves_a_delegated_writer_for_the_summary(
     assert said.count(b"\n") == 1
 
 
+def test_text_that_stderr_held_before_the_merge_is_not_lost_with_a_line_that_does_not_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / "call.app.json")
+    # Room for either the caller's text or one line of the merge.
+    reader, writer = _pipe_with_room(100)
+
+    with os.fdopen(writer, "w", encoding="utf-8") as stderr:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        stderr.write("caller: result ready\n")
+        app(["merge", str(mic), str(far)], standalone_mode=False)
+    said = os.read(reader, 1 << 20).lstrip(b"\0")
+    os.close(reader)
+
+    assert said == b"caller: result ready\n"
+
+
 def test_the_readme_says_a_failed_write_to_stderr_does_not_fail_a_finished_merge() -> None:
     readme = Path(__file__).parent.parent / "README.md"
 
