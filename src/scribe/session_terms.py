@@ -72,6 +72,9 @@ _DIGIT_LED = re.compile(r"[~$]?\d")
 # Case-uniform, as a hash or id prints; a digit is required so that words
 # spelled only in a-f, such as "defaced", are not taken for one.
 _HEX_RUN = re.compile(r"(?=[a-f]*\d)[\da-f]{7,}|(?=[A-F]*\d)[\dA-F]{7,}")
+# A whole run between other characters, as a Nix store hash or a lower-case key prints.
+# DIVERGE: 20 characters, as `_OPAQUE`; 3 digits keep a long word with a version digit.
+_LOWERCASE_RUN = re.compile(r"(?<![A-Za-z\d])(?=(?:[a-z]*\d){3})[a-z\d]{20,}(?![A-Za-z\d])")
 # A known key prefix followed by key material; "xai-stt" is not a key.
 # A Hugging Face key holds no "_" or "-" after its prefix, so "hf_hub_download" is not one.
 _KEY_PREFIX = re.compile(
@@ -259,6 +262,9 @@ def format_block(block: SessionBlock) -> str:
 def parse_blocks(text: str) -> list[SessionBlock]:
     """Parse `current.txt`: per session, a `# session` header line, then its terms.
 
+    A term that holds a `_LOWERCASE_RUN` is left out: a hook older than this
+    reader, as on a host not yet upgraded, still writes one.
+
     Raises:
         InputValidationError: a `# session` line is malformed, or a term comes
             before any header, as in a file an older hook wrote. The message
@@ -283,7 +289,8 @@ def parse_blocks(text: str) -> list[SessionBlock]:
         elif line and not line.startswith("#"):
             if not parts:
                 raise InputValidationError(f"line {number}: a term before any session header")
-            parts[-1][1].append(line)
+            if _LOWERCASE_RUN.search(line) is None:
+                parts[-1][1].append(line)
     return [replace(head, terms=tuple(terms)) for head, terms in parts]
 
 
@@ -318,6 +325,7 @@ def _admissible(term: str) -> bool:
         and not (term.isalpha() and term.isupper())
         and _DIGIT_LED.match(term) is None
         and _HEX_RUN.search(term) is None
+        and _LOWERCASE_RUN.search(term) is None
         and not _credential_shaped(term)
     )
 
