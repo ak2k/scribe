@@ -792,3 +792,22 @@ def test_an_extra_number_elsewhere_is_added_beside_a_count_and_its_size() -> Non
         (f"Send five. At five, five men came. {said}", f"Send. At 5. 5 men came. {kept}"),
     ]
     assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+
+
+def test_a_count_and_its_size_stand_for_none_of_another_speaker() -> None:
+    said, due = "Get five five page reports.", "Page reports are due. Send copies."
+    invented = [
+        (f"{said}\n\nGet page reports.", "Get page reports.\n\nGet 5. 5-page reports."),
+        (
+            f"{said}\n\nMeet at five. {due}",
+            "Get page reports.\n\nMeet at 5. 5-page reports are due. Send 5 copies.",
+        ),
+        ("We want five five page\n\nmemos are due.", "We want\n\n5. 5-page memos are due."),
+        # The turns do not pair up, or cleanup moved the two within a turn.
+        (f"{said}\n\nGet page reports.\n\nUm.", "Get page reports.\n\nGet 5. 5-page reports."),
+        (f"{said} Reports are due.", "Get reports. 5. 5-page reports are due."),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+    # A turn of fillers alone leaves no turn.
+    emptied = verify_numbers(f"Um.\n\n{said}", "Get 5. 5-page reports.")
+    assert not emptied.drifted
