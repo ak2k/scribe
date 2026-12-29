@@ -1,0 +1,33 @@
+"""The terms hook reads a file cited with its line number as the file."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from scribe.session_terms import extract_terms
+
+
+def test_a_file_cited_with_its_line_number_is_the_file_itself() -> None:
+    cited = "see src/scribe/cli.py:120, cli.py:133:7 and notes.md:12-20. on akms25:8080"
+
+    assert extract_terms(cited) == [
+        "cli.py",
+        "src/scribe/cli.py",
+        "cli.py",
+        "notes.md",
+        "akms25:8080",
+    ]
+    # A path with no extension loses its number too, and 6 digits are still a line.
+    assert extract_terms("scripts/run:7 cli.py:123456") == ["scripts/run", "cli.py"]
+    # A run of 7 digits is the shape of a hash, so the token stays refused whole.
+    assert extract_terms("cli.py:1234567") == []
+
+
+def test_the_readme_says_a_cited_file_is_kept_without_its_line_number() -> None:
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    text = " ".join(readme.read_text(encoding="utf-8").split())
+
+    assert (
+        "A file cited with its line number, as in `src/scribe/cli.py:120`, "
+        "is kept without the number."
+    ) in text
