@@ -178,3 +178,10 @@ def test_a_part_of_a_name_may_be_long_but_not_an_unheard_stretch() -> None:
     said, heard = _said("we met at AT&T today"), _said("we met at the new office at today", 1.0)
     assert _spots(said, heard) == []
     assert unheard(said, heard) == [(3.0, 6.4, "at the new office")]
+
+
+def test_a_filler_of_two_words_counts_for_nothing_after_the_part_of_a_name_either() -> None:
+    said, heard = _said("AT&T at home"), _said("AT you know at home", 1.0)
+
+    assert _spots(said, heard) == [("AT&T", "AT you know")]
+    assert _spots(heard, said) == [("AT you know", "AT&T")]

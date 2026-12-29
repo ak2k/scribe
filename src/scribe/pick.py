@@ -788,11 +788,14 @@ class _Alignment:
         self, words: Sequence[Word], side: Sequence[int | None], steps: slice
     ) -> list[tuple[str, float]]:
         """Return the tokens `side` has in `steps`, each with the start of its word in `words`."""
-        return [
-            (token, words[word].start)
-            for token, word in zip(self.tokens[steps], side[steps], strict=True)
+        said = [
+            (word, token)
+            for word, token in zip(side[steps], self.tokens[steps], strict=True)
             if word is not None
         ]
+        # In the order said on reversed steps too, so that "you know" reads as a filler.
+        said.sort(key=lambda each: each[0])
+        return [(token, words[word].start) for word, token in said]
 
     def spans(self) -> list[tuple[int, int]]:
         """Return the step ranges of the spots, before any is judged a difference in form."""
