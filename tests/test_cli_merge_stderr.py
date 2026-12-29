@@ -15,7 +15,10 @@ import pytest
 
 from scribe.cli import app
 from scribe.schema import Engine, Source, Transcript, Word
-from tests.test_cli_merge import _far_pair  # pyright: ignore[reportPrivateUsage]  # its pair
+from tests.test_cli_merge import (
+    _far_pair,  # pyright: ignore[reportPrivateUsage]  # its pair
+    _pipe_with_room,  # pyright: ignore[reportPrivateUsage]  # its pipe
+)
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Callable
@@ -317,6 +320,98 @@ def test_lines_that_a_full_stderr_loses_cost_no_later_line(
     os.close(reader)
 
     assert said == b"a later line\n"
+
+
+def _run_wrapped(
+    tmp_path: Path, wrap: str, stderr: int, name: str = "call.app.json"
+) -> tuple[int, bytes, Path]:
+    """The exit code and stdout of a merge run whose standard streams `wrap` builds, and --out."""
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / name)
+    out = tmp_path / "merged.json"
+    program = f"import gzip, io, sys\nfrom scribe.cli import app\n{wrap}\napp()"
+
+    # S603: this interpreter, a program of this module's and test-chosen paths. A run of its
+    # own, as the interpreter's end flushes the standard streams and sets the exit code.
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", program, "merge", mic, far, "--out", out],
+        stdout=subprocess.PIPE,
+        stderr=stderr,
+        check=False,
+        timeout=60,
+    )
+    return result.returncode, result.stdout, out
+
+
+def test_a_path_that_a_compressed_stream_shared_with_stderr_cannot_write_fails_the_run(
+    tmp_path: Path,
+) -> None:
+    reader, writer = _pipe_with_room(0)
+
+    code, _, out = _run_wrapped(
+        tmp_path,
+        'shared = gzip.GzipFile(fileobj=sys.stderr.buffer, mode="wb")\n'
+        "sys.stdout = sys.stderr = io.TextIOWrapper(shared)",
+        writer,
+    )
+    os.close(writer)
+    said = os.read(reader, 1 << 20).lstrip(b"\0")
+    os.close(reader)
+
+    assert len(Transcript.load(out).words) == 3
+    assert said == b""
+    assert code != 0
+
+
+def test_a_compressed_stderr_that_was_full_gets_a_later_line_once_it_has_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / "call.app.json")
+    reader, writer = _pipe_with_room(0)
+
+    with (
+        os.fdopen(writer, "wb") as pipe,
+        io.TextIOWrapper(gzip.GzipFile(fileobj=pipe, mode="wb"), "utf-8") as stderr,
+    ):
+        monkeypatch.setattr(sys, "stderr", stderr)
+        app(["merge", str(mic), str(far)], standalone_mode=False)
+        os.read(reader, 1 << 20)
+        stderr.write("a later line\n")
+    said = os.read(reader, 1 << 20)
+    os.close(reader)
+
+    assert gzip.decompress(said).decode().splitlines()[-1:] == ["a later line"]
+
+
+_LEAVING = """
+class Reader(io.BytesIO):
+    def write(self, data):
+        if self.getvalue():
+            raise BrokenPipeError
+        return super().write(data)
+class Forwarding:
+    def __init__(self, stream):
+        self.write, self.flush = stream.write, stream.flush
+"""
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        'io.TextIOWrapper(io.BufferedRWPair(io.BytesIO(), Reader()), "utf-8")',
+        'Forwarding(io.TextIOWrapper(io.BufferedWriter(Reader()), "utf-8"))',
+    ],
+    ids=["a two-way buffer", "an adapter that forwards"],
+)
+def test_a_line_that_a_stream_with_no_descriptor_still_holds_does_not_fail_the_merge(
+    tmp_path: Path, stream: str
+) -> None:
+    code, printed, out = _run_wrapped(
+        tmp_path, f"{_LEAVING}sys.stderr = {stream}", subprocess.DEVNULL
+    )
+
+    assert (code, printed) == (0, f"{out}\n".encode())
 
 
 def test_the_readme_says_a_failed_write_to_stderr_does_not_fail_a_finished_merge() -> None:

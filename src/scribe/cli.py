@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import dataclasses
 import errno
 import fcntl
@@ -594,9 +595,8 @@ def _warn(message: str) -> None:
 def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
     """Print a line that a stderr with no room or no reader loses, which must not fail or hang.
 
-    A stream's buffer keeps a line it could not write, and fails again on it at interpreter
-    shutdown, which exits 120: that line is dropped. Without `ask_room` it waits for room as any
-    write does: a pipe can take a line that `select` reports no room for.
+    Without `ask_room` it waits for room as any write does: a pipe can take a line that `select`
+    reports no room for.
     """
     stream = sys.stderr
     # A process started with no stderr has None here.
@@ -617,18 +617,36 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
             # A stream with strict errors refuses a name that it cannot encode.
             _warn(message.encode("ascii", "backslashreplace").decode())
         return
-    # A codecs writer passes `raw` through itself; other streams keep it on their buffer.
+    # The stream still holds the line, in front of all it is given next. Where the writer under its
+    # buffer can be reached, that line is dropped: for one flush the writer takes each byte and
+    # writes none. A codecs writer passes `raw` through itself. Any other stream keeps the line.
     raw = cast("object", getattr(getattr(stream, "buffer", stream), "raw", None))
-    if not isinstance(raw, io.IOBase):
-        _drop_unwritable_stderr()
+    if isinstance(raw, io.IOBase):
+        raw.write = len
+        try:
+            with suppress(OSError, ValueError):
+                stream.flush()
+                return
+        finally:
+            del raw.write
+    # Registered once, however many lines are held.
+    atexit.unregister(_release_unwritable_stderr)
+    atexit.register(_release_unwritable_stderr)
+
+
+def _release_unwritable_stderr() -> None:
+    """Put an empty stderr in place of one that at exit still cannot write what it holds.
+
+    The interpreter's last flush of it would exit 120. Its descriptor stays as it is, since
+    stdout may share it, and a path that stdout did not take must fail the run.
+    """
+    stream = sys.stderr
+    if stream is None:
         return
-    # For one flush the writer under the buffer takes each byte and writes none, so that this
-    # line alone is lost: /dev/null in the descriptor's place would lose every later one.
-    raw.write = len
     try:
-        _drop_unwritable_stderr()
-    finally:
-        del raw.write
+        stream.flush()
+    except (OSError, ValueError):
+        sys.stderr = io.StringIO()
 
 
 def _kept_as_is(out: Path) -> str | None:
