@@ -79,3 +79,11 @@ def test_a_name_both_sides_write_with_an_ampersand_joins_the_spots_around_it() -
 
     assert _spots(said, heard) == [("one AT&T line", "two AT&T lines")]
     assert _spots(heard, said) == [("two AT&T lines", "one AT&T line")]
+
+
+def test_a_name_said_three_times_is_no_spot_where_one_side_writes_it_apart() -> None:
+    said = _said("sales and R and D and R&D and R and D today", step=0.25)
+    heard = _said("sales and R&D and R&D and R&D today", start=0.5, step=0.25)
+
+    assert _spots(said, heard) == []
+    assert _spots(heard, said) == []

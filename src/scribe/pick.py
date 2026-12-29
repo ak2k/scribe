@@ -837,26 +837,29 @@ def _aligned(
     transcript: Sequence[Word], reference: Sequence[Word]
 ) -> tuple[_Alignment, list[Word], list[Word]]:
     """Align the two transcripts as compared; return the alignment and each side as read."""
-    aligned, said_as, heard_as = _aligned_apart(transcript, reference, set(), set())
     # "R&D" is one token, so the aligner pairs an "and" beside it with the one in "R and D". A
-    # name it leaves unmatched is aligned again as written apart, and kept so only where every
-    # step of it matches: "AT&T" against "AT" stays a spot.
-    said_and = _names(said_as) - aligned.held(aligned.transcript)
-    heard_and = _names(heard_as) - aligned.held(aligned.reference)
-    if not said_and and not heard_and:
-        return aligned, said_as, heard_as
+    # name left unmatched is aligned again as written apart, and kept so only where every step
+    # of it matches: "AT&T" against "AT" stays a spot. Doing so can unmatch a name matched
+    # before, so names are looked for again, each tried once.
+    said_and, heard_and = set[int](), set[int]()
+    said_tried, heard_tried = set[int](), set[int]()
     while True:
         aligned, said_as, heard_as = _aligned_apart(transcript, reference, said_and, heard_and)
         said_whole, heard_whole = aligned.apart(said_and, heard_and)
-        if said_whole == said_and and heard_whole == heard_and:
+        if said_whole != said_and or heard_whole != heard_and:
+            said_and, heard_and = said_whole, heard_whole
+            continue
+        said_lost = _names(said_as) - aligned.held(aligned.transcript)
+        heard_lost = _names(heard_as) - aligned.held(aligned.reference)
+        if said_lost <= said_tried and heard_lost <= heard_tried:
             break
-        said_and, heard_and = said_whole, heard_whole
-    said_names, heard_names = _name_tokens(said_as), _name_tokens(heard_as)
-    if said_names.keys() <= aligned.held(aligned.transcript) and heard_names.keys() <= aligned.held(
-        aligned.reference
-    ):
-        return aligned, said_as, heard_as
-    return aligned.facing(said_names, heard_names), said_as, heard_as
+        said_and |= said_lost - said_tried
+        heard_and |= heard_lost - heard_tried
+        said_tried |= said_lost
+        heard_tried |= heard_lost
+    if said_lost or heard_lost:
+        aligned = aligned.facing(_name_tokens(said_as), _name_tokens(heard_as))
+    return aligned, said_as, heard_as
 
 
 def _aligned_apart(
