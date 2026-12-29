@@ -22,6 +22,7 @@ from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
 from functools import lru_cache
+from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -184,6 +185,8 @@ _STUTTER_GAP = re.compile(rf"[ \t,/{_ONE_WORD}-]*")
 # the two ends of a range or fraction ("1-100", "1/100"), each its own value, and
 # `_ONE_WORD` ends a price.
 _FALSE_START_GAP = re.compile(r"[ \t,]*")
+# A sentence end alone between two numbers. A newline is a turn boundary, so none.
+_SENTENCE_GAP = re.compile(r"[.?!][ \t]+")
 # What follows the count of trillions in an amount.
 _AFTER_TRILLIONS = re.compile(r"(?<=\d)\d{12}\Z")
 # The scale of an amount of a trillion, as `_scale` counts.
@@ -1340,6 +1343,31 @@ def _ordinals_in_words(
     return "".join((*pieces, text[start:])).replace(_SCALED, "")
 
 
+def _join_sizes(kept: str, said: str) -> str:
+    """`kept` with a comma for a sentence end between a count and its equal size.
+
+    Cleanup can write "five five page reports" as "5. 5-page reports". The comma makes the
+    two one place, as said, only where a hyphen ties the second to its measure word and
+    `said` has a repeat of the value before that word. No number is removed.
+    """
+    repeated = {
+        (number.value, measure)
+        for number in _numbers(said)
+        if number.repeats
+        for measure in _measures_after(said, number.end, later=False)
+    }
+    chars = list(kept)
+    for first, second in pairwise(_numbers(kept)):
+        if (
+            first.value == second.value
+            and _SENTENCE_GAP.fullmatch(kept, first.end, second.start)
+            and _HYPHEN_MEASURE.match(kept, second.end)
+            and (second.value, next(_measures_after(kept, second.end, later=False))) in repeated
+        ):
+            chars[first.end] = ","
+    return "".join(chars)
+
+
 def _number_diff(before: str, after: str) -> NumberDiff:
     said, kept = _marked_values(before), _marked_values(after)
     turns, pieces = (len(_PARAGRAPH_BREAK.findall(text)) for text in (said, kept))
@@ -1348,6 +1376,7 @@ def _number_diff(before: str, after: str) -> NumberDiff:
         _ordinals_in_words(said, kept, spoken_next, kept_next),
         _ordinals_in_words(kept, said, kept_next, spoken_next),
     )
+    kept = _join_sizes(kept, said)
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
