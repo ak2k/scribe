@@ -1,10 +1,15 @@
-"""`parse_blocks` leaves out a key or hash that a hook older than this reader wrote."""
+"""`parse_blocks` leaves out a key or hash that a hook older than this reader wrote.
+
+PYTEST_DONT_REWRITE: a failing assert prints no operand, so no key reaches a log.
+"""
 
 from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 from scribe.session_terms import WINDOW, SessionBlock, format_block, parse_blocks
 from scribe.xai_stt import MAX_KEYTERM_CHARS
@@ -55,5 +60,17 @@ def test_a_line_no_keyterm_can_hold_is_left_out_without_a_slow_shape_test() -> N
     (parsed,) = parse_blocks(text)
     took = time.thread_time() - started
 
-    assert took < 1
+    assert took < 1, f"{took} s"
     assert parsed.terms == (longest,)
+
+
+def test_a_failing_key_test_prints_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse_none(_term: str) -> bool:
+        return False
+
+    monkeypatch.setattr("scribe.session_terms._secret_shaped", refuse_none)
+    with pytest.raises(AssertionError) as failure:
+        test_a_key_of_any_refused_shape_in_a_file_an_older_hook_wrote_is_left_out()
+
+    printed = str(failure.getrepr())
+    assert not any(part * 2 in printed for part in ("AbCd", "Q7RM", "aB3x", "3f9a"))
