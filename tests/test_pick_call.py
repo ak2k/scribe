@@ -524,6 +524,7 @@ def test_the_result_records_the_pick_in_its_params() -> None:
         "pick_record": json.dumps(
             [[1.0, 1.4, "cat", "hat", "reference"], [5.0, 5.4, "mat", "bat", "transcript"]]
         ),
+        "pick_unheard": "[]",
     }
     assert result.text == "the hat sat on the mat"
     assert result.turns == []

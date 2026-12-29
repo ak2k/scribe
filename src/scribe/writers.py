@@ -21,6 +21,9 @@ _SECONDS_PER_MINUTE = 60
 _MS_PER_HOUR = 3_600_000
 _MS_PER_MINUTE = 60_000
 _MS_PER_SECOND = 1000
+# How long a cue is shown when its words end at or before its start, as a recognizer times
+# some short replies: a player never shows a cue that ends by its start.
+_UNTIMED_CUE_SECONDS = 1.0
 # The line `merge_stamp` writes, with LF, CRLF or the end of the file after it. No turn's text
 # can hold one: `escape_markdown` escapes its `<`.
 MERGE_STAMP_LINE = re.compile(rb"(?m)^<!-- scribe merge sha256:([0-9a-f]{64}) -->\r?(?:\n|\Z)")
@@ -107,6 +110,13 @@ def _split(speaker: str, words: Sequence[Word], max_seconds: float, max_chars: i
     return [_cue(speaker, group) for group in groups]
 
 
+def _shown(cue: Turn) -> Turn:
+    """`cue`, its end moved past its start where the two have no millisecond between them."""
+    if round(cue.end * _MS_PER_SECOND) > round(cue.start * _MS_PER_SECOND):
+        return cue
+    return cue.model_copy(update={"end": cue.start + _UNTIMED_CUE_SECONDS})
+
+
 def _own_words(transcript: Transcript) -> list[list[Word]] | None:
     """Each turn's own words, where the turns are the words cut into runs in order.
 
@@ -148,18 +158,20 @@ def build_cues(
         only that turn's own words, so every word is in one cue under the
         speaker markdown shows it under. Where the turns are not the words cut
         in order (a turns-only transcript has no word timings), each turn is
-        one unsplit cue.
+        one unsplit cue. Every cue ends after it starts: one whose end is at or
+        before its start, to the millisecond, ends one second after its start,
+        even where that overlaps the next cue.
 
     """
     owned = _own_words(transcript)
     if owned is None:
-        return list(transcript.turns)
+        return [_shown(turn) for turn in transcript.turns]
     # Ownership is membership, not time: overlapping speech puts one speaker's
     # word inside another's span, and a span test would hand it to the wrong one.
     cues: list[Turn] = []
     for turn, words in zip(transcript.turns, owned, strict=True):
         cues.extend(_split(turn.speaker, words, max_seconds, max_chars) if words else [turn])
-    return cues
+    return [_shown(cue) for cue in cues]
 
 
 def to_srt(transcript: Transcript) -> str:

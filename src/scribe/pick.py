@@ -36,7 +36,7 @@ from pydantic import BaseModel, ConfigDict, NonNegativeInt
 from scribe.errors import AppError, InputValidationError
 from scribe.schema import Word
 from scribe.speakers import DEFAULT_CONCURRENCY, SpeakerBackend, ask_all, cut_points, render
-from scribe.spoken_numbers import digitize
+from scribe.spoken_numbers import ORDINAL_DIGITS, ORDINAL_WORDS, WORD_ORDINAL, digitize
 from scribe.vote import (
     FILLERS,
     align_words,
@@ -77,6 +77,8 @@ GUARDED_DROP = 5
 # transcript's loses speech the fill never puts back. It must also hold more
 # spoken words, since one word can count as two ("won't", "ice-cream").
 RESTORED_ADD = 10
+# Words, as compared, a stretch only the reference heard needs to be listed.
+UNHEARD_WORDS = 3  # DIVERGE: shorter ones are mostly fragments that would swell the list
 
 # fmt: off
 _CONTRACTIONS = {
@@ -120,35 +122,6 @@ _CLIPPED_AT = re.compile(
     r"(?<![\w'\u2018\u2019])(['\u2018\u2019]+)(?ai:(cause|cos|em|til))"
     r"(?=(['\u2018\u2019]*))(?!['\u2018\u2019]*\w)"
 )
-# `digitize` leaves ordinals as written, so "1st" and "first" would differ. The table runs through
-# "99th", where "21st" reads as the two words "twenty first".
-_ORDINAL_TO_19 = (
-    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
-    "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth",
-    "eighteenth", "nineteenth",
-)
-_TENS_ORDINAL = (
-    "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth",
-    "ninetieth",
-)
-_TENS_CARDINAL = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
-_ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd"}
-_FIRST_TENS = 2  # "20th" is the first ordinal written as tens and ones
-
-
-def _ordinal_row(number: int) -> tuple[str, str]:
-    tens, ones = divmod(number, 10)
-    suffix = "th" if tens == 1 else _ORDINAL_SUFFIX.get(ones, "th")
-    if tens < _FIRST_TENS:
-        words = _ORDINAL_TO_19[number - 1]
-    elif ones == 0:
-        words = _TENS_ORDINAL[tens - _FIRST_TENS]
-    else:
-        words = f"{_TENS_CARDINAL[tens - _FIRST_TENS]} {_ORDINAL_TO_19[ones - 1]}"
-    return f"{number}{suffix}", words
-
-
-_ORDINALS = dict(map(_ordinal_row, range(1, 100)))
 # fmt: on
 _FILLERS = FILLERS | {"uhm", "umm", "uhh", "mhm", "mmhmm", "er", "erm", "ah", "oh", "like"}
 _FILLER_PAIRS = frozenset({("you", "know"), ("i", "mean"), ("mm", "hmm"), ("uh", "huh")})
@@ -161,12 +134,7 @@ _SPLIT_TOKENS = 2
 # The number reader's Unicode and no-break hyphens split words as "-" does.
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
 _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
-_IN_DIGITS = {words: digits for digits, words in _ORDINALS.items()}
-_WORD_ORDINAL = re.compile(
-    rf"(?i)\b(?:({'|'.join(_TENS_CARDINAL)})[\s\u2010\u2011-]+({'|'.join(_ORDINAL_TO_19[:9])})"
-    rf"|({'|'.join((*_ORDINAL_TO_19, *_TENS_ORDINAL))}))\b"
-)
-# The unit separator, which no word holds and `_WORD_ORDINAL` reads as a space.
+# The unit separator, which no word holds and `WORD_ORDINAL` reads as a space.
 _WORD_APART = "\x1f"
 
 
@@ -360,14 +328,14 @@ def _read(text: str) -> list[str]:
 
 
 def _parts(token: str) -> list[str]:
-    return _CONTRACTIONS.get(token, _ORDINALS.get(token, token)).split()
+    return _CONTRACTIONS.get(token, ORDINAL_WORDS.get(token, token)).split()
 
 
 def _in_digits(said: Sequence[str]) -> list[str]:
     """Write each ordinal in words through "ninety-ninth" in digits: "twenty", "first" as "21st"."""
     # Each word led by the separator splits back out as one, and an empty reading stays empty.
-    joined = _WORD_ORDINAL.sub(
-        lambda found: _IN_DIGITS[(found[3] or f"{found[1]} {found[2]}").lower()],
+    joined = WORD_ORDINAL.sub(
+        lambda found: ORDINAL_DIGITS[(found[3] or f"{found[1]} {found[2]}").lower()],
         "".join(_WORD_APART + text for text in said),
     )
     return joined.split(_WORD_APART)[1:]
@@ -674,7 +642,7 @@ class _Alignment:
             if token is not None and word is not None
         }
 
-    def _runs(self) -> list[tuple[int, int]]:
+    def runs(self) -> list[tuple[int, int]]:
         """Return each maximal run of unmatched steps."""
         runs: list[tuple[int, int]] = []
         for index, token in enumerate(self.matched):
@@ -711,7 +679,7 @@ class _Alignment:
     def spans(self) -> list[tuple[int, int]]:
         """Return the step ranges of the spots, before any is judged a difference in form."""
         spans: list[tuple[int, int]] = []
-        for first, last in self._runs():
+        for first, last in self.runs():
             if not self._both(first, last):
                 continue
             start, stop = self._whole(first, last)
@@ -751,6 +719,85 @@ def _words(side: Sequence[int | None]) -> range:
     return range(held[0], held[-1] + 1)
 
 
+def _aligned(
+    transcript: Sequence[Word], reference: Sequence[Word]
+) -> tuple[_Alignment, list[Word], list[Word]]:
+    """Align the two transcripts as compared; return the alignment and each side as read."""
+    # Aligned and read as compared: the name "Em" and "'em" do not match, and "'cause" and
+    # "because" do. A "%" written apart reads as "percent", as `_read` reads it, where that token
+    # matches the other side. Matched nowhere it would join the spot beside it, and a pick would
+    # drop or double it: there it has no token, as a "%" on its number ("5%") has none.
+    said_on, heard_on = _percents_apart(transcript), _percents_apart(reference)
+    while True:
+        said_as = _unclipped_words(transcript, said_on)
+        heard_as = _unclipped_words(reference, heard_on)
+        aligned = _Alignment.of(said_as, heard_as)
+        said_held, heard_held = aligned.held(aligned.transcript), aligned.held(aligned.reference)
+        if said_on <= said_held and heard_on <= heard_held:
+            break
+        said_on, heard_on = said_on & said_held, heard_on & heard_held
+    return aligned, said_as, heard_as
+
+
+def _percent(words: Sequence[Word]) -> int:
+    """Return how many words from the first say "percent" or "per cent", fillers among them."""
+    for count in range(1, len(words) + 1):
+        said = "".join(normalized(_joined(words[:count])))
+        if said == "percent":
+            return count
+        if not "percent".startswith(said):
+            break
+    return 0
+
+
+def unheard(
+    transcript: Sequence[Word], reference: Sequence[Word]
+) -> list[tuple[float, float, str]]:
+    """Find the stretches of UNHEARD_WORDS or more words only the reference heard.
+
+    A stretch is a run of unmatched steps holding no transcript word, with any "%"
+    written apart beside it, less the reference words a matched step or a spot holds
+    and a percent the transcript has on the number before it.
+
+    Returns:
+        Each stretch's start, end and words, in order; the end is no earlier than
+        the start, and neither is before 0.
+
+    """
+    aligned, _, _ = _aligned(transcript, reference)
+    taken = aligned.held(aligned.reference)
+    # A spot widened over a word can reach into a run; its row already quotes those words.
+    taken.update(at for spot in find_spots(transcript, reference) for at in spot.reference)
+    # A "%" written apart that matches nothing has no step, so a run leaves out one at its edge.
+    loose, signs = _percents_apart(reference), _percents_apart(transcript)
+    stretches: list[tuple[float, float, str]] = []
+    for start, stop in aligned.runs():
+        if any(word is not None for word in aligned.transcript[start:stop]):
+            continue
+        run = _words(aligned.reference[start:stop])
+        low, high = run.start, run.stop
+        before = aligned.transcript[max(start - 1, 0)]
+        if run[0] not in taken:
+            if before is not None and ("%" in transcript[before].text or before + 1 in signs):
+                # The transcript has the percent of the number before the run ("5%", "5 %"), so
+                # one the reference writes out is not unheard.
+                low += _percent(reference[low:high])
+            else:
+                while low - 1 in loose:
+                    low -= 1
+        if run[-1] not in taken:
+            while high in loose:
+                high += 1
+        held = [reference[at] for at in range(low, high) if at not in taken]
+        text = _joined(held)
+        if len(normalized(text)) >= UNHEARD_WORDS:
+            first = held[0].start
+            end = max(first, *(word.end for word in held))
+            # A recognizer can time a word before 0, and the record's readers refuse such a time.
+            stretches.append((max(0.0, first), max(0.0, end), text))
+    return stretches
+
+
 def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Spot]:
     """Find where two transcripts of one recording disagree in what was said.
 
@@ -774,19 +821,7 @@ def spot_contexts(
     transcript: Sequence[Word], reference: Sequence[Word]
 ) -> dict[Spot, tuple[list[str], list[str]]]:
     """Find the spots `find_spots` does, each with the matched tokens before and after it."""
-    # Aligned and read as compared: the name "Em" and "'em" do not match, and "'cause" and
-    # "because" do. A "%" written apart reads as "percent", as `_read` reads it, where that token
-    # matches the other side. Matched nowhere it would join the spot beside it, and a pick would
-    # drop or double it: there it has no token, as a "%" on its number ("5%") has none.
-    said_on, heard_on = _percents_apart(transcript), _percents_apart(reference)
-    while True:
-        said_as = _unclipped_words(transcript, said_on)
-        heard_as = _unclipped_words(reference, heard_on)
-        aligned = _Alignment.of(said_as, heard_as)
-        said_held, heard_held = aligned.held(aligned.transcript), aligned.held(aligned.reference)
-        if said_on <= said_held and heard_on <= heard_held:
-            break
-        said_on, heard_on = said_on & said_held, heard_on & heard_held
+    aligned, said_as, heard_as = _aligned(transcript, reference)
     spots: dict[Spot, tuple[list[str], list[str]]] = {}
     for start, stop in aligned.spans():
         spot = Spot(_words(aligned.transcript[start:stop]), _words(aligned.reference[start:stop]))
@@ -1400,7 +1435,9 @@ def assemble(
         Its engine params are its own, then `params`, then pick_diarized (true
         when any word of `transcript` has a speaker, or an earlier pick said
         so), then pick_record: each spot as [start, end, transcript words,
-        reference words, side], its start and end the transcript words' own.
+        reference words, side], its start and end the transcript words' own, then
+        pick_unheard: each stretch `unheard` finds as [start, end, words], its
+        start and end the reference words' own, from 0 on.
 
     Raises:
         InputValidationError: `transcript`'s own pick_diarized is not true or false.
@@ -1417,7 +1454,11 @@ def assemble(
     recorded = (
         transcript.engine.params
         | dict(params)
-        | {"pick_diarized": diarized, "pick_record": json.dumps(record)}
+        | {
+            "pick_diarized": diarized,
+            "pick_record": json.dumps(record),
+            "pick_unheard": json.dumps(unheard(said, heard)),
+        }
     )
     return transcript.model_copy(
         update={
