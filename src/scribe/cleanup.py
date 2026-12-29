@@ -1343,26 +1343,40 @@ def _ordinals_in_words(
     return "".join((*pieces, text[start:])).replace(_SCALED, "")
 
 
+def _next_to_measures(digits: str) -> dict[tuple[str, str], list[_Number]]:
+    """The numbers of each value next to each measure word, in order."""
+    found: dict[tuple[str, str], list[_Number]] = {}
+    for number in _numbers(digits):
+        for measure in _measures_after(digits, number.end, later=False):
+            found.setdefault((number.value, measure), []).append(number)
+    return found
+
+
 def _join_sizes(kept: str, said: str) -> str:
     """`kept` with a comma for a sentence end between a count and its equal size.
 
     Cleanup can write "five five page reports" as "5. 5-page reports". The comma makes the
     two one place, as said, only where a hyphen ties the second to its measure word and
-    `said` has a repeat of the value before that word. No number is removed.
+    `said` has a repeat in the same place among the equal numbers next to that word. Where
+    `said` has more of them, each must be a repeat, as cleanup can have dropped any. Where
+    it has fewer, no place is known and none is joined. No number is removed.
     """
-    repeated = {
-        (number.value, measure)
-        for number in _numbers(said)
-        if number.repeats
-        for measure in _measures_after(said, number.end, later=False)
-    }
+    spoken = _next_to_measures(said)
+    repeated: set[tuple[int, str]] = set()
+    for (value, measure), ours in _next_to_measures(kept).items():
+        theirs = [number.repeats for number in spoken.get((value, measure), ())]
+        if len(theirs) > len(ours):
+            theirs = [all(theirs)] * len(ours)
+        if len(theirs) == len(ours):
+            pairs = zip(ours, theirs, strict=True)
+            repeated.update((number.end, measure) for number, repeats in pairs if repeats)
     chars = list(kept)
     for first, second in pairwise(_numbers(kept)):
         if (
             first.value == second.value
             and _SENTENCE_GAP.fullmatch(kept, first.end, second.start)
             and _HYPHEN_MEASURE.match(kept, second.end)
-            and (second.value, next(_measures_after(kept, second.end, later=False))) in repeated
+            and (second.end, next(_measures_after(kept, second.end, later=False))) in repeated
         ):
             chars[first.end] = ","
     return "".join(chars)

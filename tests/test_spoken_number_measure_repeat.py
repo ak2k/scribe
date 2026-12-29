@@ -655,3 +655,33 @@ def test_readme_says_a_sentence_end_before_a_size_adds_no_number() -> None:
         "A sentence end that cleanup puts between a count and its equal size adds no number "
         'where a hyphen ties the size: "five five page reports" cleaned to "5. 5-page reports".'
     ) in " ".join(_README.read_text(encoding="utf-8").split())
+
+
+def test_a_stutter_elsewhere_adds_no_count_before_an_equal_size() -> None:
+    forms = "We have a 6-page memo. Then we need 6. 6-page forms."
+    invented = [
+        ("We have a six, six page memo. Then we need six page forms.", forms),
+        ("We have a six, six, six page memo. Then we need six page forms.", forms),
+        (
+            "We need six page reports and six six page memos.",
+            "We need 6. 6-page reports, 6-page memos.",
+        ),
+        # The second six was not said next to the measure word.
+        ("We have a six, six page memo. Then we need forms for six.", forms),
+        # Cleanup dropped a phrase, and one of those said has no count.
+        (
+            "See six six page forms, six six page memos and a six page card.",
+            "See 6. 6-page forms and a 6. 6-page card.",
+        ),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["6"] for row in invented}
+    faithful = [
+        ("See six six page forms and a six page memo.", "See 6. 6-page forms and a 6-page memo."),
+        ("See a six page memo and six six page forms.", "See a 6-page memo and 6. 6-page forms."),
+        # Cleanup dropped a phrase, and each one said has the count.
+        (
+            "See six six page forms, six six page memos, six six page cards.",
+            "See 6. 6-page forms. 6. 6-page cards.",
+        ),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
