@@ -389,6 +389,9 @@ An ordinal from 1st to 99th that one side has in words and the other in digits,
 as "tenth" and "10th" or "October tenth" and "October 10", is no difference.
 A number after a month that has no suffix and does not end its phrase is such an
 ordinal only when the same word follows both: "May 10 euros" is no "May tenth".
+A `--glossary` or `--glossary-file` correction counts as the same word: with "ackme=Acme",
+"May tenth Ackme" cleaned to "May 10 Acme" is no difference. Only the first word of each
+right side is compared.
 A number said twice running counts once, as a stutter, unless the second is the
 size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 there.
 A count right before an equal ordinal, as in "3 3rd-party loans", is no stutter either.
