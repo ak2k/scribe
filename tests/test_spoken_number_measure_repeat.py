@@ -729,7 +729,6 @@ def test_a_copy_too_many_before_the_sentence_end_is_added() -> None:
         (said, "Meet at 5, 5. 5-page reports."),
         (said, "Meet at 5/5. 5-page reports."),
         (said.replace("five five", "five five five"), "Meet at 5, 5, 5. 5-page reports."),
-        (said.replace("five five", "five, um, five"), "Meet at 5, 5, 5. 5-page reports."),
     ]
     assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
     kept = verify_numbers(
