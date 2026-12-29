@@ -166,3 +166,15 @@ def test_a_name_that_matches_the_start_of_a_longer_word_stays_a_spot() -> None:
     assert _spots(heard, said) == [("T-Mobile", "AT&T")]
     # Here the rest of the longer word matches too.
     assert _spots(_said("and R&D heavy", step=0.3), _said("and R and D-heavy", step=0.3)) == []
+
+
+def test_a_part_of_a_name_may_be_long_but_not_an_unheard_stretch() -> None:
+    fillers = _said("sales and R and D at uh you know AT today")
+    longer = _said("AT&T&Co at home"), _said("AT and T at home", 1.0)
+
+    assert _spots(_said("sales and R&D at AT&T today"), fillers) == [("AT&T", "uh you know AT")]
+    assert _spots(*longer) == [("AT&T&Co", "AT and T")]
+    # "at" is in the name, but the words before it were heard on one side only.
+    said, heard = _said("we met at AT&T today"), _said("we met at the new office at today", 1.0)
+    assert _spots(said, heard) == []
+    assert unheard(said, heard) == [(3.0, 6.4, "at the new office")]
