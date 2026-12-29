@@ -69,6 +69,11 @@ _POSSESSIVE = re.compile(r"['\u2019]s$")
 # leading "#" a terms file reads as an alias or a comment all fall outside it.
 _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
 _DIGIT_LED = re.compile(r"[~$]?\d")
+# A citation's line, line and column, or line range, as in "cli.py:133:7" or "notes.md:12-20".
+# DIVERGE: 6 digits at most; a run of 7 is a hash shape, which `_HEX_RUN` refuses.
+_LINE_NUMBER = re.compile(r":\d{1,6}(?:[:-]\d{1,6})?\Z")
+# A "." and a letter, which with "/" tells a cited file from a host and its port.
+_EXTENSION = re.compile(r"\.[A-Za-z]")
 # Case-uniform, as a hash or id prints; a digit is required so that words
 # spelled only in a-f, such as "defaced", are not taken for one.
 _HEX_RUN = re.compile(r"(?=[a-f]*\d)[\da-f]{7,}|(?=[A-F]*\d)[\dA-F]{7,}")
@@ -356,6 +361,9 @@ def extract_terms(text: str) -> list[str]:
         token = _trim(raw)
         if "://" in token or token.lower().startswith("www."):
             continue
+        cited = _LINE_NUMBER.sub("", token)
+        if "/" in cited or _EXTENSION.search(cited):
+            token = cited
         if "/" in token:
             if _credential_shaped(token):
                 continue

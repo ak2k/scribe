@@ -16,4 +16,4 @@ def test_a_credential_after_a_colon_or_before_an_at_sign_is_not_a_term() -> None
         "but src/scribe/cli.py:45 and git@forge.example stay"
     )
 
-    assert extract_terms(text) == ["cli.py:45", "src/scribe/cli.py:45", "git@forge.example"]
+    assert extract_terms(text) == ["cli.py", "src/scribe/cli.py", "git@forge.example"]
