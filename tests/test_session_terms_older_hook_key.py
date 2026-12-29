@@ -1,0 +1,41 @@
+"""`parse_blocks` leaves out a key or hash that a hook older than this reader wrote."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+from scribe.session_terms import WINDOW, SessionBlock, format_block, parse_blocks
+
+
+def test_a_key_of_any_refused_shape_in_a_file_an_older_hook_wrote_is_left_out() -> None:
+    now = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
+    # Built at run time, so no key-shaped run is in the file.
+    mixed_case = "aB3x" * 6
+    refused = (
+        "hf_" + "AbCd" * 8,
+        "ASIA" + "Q7RM" * 4,
+        mixed_case,
+        f"token:{mixed_case}",
+        f"/srv/{mixed_case}/run_hook.py",
+        "build-" + "3f9a" * 3,
+    )
+    # Kept, though the hook itself would write none of the last three.
+    kept = ("run_hook.py", "xai-stt", "x", "API", "2fast")
+    block = SessionBlock("s", now, now + WINDOW, (*refused, *kept), "/w", ("My tab",))
+
+    (parsed,) = parse_blocks(format_block(block))
+
+    assert parsed.terms == kept
+
+
+def test_the_readme_says_which_terms_serve_leaves_out_of_a_session_file() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        "From each file it leaves out a term with a hash or key shape that the hook refuses "
+        "(a run of 7 or more hex digits in one case, at least one of them 0-9; a run of 20 or "
+        "more lower-case letters and digits, at least 3 of them digits; a mixed-case or "
+        "capitals-and-digits key; or a known key prefix followed by key material), so a host "
+        "with an older hook cannot send one."
+    ) in " ".join(readme.split())
