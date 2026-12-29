@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scribe.session_terms import extract_terms
+import anyio
+
+from scribe.focus import Focus
+from scribe.session_sources import SessionTerms, local_source, remote_source
+from scribe.session_terms import WINDOW, SessionBlock, extract_terms, format_block
+from scribe.vocab import Vocab
 
 
 def test_a_long_run_of_lower_case_letters_and_digits_is_not_a_term() -> None:
@@ -54,3 +60,26 @@ def test_a_path_that_looks_like_a_mixed_case_key_goes_with_its_file_name() -> No
         "part of it, or all of it without the slashes, looks like a mixed-case key, as in "
         "`/nix/store/<hash>-source/Makefile`."
     ) in " ".join(readme.split())
+
+
+def test_a_lower_case_run_in_a_file_an_older_hook_wrote_is_not_sent(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
+    store = "k2xg7bqz" * 4
+
+    def written(ranked: datetime, kept: str) -> str:
+        terms = (f"{store}-jq-1.8", f"/nix/store/{store}-jq-1.8", kept)
+        return format_block(SessionBlock("s", ranked, ranked + WINDOW, terms, "/w", ("My tab",)))
+
+    # The focused tab's block still counts past its expiry; another host's only before it.
+    path = tmp_path / "current.txt"
+    path.write_text(written(now - timedelta(hours=3), "focused.py"), encoding="utf-8")
+    remote = written(now, "run_hook.py")
+    sources = [local_source(path), remote_source("box-a", runner=lambda _argv, _timeout: remote)]
+    for source in sources:
+        source.refresh(lambda: now)
+    focus = Focus(lambda _argv, _timeout: "front\nMy tab\n/w\n", cap=30.0)
+
+    sessions = SessionTerms(sources, clock=lambda: now, focus=focus)
+    vocab, _, _ = anyio.run(sessions.vocab, Vocab((), ()))
+
+    assert vocab.terms == ("focused.py", "run_hook.py")

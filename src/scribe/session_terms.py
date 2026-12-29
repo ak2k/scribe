@@ -262,6 +262,9 @@ def format_block(block: SessionBlock) -> str:
 def parse_blocks(text: str) -> list[SessionBlock]:
     """Parse `current.txt`: per session, a `# session` header line, then its terms.
 
+    A term that holds a `_LOWERCASE_RUN` is left out: a hook older than this
+    reader, as on a host not yet upgraded, still writes one.
+
     Raises:
         InputValidationError: a `# session` line is malformed, or a term comes
             before any header, as in a file an older hook wrote. The message
@@ -286,7 +289,8 @@ def parse_blocks(text: str) -> list[SessionBlock]:
         elif line and not line.startswith("#"):
             if not parts:
                 raise InputValidationError(f"line {number}: a term before any session header")
-            parts[-1][1].append(line)
+            if _LOWERCASE_RUN.search(line) is None:
+                parts[-1][1].append(line)
     return [replace(head, terms=tuple(terms)) for head, terms in parts]
 
 
