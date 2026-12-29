@@ -601,3 +601,57 @@ def test_a_measure_word_that_cleanup_drops_leaves_the_ties_to_count() -> None:
         ),
     ]
     assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+
+
+def test_a_sentence_end_between_a_count_and_its_equal_size_adds_no_number() -> None:
+    faithful = [
+        ("Meet at five five page reports are due.", "Meet at 5. 5-page reports are due."),
+        ("Is it five five page reports are due.", "Is it 5? 5-page reports are due."),
+        ("They want six six month plans are out.", "They want 6. Six-month plans are out."),
+        ("See five five page reports now.", "See 5! 5-page reports now."),
+    ]
+    drifted = {row: verify_numbers(*row) for row in faithful}
+    assert {row: diff.added for row, diff in drifted.items() if diff.drifted} == {}
+    invented = [
+        # One number was said, or fewer pairs than the cleaned text has.
+        ("Meet at five page reports are due.", "Meet at 5. 5-page reports are due.", ["5"]),
+        (
+            "Meet at five five page reports are due.",
+            "Meet at 5. 5-page reports are due. Bring 5.",
+            ["5"],
+        ),
+        # A stutter covers no new number of a later sentence.
+        ("At six, six, page Kim.", "At 6, page Kim. Send 6 nurses.", ["6"]),
+        ("At six, six, page Kim.", "At 6. 6-day passes, page Kim.", ["6"]),
+        # No hyphen shows the size, or what parts the two is no sentence end.
+        ("Meet at five five page reports.", "Meet at 5. 5 page reports.", ["5"]),
+        ("Meet at five five page reports.", "Meet at 5; 5-page reports.", ["5"]),
+        # The spoken repeat does not stand next to the same measure word.
+        ("We need five five, the day, page reports.", "We need 5. 5-page reports.", ["5"]),
+        ("They want six six day passes.", "They want 6. 6-page passes.", ["6"]),
+        # The value next to the measure word is no repeat, and the repeat is elsewhere.
+        (
+            "We need five five, the day, page reports and five page binders.",
+            "We need 5. 5-page reports and 5-page binders.",
+            ["5"],
+        ),
+        # With no blank after the sentence end, a comma would make one number of the two.
+        ("Is it five five page reports?", "Is it 5?5-page reports?", ["5"]),
+    ]
+    assert [verify_numbers(*row[:2]).added for row in invented] == [row[2] for row in invented]
+    # A sentence end between two values stays, so the first is no false start of the second.
+    parted = verify_numbers(
+        "Dial 1. Then dial 1. We want 100 100 page reports.", "Dial 1. 100-page reports."
+    )
+    assert (parted.missing, parted.reduced) == ([], ["1", "100"])
+    # A sentence end that was spoken parts two values, so one of them is still lost.
+    assert verify_numbers(
+        "Meet at five. Five page reports.", "Meet at 5-page reports."
+    ).reduced == ["5"]
+
+
+def test_readme_says_a_sentence_end_before_a_size_adds_no_number() -> None:
+    assert (
+        "A sentence end that cleanup puts between a count and its equal size adds no number "
+        'where a hyphen ties the size: "five five page reports" cleaned to "5. 5-page reports".'
+    ) in " ".join(_README.read_text(encoding="utf-8").split())
