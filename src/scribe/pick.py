@@ -1251,8 +1251,8 @@ def pick_readings(
         words and no turns; its engine params record the model, the prompt
         version, the reference, the counts, and each spot as [start, end,
         transcript words, reference words, picked], its start and end the
-        transcript words' own. A chunk whose call raised or whose reply is
-        unusable keeps the transcript's words at all its spots.
+        transcript words' own, from 0 on. A chunk whose call raised or whose
+        reply is unusable keeps the transcript's words at all its spots.
 
     Raises:
         ValueError: A word of either transcript starts before the word ahead of it.
@@ -1418,12 +1418,16 @@ def _params(
 
 
 def _row(said: Sequence[Word], heard: Sequence[Word], spot: Spot) -> tuple[float, float, str, str]:
-    """Return a spot's pick_record row but its side: start, end, transcript and reference words."""
+    """Return a spot's pick_record row but its side: start, end, transcript and reference words.
+
+    The start and end are the transcript words' own, from 0 on.
+    """
     held = said[spot.transcript.start : spot.transcript.stop]
     # A word can end before it starts; the row still ends no earlier than it starts.
+    # A recognizer can time a word before 0, and the record's readers refuse such a time.
     return (
-        held[0].start,
-        max(held[0].start, *(word.end for word in held)),
+        max(0.0, held[0].start),
+        max(0.0, held[0].start, *(word.end for word in held)),
         _joined(held),
         _joined(heard[spot.reference.start : spot.reference.stop]),
     )
@@ -1444,9 +1448,9 @@ def assemble(
         Its engine params are its own, then `params`, then pick_diarized (true
         when any word of `transcript` has a speaker, or an earlier pick said
         so), then pick_record: each spot as [start, end, transcript words,
-        reference words, side], its start and end the transcript words' own, then
-        pick_unheard: each stretch `unheard` finds as [start, end, words], its
-        start and end the reference words' own, from 0 on.
+        reference words, side], its start and end the transcript words' own, from
+        0 on, then pick_unheard: each stretch `unheard` finds as [start, end,
+        words], its start and end the reference words' own, from 0 on.
 
     Raises:
         InputValidationError: `transcript`'s own pick_diarized is not true or false.
