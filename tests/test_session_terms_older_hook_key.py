@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
 from scribe.session_terms import WINDOW, SessionBlock, format_block, parse_blocks
+from scribe.xai_stt import MAX_KEYTERM_CHARS
 
 
 def test_a_key_of_any_refused_shape_in_a_file_an_older_hook_wrote_is_left_out() -> None:
@@ -39,3 +41,19 @@ def test_the_readme_says_which_terms_serve_leaves_out_of_a_session_file() -> Non
         "capitals-and-digits key; or a known key prefix followed by key material), so a host "
         "with an older hook cannot send one."
     ) in " ".join(readme.split())
+
+
+def test_a_line_no_keyterm_can_hold_is_left_out_without_a_slow_shape_test() -> None:
+    now = datetime(2026, 10, 5, 12, 0, tzinfo=UTC)
+    longest = "n" * MAX_KEYTERM_CHARS
+    # A corrupt file's line: the hash pattern takes seconds on a digit-free run of a-f this long.
+    terms = ("a" * 30_000, longest + "n", longest)
+    text = format_block(SessionBlock("s", now, now + WINDOW, terms, "/w", ("My tab",)))
+
+    # CPU time of this thread, so a busy machine cannot fail the test.
+    started = time.thread_time()
+    (parsed,) = parse_blocks(text)
+    took = time.thread_time() - started
+
+    assert took < 1
+    assert parsed.terms == (longest,)

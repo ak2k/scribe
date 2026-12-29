@@ -263,7 +263,8 @@ def parse_blocks(text: str) -> list[SessionBlock]:
     """Parse `current.txt`: per session, a `# session` header line, then its terms.
 
     A term that `_secret_shaped` refuses is left out: a hook older than this
-    reader, as on a host not yet upgraded, still writes one.
+    reader, as on a host not yet upgraded, still writes one. So is a line over
+    `MAX_KEYTERM_CHARS`, which only a corrupt file holds and xAI would refuse.
 
     Raises:
         InputValidationError: a `# session` line is malformed, or a term comes
@@ -289,7 +290,8 @@ def parse_blocks(text: str) -> list[SessionBlock]:
         elif line and not line.startswith("#"):
             if not parts:
                 raise InputValidationError(f"line {number}: a term before any session header")
-            if not _secret_shaped(line):
+            # Length first: `_HEX_RUN` takes quadratic time, and a match blocks every thread.
+            if len(line) <= MAX_KEYTERM_CHARS and not _secret_shaped(line):
                 parts[-1][1].append(line)
     return [replace(head, terms=tuple(terms)) for head, terms in parts]
 
