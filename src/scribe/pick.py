@@ -817,9 +817,17 @@ def _extents(side: Sequence[int | None]) -> dict[int, tuple[int, int]]:
 
 
 def _holds(names: dict[int, set[str]], side: Sequence[int | None], tokens: Sequence[str]) -> bool:
-    """Whether a word of `side` is one of `names` with every one of `tokens` in it."""
+    """Whether `tokens` hold a part of a name of `names` in `side`.
+
+    Fillers aside, any other word among them must leave them too few for an unheard stretch.
+    """
+    said = [tokens[index] for index in _filler_free(tokens)]
     return any(
-        word in names and names[word].issuperset(tokens) for word in side if word is not None
+        names[word].issuperset(said)
+        if len(said) >= UNHEARD_WORDS
+        else not names[word].isdisjoint(said)
+        for word in side
+        if word in names
     )
 
 

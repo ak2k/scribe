@@ -104,3 +104,16 @@ def test_a_name_both_sides_write_with_an_ampersand_moves_no_other_name() -> None
 
     assert _spots(said, heard) == []
     assert _spots(heard, said) == []
+
+
+def test_a_name_heard_in_part_beside_a_filler_or_another_word_is_a_spot_either_way() -> None:
+    said = _said("sales and R&D at AT&T today")
+    cases = {
+        "filler": (said, _said("sales and R and D at uh AT today"), ("AT&T", "uh AT")),
+        "another word": (said, _said("sales and R and D at the AT today"), ("AT&T", "the AT")),
+        "filler, late": (_said("AT&T at home"), _said("AT uh at home", 1.0), ("AT&T", "AT uh")),
+    }
+
+    for name, (one, other, (whole, part)) in cases.items():
+        assert _spots(one, other) == [(whole, part)], name
+        assert _spots(other, one) == [(part, whole)], name
