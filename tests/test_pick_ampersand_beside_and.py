@@ -96,3 +96,11 @@ def test_a_name_is_no_spot_against_a_word_said_after_a_long_pause() -> None:
 
     assert _spots(said, heard) == []
     assert _spots(heard, said) == []
+
+
+def test_a_name_both_sides_write_with_an_ampersand_moves_no_other_name() -> None:
+    said = _said("R and D R&D and R and D R&D", step=0.5)
+    heard = _said("R&D R and D and R&D R&D", start=2.0, step=0.5)
+
+    assert _spots(said, heard) == []
+    assert _spots(heard, said) == []

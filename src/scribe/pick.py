@@ -703,24 +703,29 @@ class _Alignment:
                 return start, stop
             start, stop = low, high
 
-    def apart(self, said: set[int], heard: set[int]) -> tuple[set[int], set[int]]:
-        """Return the names of `said` and of `heard`, each written apart, to keep so.
+    def throughout(self, words: set[int], extents: dict[int, tuple[int, int]]) -> set[int]:
+        """Return the words of `words` whose steps, first to last by `extents`, all match."""
+        return {word for word in words if None not in self.matched[slice(*extents[word])]}
 
-        Every step of a name kept matches, first to last, and not with a name of the other side
-        alone: where both write the "&", the name is one token, as to the spots around it.
+    def joined(self, said: Sequence[Word], heard: Sequence[Word]) -> _Alignment:
+        """Give a name written apart on both sides, and matched with itself, its own tokens.
+
+        `said` and `heard` are the words as read, each "&" as written. Where both have it, the
+        name is one token, as to the spots around it.
         """
-        both = {self.transcript_extents[name] for name in said} & {
-            self.reference_extents[name] for name in heard
-        }
-
-        def kept(names: set[int], extents: dict[int, tuple[int, int]]) -> set[int]:
-            return {
-                name
-                for name in names
-                if extents[name] not in both and None not in self.matched[slice(*extents[name])]
-            }
-
-        return kept(said, self.transcript_extents), kept(heard, self.reference_extents)
+        matched, tokens = self.matched[:], self.tokens[:]
+        transcript, reference = self.transcript[:], self.reference[:]
+        for name in sorted(_names(said) & self.transcript_extents.keys(), reverse=True):
+            start, stop = self.transcript_extents[name]
+            other = self.reference[start]
+            if other is None or self.reference_extents[other] != (start, stop):
+                continue
+            own = norm_tokens(said[name].text)
+            if None not in self.matched[start:stop] and own == norm_tokens(heard[other].text):
+                matched[start:stop] = tokens[start:stop] = own
+                transcript[start:stop] = [name] * len(own)
+                reference[start:stop] = [other] * len(own)
+        return _Alignment.over(matched, tokens, transcript, reference)
 
     def facing(self, said: Sequence[Word], heard: Sequence[Word]) -> _Alignment:
         """Pair words anew where that brings a name beside the part of it the other side has.
@@ -856,7 +861,8 @@ def _aligned(
     said_tried, heard_tried = set[int](), set[int]()
     while True:
         aligned, said_as, heard_as = _aligned_apart(transcript, reference, said_and, heard_and)
-        said_whole, heard_whole = aligned.apart(said_and, heard_and)
+        said_whole = aligned.throughout(said_and, aligned.transcript_extents)
+        heard_whole = aligned.throughout(heard_and, aligned.reference_extents)
         if said_whole != said_and or heard_whole != heard_and:
             said_and, heard_and = said_whole, heard_whole
             continue
@@ -868,6 +874,8 @@ def _aligned(
         heard_and |= heard_lost - heard_tried
         said_tried |= said_lost
         heard_tried |= heard_lost
+    if said_and and heard_and:
+        aligned = aligned.joined(said_as, heard_as)
     if said_lost or heard_lost:
         aligned = aligned.facing(said_as, heard_as)
     return aligned, said_as, heard_as
