@@ -69,7 +69,11 @@ on transcripts already written; it exits 2 when the two record different audio
 (their `source.sha256` differ). `scribe pick TRANSCRIPT REFERENCE` has a model
 pick, at each spot where the two disagree, which of their two readings was
 said, from the conversation around it (`--context` adds background such as who
-was there); the words, not the audio, go to Anthropic through `claude`.
+was there); the words, not the audio, go to Anthropic through `claude`. An "&"
+inside a word ("AT&T") where the other transcript has "and" makes no spot.
+There are exceptions: a word right beside another "and" ("and R&D" against "and
+R and D") or written with points ("A.T.&T." against "A.T. and T.") can still be
+a spot.
 
 Unless `--no-pick` is given, `transcribe` then runs that pick itself, on its
 filled words against Parakeet's (`--pick-model`, default opus, and
@@ -389,6 +393,9 @@ An ordinal from 1st to 99th that one side has in words and the other in digits,
 as "tenth" and "10th" or "October tenth" and "October 10", is no difference.
 A number after a month that has no suffix and does not end its phrase is such an
 ordinal only when the same word follows both: "May 10 euros" is no "May tenth".
+A `--glossary` or `--glossary-file` correction counts as the same word: with "ackme=Acme",
+"May tenth Ackme" cleaned to "May 10 Acme" is no difference. Only the first word of each
+right side is compared.
 A number said twice running counts once, as a stutter, unless the second is the
 size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 there.
 A count right before an equal ordinal, as in "3 3rd-party loans", is no stutter either.
@@ -452,8 +459,10 @@ whose durations differ by more than 2 s, as not two sides of one call, and two
 wordless transcripts. When one side is wordless, `merge` keeps the other
 side's words and prints a line naming the wordless side. Read that line: the
 side was muted or missed by the recording, as when the Application block names
-the wrong app. Files from one Audio Hijack session need no offset; for files
-recorded apart, `--offset SECONDS` gives how much later the microphone runs.
+the wrong app. A finished merge still prints its path and exits 0 when writing
+that line or the summary to stderr fails. Files from one Audio Hijack session
+need no offset; for files recorded apart, `--offset SECONDS` gives how much
+later the microphone runs.
 When the microphone's words repeat the call app's at a steady offset other than
 the one applied, `merge` prints a second line naming that offset and does not
 apply it.
@@ -710,10 +719,15 @@ way: from this machine's `terms/current.txt` (see above) and from each
 `--session-terms-host HOST`, whose file is read over
 `ssh -o BatchMode=yes HOST` every 3 s in the background, so a dictation never
 waits on it. A host that stops answering keeps its last list until each
-session's block expires. Sessions take turns, most recently prompted first, up
-to xAI's 100 keyterms; the file's terms and the Dictionary's words always go
-first. `--no-session-terms` sends none. `GET /health` shows each source's live
-sessions, terms and the age of its last read.
+session's block expires. From each file it leaves out a term with a hash or key
+shape that the hook refuses (a run of 7 or more hex digits in one case, at least
+one of them 0-9; a run of 20 or more lower-case letters and digits, at least 3
+of them digits; a mixed-case or capitals-and-digits key; or a known key prefix
+followed by key material), so a host with an older hook cannot send one.
+Sessions take turns, most recently prompted first, up to xAI's 100 keyterms; the
+file's terms and the Dictionary's words always go first. `--no-session-terms`
+sends none. `GET /health` shows each source's live sessions, terms and the age
+of its last read.
 
 On macOS, each dictation also asks Ghostty which tab is focused, waiting at most
 0.25 s for the answer. When it shows a Claude Code session on this machine,
