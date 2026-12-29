@@ -827,3 +827,23 @@ def test_a_stutter_that_ends_a_sentence_makes_no_size_in_the_next_one() -> None:
         "Read five five page. Reports are due.", "Read 5. 5-page. Reports are due."
     )
     assert not kept_end.drifted
+
+
+def test_a_corrected_word_after_the_measure_leaves_a_count_and_its_size() -> None:
+    faithful = [
+        ("We need five five page ackme reports.", "We need 5. 5-page Acme reports."),
+        ("We need five five page reports.", "We need 5. 5-page report."),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
+    invented = [
+        # A word added is no correction, nor is one in the place of another phrase.
+        ("We need five five page reports.", "We need 5. 5-page annual reports."),
+        ("At five, five page the doctor. Forms are due.", "At 5. 5-page blue forms are due."),
+        # The new word is one of a phrase that cleanup dropped.
+        ("Get five five page memos and the forms.", "Get 5. 5-page forms."),
+        (
+            "Get five five page cards. See five page forms. Then five five page memos.",
+            "Get 5. 5-page cards. See 5. 5-page forms.",
+        ),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}

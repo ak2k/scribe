@@ -1482,6 +1482,9 @@ def _join_sizes(kept: str, said: str) -> str:
         low, high, added = _window(found, first, measure, len(theirs.keys))
         phrase = ours.keys[first : measure + 1]
         ended = _SENTENCE_END.match(kept, ours.ends[measure])
+        new = None
+        if measure + 1 < len(found) and found[measure + 1] is None:
+            new = ours.keys[measure + 1]
         # Cleanup adds no word before the numbers.
         for last in range(low + added + len(phrase) - 1, high):
             if theirs.keys[last + 1 - len(phrase) : last + 1] != phrase:
@@ -1489,7 +1492,16 @@ def _join_sizes(kept: str, said: str) -> str:
             # A size that ends its sentence takes no noun from the next ("five foot. Boards").
             if _SENTENCE_END.match(said, theirs.ends[last]) and not ended:
                 continue
-            if last + 1 == high:
+            # A word can stand for another one, if not for one of a phrase that was dropped,
+            # after a size for certain ("page the doctor" has none).
+            if new is None:
+                if last + 1 == high:
+                    return True
+            elif (
+                last + 1 < high
+                and new not in theirs.keys[low:high]
+                and _is_size(said, theirs.ends[last - 1])
+            ):
                 return True
         return False
 
