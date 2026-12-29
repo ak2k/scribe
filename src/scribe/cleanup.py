@@ -22,6 +22,7 @@ from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
 from functools import lru_cache, partial
+from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -184,6 +185,8 @@ _STUTTER_GAP = re.compile(rf"[ \t,/{_ONE_WORD}-]*")
 # the two ends of a range or fraction ("1-100", "1/100"), each its own value, and
 # `_ONE_WORD` ends a price.
 _FALSE_START_GAP = re.compile(r"[ \t,]*")
+# A sentence end alone between two numbers. A newline is a turn boundary, so none.
+_SENTENCE_GAP = re.compile(r"[.?!][ \t]+")
 # What follows the count of trillions in an amount.
 _AFTER_TRILLIONS = re.compile(r"(?<=\d)\d{12}\Z")
 # The scale of an amount of a trillion, as `_scale` counts.
@@ -216,6 +219,17 @@ _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 # a measure word qualify it.
 _FILLER = r"(?:um|uh|er|like|you know|I mean)"
 _FILLERS = rf"(?:[ \t,]+{_FILLER})+[ \t,]+"
+# A turn boundary, a word, or what cleanup drops without a loss: a filler, a word cut off and
+# begun again ("d- day") and one said twice ("page, page").
+_SPOKEN_WORD = re.compile(
+    rf"(?P<turn>\n\s*\n)|(?:{_FILLER}|(?:sort|kind) of)\b"
+    rf"|(?P<cut>[^\W\d_]++)[-\u2010\u2011](?:[ \t,]|{_FILLER}\b)*+(?=(?P=cut))"
+    rf"|(?P<twice>[^\W\d_]++)(?:[ \t,]|{_FILLER}\b)++(?=(?P=twice)\b)"
+    r"|(?P<word>[^\W\d_]++(?:['\u2019][^\W\d_]++)*+)",
+    re.IGNORECASE,
+)
+# A sentence end right after a word.
+_SENTENCE_END = re.compile(r"[^\w\n]*?[.?!]")
 
 
 # The word after an ordinal, across all that cleanup can add or drop between the two. "p. m."
@@ -1380,6 +1394,174 @@ def _ordinals_in_words(text: str, other: str, ours: _Reader, theirs: _Reader) ->
     return "".join((*pieces, text[start:])).replace(_SCALED, "")
 
 
+@dataclass(frozen=True)
+class _Words:
+    """The words of a text in order, the numbers among them as their values."""
+
+    # Each with the number of its turn, or 0 where the turns do not count.
+    keys: list[tuple[int, str]]
+    # The offset each ends at.
+    ends: list[int]
+    # The numbers by their index.
+    numbers: dict[int, _Number]
+
+
+def _words(digits: str, *, by_turn: bool) -> _Words:
+    words = _Words([], [], {})
+    turn = start = 0
+    for number in (*_numbers(digits), None):
+        for found in _SPOKEN_WORD.finditer(digits, start, number.start if number else len(digits)):
+            if found["turn"]:
+                turn += by_turn
+            elif found["word"]:
+                words.keys.append((turn, found["word"].lower()))
+                words.ends.append(found.end())
+        if number:
+            words.numbers[len(words.keys)] = number
+            words.keys.append((turn, number.value))
+            words.ends.append(number.end)
+            start = number.end
+    return words
+
+
+def _aligned(
+    ours: Sequence[tuple[int, str]], theirs: Sequence[tuple[int, str]]
+) -> list[int | None]:
+    """The index in `theirs` of each word of `ours`, where as many as can be keep their order.
+
+    A row has a bit for each word of `ours`. It is 0 where the words up to that one have one
+    more in common with those of `theirs` read so far than the words before it have.
+    """
+    places: dict[tuple[int, str], int] = {}
+    for at, word in enumerate(ours):
+        places[word] = places.get(word, 0) | 1 << at
+    every = (1 << len(ours)) - 1
+    rows = [every]
+    for word in theirs:
+        same = rows[-1] & places.get(word, 0)
+        rows.append((rows[-1] + same | rows[-1] - same) & every)
+    found: list[int | None] = [None] * len(ours)
+    row = len(theirs)
+    for at in reversed(range(len(ours))):
+        if rows[row] >> at & 1:
+            continue
+        while not rows[row - 1] >> at & 1:
+            row -= 1
+        row -= 1
+        found[at] = row
+    return found
+
+
+def _is_parted_size(digits: str, count: _Number, size: _Number) -> bool:
+    """Whether a sentence end parts a count from its equal size, which a hyphen ties."""
+    return (
+        count.value == size.value
+        and _SENTENCE_GAP.fullmatch(digits, count.end, size.start) is not None
+        and _HYPHEN_MEASURE.match(digits, size.end) is not None
+    )
+
+
+def _window(found: Sequence[int | None], first: int, last: int, size: int) -> tuple[int, int, int]:
+    """Where the other text can have the words from `first` to `last`: from, to, words added before.
+
+    That is between the nearest words around them that it has. `size` is its number of words.
+    """
+    before, after = first - 1, last + 1
+    while before >= 0 and found[before] is None:
+        before -= 1
+    while after < len(found) and found[after] is None:
+        after += 1
+    low = found[before] if before >= 0 else None
+    high = found[after] if after < len(found) else None
+    return 0 if low is None else low + 1, size if high is None else high, first - 1 - before
+
+
+def _join_sizes(kept: str, said: str) -> str:
+    """`kept` with a comma for a sentence end between a count and its equal size.
+
+    Cleanup can write "five five page reports" as "5. 5-page reports". The comma makes the
+    two a repeat, where `said` has one. A hyphen must tie the second to its measure word.
+    The words of the two texts are aligned, turn by turn where both have as many turns, and
+    each number of the value has to be said in its place. If one was not, no pair of that
+    value is joined: a number that cleanup dropped would hide it.
+    """
+    if not any(_is_parted_size(kept, *pair) for pair in pairwise(_numbers(kept))):
+        return kept
+    turns, pieces = (len(_PARAGRAPH_BREAK.findall(text)) for text in (said, kept))
+    ours, theirs = (_words(text, by_turn=turns == pieces) for text in (kept, said))
+    found = _aligned(ours.keys, theirs.keys)
+    dropped = Counter(number.value for number in theirs.numbers.values())
+    dropped.subtract(n.value for at, n in ours.numbers.items() if found[at] is not None)
+    places: dict[str, list[list[int]]] = {}
+    for at, number in ours.numbers.items():
+        same = places.setdefault(number.value, [])
+        if same and same[-1][-1] == at - 1:
+            same[-1].append(at)
+        else:
+            same.append([at])
+
+    def is_said(place: list[int]) -> bool:
+        """Whether `said` has as many numbers there, each stutter counted once."""
+        if len(place) == 1:
+            # A new number is counted as one, unless a dropped one stands for it.
+            return found[place[0]] is not None or not dropped[ours.numbers[place[0]].value]
+        apart = sum(not ours.numbers[at].repeats for at in place[1:])
+        low, high, _ = _window(found, place[0], place[-1], len(theirs.keys))
+        return any(
+            theirs.keys[start : start + len(place)] == [ours.keys[at] for at in place]
+            and sum(not theirs.numbers[start + at].repeats for at in range(1, len(place))) >= apart
+            for start in range(low, high - len(place) + 1)
+        )
+
+    def is_said_size(place: list[int]) -> bool:
+        """Whether `said` has the numbers there right before the measure word of the last."""
+        pair = [ours.numbers[at] for at in place[-2:]]
+        if len(pair) == 1 or not _is_parted_size(kept, *pair):
+            return False
+        first, measure = place[0], place[-1] + 1
+        low, high, added = _window(found, first, measure, len(theirs.keys))
+        phrase = ours.keys[first : measure + 1]
+        ended = _SENTENCE_END.match(kept, ours.ends[measure])
+        new = None
+        if measure + 1 < len(found) and found[measure + 1] is None:
+            new = ours.keys[measure + 1]
+        # Words added before the numbers and said after them show that cleanup moved the two.
+        before = ours.keys[first - added : first]
+        moved = added > 0 and not set(theirs.keys[low:]).isdisjoint(before)
+        for last in range(low + len(phrase) - 1 + (added if moved else 0), high):
+            if theirs.keys[last + 1 - len(phrase) : last + 1] != phrase:
+                continue
+            # A size that ends its sentence takes no noun from the next ("five foot. Boards").
+            if _SENTENCE_END.match(said, theirs.ends[last]) and not ended:
+                continue
+            # A word can stand for another one, if not for one of a phrase that was dropped,
+            # after a size for certain ("page the doctor" has none).
+            if new is None:
+                if last + 1 == high:
+                    return True
+            elif (
+                last + 1 < high
+                and new not in theirs.keys[low:high]
+                and _is_size(said, theirs.ends[last - 1])
+            ):
+                return True
+        return False
+
+    chars = list(kept)
+    for value_places in places.values():
+        ends: list[int] = []
+        for place in value_places:
+            if is_said(place):
+                continue
+            if not is_said_size(place):
+                break
+            ends.append(ours.ends[place[-2]])
+        else:
+            for end in ends:
+                chars[end] = ","
+    return "".join(chars)
+
+
 def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> NumberDiff:
     said, kept = _marked_values(before), _marked_values(after)
     turns, pieces = (len(_PARAGRAPH_BREAK.findall(text)) for text in (said, kept))
@@ -1391,6 +1573,7 @@ def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> Numb
         _ordinals_in_words(said, kept, spoken_next, kept_next),
         _ordinals_in_words(kept, said, kept_next, spoken_next),
     )
+    kept = _join_sizes(kept, said)
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"

@@ -404,6 +404,8 @@ size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 ther
 A count right before an equal ordinal, as in "3 3rd-party loans", is no stutter either.
 The measures the check knows are day, week, month, year, page, mile and foot: in "ten
 ten-minute calls" the repeat still counts once.
+A sentence end that cleanup puts between a count and its equal size adds no number
+where a hyphen ties the size: "five five page reports" cleaned to "5. 5-page reports".
 Exit 2 is a bad input or a backend failure. `--max-budget-usd` is the ceiling for ONE
 call, and there is one call per chunk, with a floor near $0.10 a call.
 
