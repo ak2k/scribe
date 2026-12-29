@@ -2151,6 +2151,7 @@ def cleanup(
         diff = verify_numbers(
             "\n\n".join(turn.text for turn in request.turns),
             strip_speaker_labels(result.text, final_speakers(request)),
+            glossary=request.glossary,
         )
         fidelity = check_fidelity(request, result.text, max_words=chunk_words)
         header = provenance_header(
