@@ -6,9 +6,11 @@ speech in that it could not repair. Each becomes one entry, given as a
 critical apparatus gives a variant: where, the reading the transcript holds
 and its engine, the reading set aside and its engine. No recorded spot is
 left out, as a filter drops many of the pick's errors along with its noise;
-bands rank the entries instead, missed speech, the costliest error, first. A
-short stretch only one recognizer heard is in neither record, so it is not
-listed unless the fill filled or flagged it.
+bands rank the entries instead, missed speech, the costliest error, first. The
+pick also records each stretch of UNHEARD_WORDS or more words only the
+reference recognizer heard, and each becomes an entry too. A shorter stretch,
+or one only the transcript's recognizer heard, is not listed unless the fill
+filled or flagged it.
 """
 
 from __future__ import annotations
@@ -22,15 +24,17 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, assert_never
 
 from pydantic import AfterValidator, ConfigDict, Json, NonNegativeInt, TypeAdapter, ValidationError
 
+from scribe.coverage import GUARD_S, MATCH_S
 from scribe.curated import fill_ranges
 from scribe.errors import InputValidationError, ToolMissingError
 from scribe.gaps import run_ffmpeg
-from scribe.pick import GUARDED_DROP, Side, normalized, surplus
+from scribe.pick import GUARDED_DROP, UNHEARD_WORDS, Side, normalized, surplus
 from scribe.schema import FiniteFloat
+from scribe.vote import is_filler, word_key
 from scribe.writers import escape_markdown, hms
 
 if TYPE_CHECKING:
@@ -48,7 +52,7 @@ MANY_WORDS = 4
 CLIP_MARGIN = 3.0
 
 Band = Literal["A", "B", "C", "D", "E"]
-Kind = Literal["spot", "fill", "unresolved"]
+Kind = Literal["spot", "fill", "unresolved", "unheard"]
 BANDS: dict[Band, str] = {
     "A": "Words missing on one side",
     "B": "The pick was unsure or gave no answer",
@@ -66,6 +70,24 @@ LISTED = (
 UNLISTED = (
     "Not listed: short stretches only one recognizer heard (unless the fill filled or flagged "
     "them), and words both got wrong the same way. Unlisted text is unverified."
+)
+# The two sentences above, for a transcript whose pick recorded its stretches.
+LISTED_STRETCHES = (
+    "Listed: every spot where the pick compared the two recognizers' readings, "
+    "every span the fill filled or flagged, and every stretch of "
+    f"{UNHEARD_WORDS} or more words only the reference recognizer heard."
+)
+UNLISTED_STRETCHES = (
+    "Not listed: shorter stretches only one recognizer heard and stretches only the transcript's "
+    "recognizer heard (unless the fill filled or flagged them), and words both got wrong the "
+    "same way. Unlisted text is unverified."
+)
+STRETCHES_COUNTED = (
+    "A stretch's words are counted as the pick counts them: fillers and repeats aside, "
+    "a number written in words as one, a contraction as the words it stands for. A stretch "
+    "where the transcript holds a filler is not listed, and words a later fill from the same "
+    "reference put in are listed only with the fill; after more than one fill, so are the words "
+    "any of them put in."
 )
 QUOTES = "Quotes are the words before cleanup; the reading copy may word them differently."
 FILL_TIMED = (
@@ -90,6 +112,21 @@ _PICK_RECORD = TypeAdapter(
     Json[list[Annotated[_Row, AfterValidator(_ordered)]]],
     config=ConfigDict(strict=True),
 )
+_Stretch = tuple[FiniteFloat, FiniteFloat, str]
+
+
+def _ordered_stretch(stretch: _Stretch) -> _Stretch:
+    if stretch[0] < 0:
+        raise ValueError("a stretch cannot start before the recording")
+    if stretch[1] < stretch[0]:
+        raise ValueError("a stretch cannot end before it starts")
+    return stretch
+
+
+_PICK_UNHEARD = TypeAdapter(
+    Json[list[Annotated[_Stretch, AfterValidator(_ordered_stretch)]]],
+    config=ConfigDict(strict=True),
+)
 _FILL_COUNTS = TypeAdapter(Json[list[NonNegativeInt]], config=ConfigDict(strict=True))
 
 
@@ -110,11 +147,11 @@ class Dispute:
     delivered: str
     delivered_by: str
     # The reading set aside and its engine's name: at a fill, the engine that
-    # heard nothing there.
+    # heard nothing there. At an unheard stretch, the reference's words and engine.
     other: str
     other_by: str
     # The words quoted at a fill, or the transcript's words starting in an
-    # unresolved span, ends included; 0 at a spot.
+    # unresolved span, ends included; 0 at a spot or an unheard stretch.
     words: int
 
 
@@ -132,6 +169,8 @@ class Disputes:
     # The record has fill spans but no fill_counts, so each fill quotes the
     # words inside its span's times.
     fills_by_time: bool
+    # The record has pick_unheard, so the entries hold its stretches.
+    stretches_listed: bool
 
 
 def pick_record(transcript: Transcript, path: Path) -> list[_Row]:
@@ -149,6 +188,21 @@ def pick_record(transcript: Transcript, path: Path) -> list[_Row]:
         row = f" row {first['loc'][0]}" if first["loc"] else ""
         raise InputValidationError(
             f"{path} has a malformed pick_record{row}: {first['msg']}"
+        ) from exc
+
+
+def _pick_unheard(transcript: Transcript, path: Path) -> list[_Stretch] | None:
+    """Read the stretches only the reference heard; None for a pick that recorded none."""
+    recorded = transcript.engine.params.get("pick_unheard")
+    if recorded is None:
+        return None
+    try:
+        return _PICK_UNHEARD.validate_python(recorded)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        row = f" row {first['loc'][0]}" if first["loc"] else ""
+        raise InputValidationError(
+            f"{path} has a malformed pick_unheard{row}: {first['msg']}"
         ) from exc
 
 
@@ -191,22 +245,22 @@ def _counts(transcript: Transcript, path: Path, ranges: int) -> list[int] | None
 
 def _filled(
     words: Sequence[Word], path: Path, index: int, span: tuple[float, float], count: int | None
-) -> list[str]:
+) -> list[Word]:
     start, end = span
     if count is None:
         # Time alone cannot tell the word that closed the hole from the fill's
         # own words when it lies inside the span, or at its end with no length.
-        return [word.text for word in words if start <= word.start and word.end <= end]
+        return [word for word in words if start <= word.start and word.end <= end]
     # The fill put its words in as one run, just before the word that closed the
     # hole, the first starting at the span's start.
     first = next((at for at, word in enumerate(words) if word.start >= start), len(words))
-    held = words[first : first + count]
+    held = list(words[first : first + count])
     if len(held) < count:
         raise InputValidationError(
             f"{path} has a fill_counts of {count} for range {index} of fill_ranges, but only "
             f"{len(held)} words start at or after it"
         )
-    return [word.text for word in held]
+    return held
 
 
 def _started(words: Sequence[Word], span: tuple[float, float]) -> list[str]:
@@ -278,6 +332,149 @@ def _span(
     )
 
 
+def _unheard(stretch: _Stretch, said: str, heard: str) -> Dispute:
+    start, end, words = stretch
+    return Dispute(
+        number=0,
+        band="A",
+        kind="unheard",
+        start=start,
+        end=end,
+        side=None,
+        delivered="",
+        delivered_by=said,
+        other=words,
+        other_by=heard,
+        words=0,
+    )
+
+
+def _timely(stretch: _Stretch, places: Mapping[int, Word]) -> bool:
+    """Whether a run's words can be those at `places` of a stretch, by the stretch's times.
+
+    The record times a stretch only as a whole: its first word starts, and its last ends, when
+    it does.
+    """
+    start, end, quote = stretch
+    first = min(word.start for word in places.values())
+    last = max(first, *(word.end for word in places.values()))
+    if first < start or last > end:
+        return False
+    if (0 in places and first != start) or (len(quote.split()) - 1 in places and last != end):
+        return False
+    # A run put in before the pick can lie beside the stretch, and hold its nearest words said
+    # again at the instant the stretch starts or ends.
+    return first != last or first not in {start, end}
+
+
+def _unexplained(
+    stretch: _Stretch, places: Mapping[int, Word], run: Sequence[Word], own: Sequence[Word]
+) -> int:
+    """Count the words of a stretch the fill treated otherwise, had `run` put in those at `places`.
+
+    `coverage.fill_holes` walks the reference's words in a hole, each using up one copy of it
+    among `own`, the transcript's own words, near the hole. A run goes from the first word with
+    no copy left to the last, so each word before it, after it or left out of it has a copy, and
+    its first has none. Words the stretch's times do not put in the hole are not counted.
+    """
+    start, end, quote = stretch
+    opens = max((word.end for word in own if word.start < run[0].start), default=0.0)
+    closes = min((word.start for word in own if word.start >= run[0].start), default=math.inf)
+    copies = Counter(
+        word_key(word.text) for word in own if opens - MATCH_S <= word.start <= closes + MATCH_S
+    )
+    heard = quote.split()
+    # The first word of a stretch that starts at the edge of the hole is not in it.
+    low = 0 if start >= opens + GUARD_S else 1 if start >= opens else min(places)
+    high = len(heard) if end <= closes - GUARD_S else max(places) + 1
+    count = 0
+    for place in range(low, high):
+        key = word_key(heard[place])
+        copied = is_filler(key) or copies[key] > 0
+        copies[key] -= 1
+        if place not in places:
+            count += not copied
+        elif places[place] is run[0]:
+            count += copied
+    return count
+
+
+def _keys(texts: Sequence[str]) -> list[str]:
+    """Return what each word is compared by: a second run can write it in another case or mark."""
+    return [word_key(text) or text for text in texts]
+
+
+def _put_in(
+    stretch: _Stretch, run: Sequence[Word], stop: int, own: Sequence[Word]
+) -> dict[int, Word]:
+    """Return the words of a stretch a fill's run put in, by place among its first `stop` words.
+
+    A stretch and a run are each unbroken in the reference, so they share every word up to an
+    end of one. A run is broken only where the fill left out a word the transcript has.
+    """
+    start, end, quote = stretch
+    heard = quote.split()
+    texts = [(text, word) for word in run for text in word.text.split()]
+    ours, theirs = _keys(heard), _keys([text for text, _ in texts])
+    found: list[tuple[tuple[bool, int, int, int], dict[int, Word]]] = []
+    # Each place the run's first word can have, those before the stretch included.
+    for at in range(1 - len(texts), stop):
+        low, high = max(at, 0), min(at + len(texts), len(heard))
+        shared = texts[low - at : high - at]
+        if not shared or high > stop or theirs[low - at : high - at] != ours[low:high]:
+            continue
+        places = {low + index: word for index, (_, word) in enumerate(shared)}
+        if not _timely(stretch, places):
+            continue
+        # Of words said more than once, the run holds those written as it writes them, then those
+        # that start or end the stretch when it does, then those the fill's walk of the hole
+        # explains best, then the last: it leaves out the first copies of words the transcript has.
+        ends = (low == 0) + (high == len(heard))
+        exact = [text for text, _ in shared] == heard[low:high]
+        rank = (exact, ends, -_unexplained(stretch, places, run, own), at)
+        found.append((rank, places))
+    if found:
+        return max(found, key=lambda place: place[0])[1]
+    broken: dict[int, Word] = {}
+    for key, (_, word) in zip(reversed(theirs), reversed(texts), strict=True):
+        if start <= word.start and word.end <= end:
+            place = next((at for at in reversed(range(stop)) if ours[at] == key), None)
+            if place is None:
+                return {}
+            broken[place], stop = word, place
+    # Such a run can also lie beside the stretch, and hold words of it said again.
+    fits = (
+        len(broken) > 1 and _timely(stretch, broken) and not _unexplained(stretch, broken, run, own)
+    )
+    return broken if fits else {}
+
+
+def _left_out(
+    stretch: _Stretch, runs: Sequence[Sequence[Word]], own: Sequence[Word]
+) -> list[_Stretch]:
+    """Return the parts of a stretch that hold no word a fill's runs put in: all, if none did.
+
+    A part shorter than UNHEARD_WORDS is left out, as the pick leaves out such a stretch. A
+    part's times are bounded by the put-in words beside it.
+    """
+    start, end, quote = stretch
+    heard = quote.split()
+    put_in: dict[int, Word] = {}
+    for run in reversed(runs):
+        if run and run[0].start <= end and start <= max(word.end for word in run):
+            put_in |= _put_in(stretch, run, min(put_in, default=len(heard)), own)
+    if not put_in:
+        return [stretch]
+    parts: list[_Stretch] = []
+    at, low = 0, start
+    for place in sorted(put_in):
+        word = put_in[place]
+        parts.append((low, max(low, word.start), " ".join(heard[at:place])))
+        at, low = place + 1, max(low, word.end)
+    parts.append((low, end, " ".join(heard[at:])))
+    return [part for part in parts if len(normalized(part[2])) >= UNHEARD_WORDS]
+
+
 def _credited(fill: str, heard: str, span: tuple[float, float], rows: Sequence[_Row]) -> str:
     """Name the engine(s) a fill's words may have come from, once the pick ran over them.
 
@@ -295,7 +492,7 @@ def _credited(fill: str, heard: str, span: tuple[float, float], rows: Sequence[_
 
 
 def find_disputes(transcript: Transcript, path: Path) -> Disputes:
-    """List every spot the pick recorded and every span the fill did, in rank order.
+    """List every spot and stretch the pick recorded and every span the fill did, in rank order.
 
     Args:
         transcript: A transcript the pick ran on.
@@ -307,11 +504,13 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
         the pick counts them, a spot guarded or restored, and every fill and
         unresolved span. B: the pick unsure or failed. C: readings MANY_WORDS
         or more words apart. D: fewer. E: none, the readings differing only
-        with the words around them.
+        with the words around them. Every stretch in pick_unheard is in A too,
+        less the words a fill from the pick's reference put in, or any fill once
+        an earlier one had put words in.
 
     Raises:
-        InputValidationError: there is no pick_record, or it, the engine it
-            names, the fill's ranges or its counts are malformed, a time
+        InputValidationError: there is no pick_record, or it, pick_unheard, the
+            engine it names, the fill's ranges or its counts are malformed, a time
             before 0 among them, or a count runs past the transcript's words.
 
     """
@@ -323,16 +522,33 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
     words = transcript.words
     fills = _ranges(transcript, path, "fill_ranges")
     counts = _counts(transcript, path, len(fills))
+    stretches = _pick_unheard(transcript, path)
     entries = [_spot(row, said, heard) for row in rows]
+    runs = [
+        _filled(words, path, index, span, None if counts is None else counts[index])
+        for index, span in enumerate(fills)
+    ]
+    # A fill run after the pick can put in words of a stretch, and its own entry quotes them.
+    # The record names the last fill's reference and counts its words. Where the runs hold more,
+    # an earlier fill put some in, and its reference, the pick's or not, is not recorded.
+    earlier = counts is not None and sum(counts) != engine.params.get("fill_words", sum(counts))
+    put_in = runs if filler == reference or earlier else []
+    inserted = {id(word) for run in runs for word in run}
+    own = [word for word in words if id(word) not in inserted]
+    entries += [
+        _unheard(part, said, heard)
+        for stretch in stretches or []
+        for part in _left_out(stretch, put_in, own)
+    ]
     entries += [
         _span(
             "fill",
-            _filled(words, path, index, span, None if counts is None else counts[index]),
+            [word.text for word in run],
             span,
             _credited(_name(filler), heard, span, rows),
             said,
         )
-        for index, span in enumerate(fills)
+        for span, run in zip(fills, runs, strict=True)
     ]
     entries += [
         _span("unresolved", _started(words, span), span, "", "")
@@ -346,6 +562,7 @@ def find_disputes(transcript: Transcript, path: Path) -> Disputes:
         fill_engine=filler,
         entries=tuple(replace(entry, number=number) for number, entry in enumerate(ranked, 1)),
         fills_by_time=bool(fills) and counts is None,
+        stretches_listed=stretches is not None,
     )
 
 
@@ -360,19 +577,27 @@ def _times(entry: Dispute) -> str:
 
 
 def _line(entry: Dispute, clip: Path | None) -> str:
-    if entry.kind == "fill":
-        body = (
-            f"{entry.other_by} heard nothing; filled from {entry.delivered_by}: "
-            f"{_quoted(entry.delivered)}"
-        )
-    elif entry.kind == "unresolved":
-        words = f"{entry.words} {'word' if entry.words == 1 else 'words'}"
-        body = f"possible dropped speech the fill could not repair; {words} delivered here"
-    else:
-        body = (
-            f"{entry.delivered_by} ({entry.side}): {_quoted(entry.delivered)} ] "
-            f"{entry.other_by}: {_quoted(entry.other)}"
-        )
+    match entry.kind:
+        case "fill":
+            body = (
+                f"{entry.other_by} heard nothing; filled from {entry.delivered_by}: "
+                f"{_quoted(entry.delivered)}"
+            )
+        case "unheard":
+            body = (
+                f"{entry.delivered_by} heard nothing; not in the transcript, from "
+                f"{entry.other_by}: {_quoted(entry.other)}"
+            )
+        case "unresolved":
+            words = f"{entry.words} {'word' if entry.words == 1 else 'words'}"
+            body = f"possible dropped speech the fill could not repair; {words} delivered here"
+        case "spot":
+            body = (
+                f"{entry.delivered_by} ({entry.side}): {_quoted(entry.delivered)} ] "
+                f"{entry.other_by}: {_quoted(entry.other)}"
+            )
+        case _:
+            assert_never(entry.kind)
     linked = "" if clip is None else f" \N{MIDDLE DOT} clip: {clip.as_posix()}"
     return f"{entry.number}. {_times(entry)} \N{MIDDLE DOT} {body}{linked}"
 
@@ -404,10 +629,11 @@ def render_disputes(disputes: Disputes, clips: Mapping[int, Path] | None = None)
         f"- Fill spans: {kinds['fill']}; unresolved spans: {kinds['unresolved']} "
         "(both listed in A)",
         "",
-        LISTED,
+        LISTED_STRETCHES if disputes.stretches_listed else LISTED,
         "",
-        UNLISTED,
+        UNLISTED_STRETCHES if disputes.stretches_listed else UNLISTED,
         "",
+        *([STRETCHES_COUNTED, ""] if disputes.stretches_listed else []),
         QUOTES,
         "",
         *([FILL_TIMED, ""] if disputes.fills_by_time else []),

@@ -17,6 +17,7 @@ import os
 import re
 import stat
 import time
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
@@ -28,7 +29,19 @@ from pydantic import BaseModel, ConfigDict, Field
 from scribe.claude_cli import DEFAULT_MODEL, Completion
 from scribe.errors import InputValidationError
 from scribe.schema import Turn
-from scribe.spoken_numbers import MEASURES, digitize, ends_in_quantifier
+from scribe.spoken_numbers import (
+    LONGER_ORDINAL,
+    MEASURES,
+    MONTH_NAME,
+    ORDINAL_WORDS,
+    PUNCTUATION,
+    RANGE_END,
+    RATE_SIGN,
+    WORD_ORDINAL,
+    WRITTEN_DAY,
+    digitize,
+    ends_in_quantifier,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -146,9 +159,23 @@ _CURRENCY = r"(?:(?<![A-Za-z])[A-Z]{1,2}(?=\$))?[$€£] ?"
 _NUMERIC_TOKEN = re.compile(
     rf"\d{{1,2}}:\d{{2}}|{_SIGN}?(?:{_CURRENCY})?\d[\d,]*(?:\.\d+)?(?: ?%)?"
 )
+# An ordinal with its suffix ("10th") or a day after its month. A signed number, a number with a
+# unit sign and a part of a time or of a longer number are none, whatever suffix they have.
+_ORDINAL_IN_DIGITS = re.compile(
+    rf"(?<![\d.,/])(?<!\d:)(?<!{_SIGN})"
+    rf"\d{{1,2}}(?i:st|nd|rd|th)(?=[\s{PUNCTUATION}/&+\u2010\u2011-]|\Z)(?!{RATE_SIGN})"
+    rf"(?![.,:]\d)|{WRITTEN_DAY.pattern}"
+)
+_SUFFIX = re.compile(r"(?i:st|nd|rd|th)(?![^\W\d_])")
+_SHORT_NUMBER = re.compile(r"(?<![\w.,:/])\d{1,2}(?![^\W_]|[.,:]\d)")
+_DAY_IN_WORDS = dict(enumerate(ORDINAL_WORDS.values(), 1))
 # `_fold_amount` puts this after a price that is one word. A noncharacter, which is
 # no letter, digit or blank; `spoken_values` takes it out of the text it is given.
 _ONE_WORD = "\ufdd0"
+# It puts this after a decimal that a scale makes a number of one or two digits ("0.01K"),
+# which can be no day. Only the ordinals are read with it in the text.
+_SCALED = "\ufdd1"
+_DAY_DIGITS = 2
 # Turns are joined with a blank line, so a newline in the gap is a turn boundary
 # and a repeat across it is two values, not a stutter. A hyphen or slash is
 # how cleanup writes a spoken "fifty fifty", which collapses the same way.
@@ -169,7 +196,7 @@ _FRACTION_ZEROS = re.compile(r"(\.\d*?)0+(?=%?$)")
 # negative five") leaves it a sign. It runs after amount folding, so "ten dollars"
 # already reads "$10" and one rule covers both sides.
 _SPOKEN_SIGN = re.compile(
-    rf"\b(?:(?<![\d%][ \t])(?<!\d{_ONE_WORD}[ \t])"
+    rf"\b(?:(?<![\d%{_SCALED}][ \t])(?<!\d{_ONE_WORD}[ \t])"
     r"(?<!\b(?i:plus)[ \t])(?<!\b(?i:plus[ \t]or)[ \t])(?i:minus)"
     r"|(?i:negative))"
     rf"(?:{_SCALE_GAP}|[-\u2010\u2011])(?=(?:{_CURRENCY})?\d)"
@@ -187,7 +214,37 @@ _SCALE_JOIN = rf"(?:{_SCALE_GAP}|[-\u2010\u2011])"
 _MEASURE = rf"(?:{'|'.join(sorted(MEASURES))})\b"
 # The fillers rule 2 of the prompt removes, less "sort of" and "kind of", which before
 # a measure word qualify it.
-_FILLERS = r"(?:[ \t,]+(?:um|uh|er|like|you know|I mean))+[ \t,]+"
+_FILLER = r"(?:um|uh|er|like|you know|I mean)"
+_FILLERS = rf"(?:[ \t,]+{_FILLER})+[ \t,]+"
+
+
+# The word after an ordinal, across all that cleanup can add or drop between the two. "p. m."
+# and "U.S." are one word each, and a hyphen or an apostrophe ends one. A stutter is the start of
+# the word after its hyphen and any fillers ("w- uh, we"). None comes from the next speaker.
+def _next_word_before(turn_end: str) -> re.Pattern[str]:
+    skipped = rf"(?!{turn_end})(?:[\s{PUNCTUATION}]|-(?=\s)|(?:{_FILLER}|(?:sort|kind) of)\b)"
+    return re.compile(
+        rf"(?:{skipped}|(?P<cut>[^\W\d_]+)[-\u2010\u2011](?:{skipped})*(?=(?P=cut)))*+"
+        rf"(?P<word>[ap]\.?{_SCALE_GAP}m\b|(?:[^\W\d_]\.)+[^\W\d_]\b"
+        rf"|[^\s{PUNCTUATION}\u2010\u2011-]*)",
+        re.IGNORECASE,
+    )
+
+
+_BREAK = r"\n[^\S\n]*\n"
+_NEXT_IN_TURN = _next_word_before(_BREAK)
+# For a cleaned text with a turn cut in chunks: a break with no end of a sentence can be the cut.
+_NEXT_IN_CHUNKS = _next_word_before(rf"[.!?\u2026][^\w\n]{{0,20}}{_BREAK}")
+# A sign after a number, unless a number follows it ("May 10 $5 million").
+_SIGN_AFTER = re.compile(r"[^\S\n]{0,8}(?P<sign>[^\w\s])(?![^\S\n]?\.?\d)")
+_ONE_LAST = re.compile(rf"\bone{_SCALE_JOIN}\Z", re.IGNORECASE)
+_MONTH_LAST = re.compile(rf"{MONTH_NAME}\Z")
+# A quote mark alone ends no phrase: it can be a foot or an inch ("10' boards"). Nor does an em
+# dash right before a word, which can stand for a hyphen ("10\u2014year loans").
+_QUOTES = r"'\"\u2018\u2019\u201c\u201d"
+_PHRASE_ENDS = re.compile(
+    rf"(?:[^\S\n]|[{_QUOTES}])*+(?!\u2014(?!{RANGE_END})[^\W_])(?:[{PUNCTUATION}\n]|-\s|\Z)"
+)
 # A number after a measure word makes a reference of the two ("6, page 2 for details"),
 # unless that number is a percentage or itself the size of what follows ("3 day 2 person
 # trips"). A hyphen or one of these words shows that, or a hyphen before the measure word.
@@ -518,9 +575,17 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
                 return False
         return digitize(whole) == digitize(before) + text[left:right] + digitize(after)
 
+    def parts_day(cut: int, stop: int) -> bool:
+        if not _MONTH_LAST.search(words[cut - 1].group()):
+            return False
+        after = _marked_values(text[words[cut].start() : words[stop - 1].end()])
+        return bool(WORD_ORDINAL.match(after) or WRITTEN_DAY.match(f"May {after}"))
+
     def beyond(stop: int) -> int:
         return min(stop + _NUMBER_WINDOW, len(words))
 
+    # The number check reads a day only beside its month, but a cut there parts no value.
+    after_month: int | None = None
     for cut in range(ceiling, 0, -1):
         stop = beyond(cut)
         # The window ends where it parts no value either: a value it cuts short
@@ -528,8 +593,10 @@ def _word_cut(text: str, words: Sequence[re.Match[str]], ceiling: int) -> int:
         while stop < len(words) and not parts_nothing(stop, beyond(stop)):
             stop = beyond(stop)
         if parts_nothing(cut, stop):
-            return cut
-    return ceiling
+            if not parts_day(cut, stop):
+                return cut
+            after_month = after_month or cut
+    return after_month or ceiling
 
 
 def _split_turn(turn: Turn, max_words: int) -> list[Turn]:
@@ -828,6 +895,8 @@ def _fold_amount(match: re.Match[str]) -> str:
         exact = Context(prec=len(number) + len(str(factor)))
         value = exact.multiply(Decimal(number.replace(",", "")), factor)
         number = f"{exact.normalize(value):f}"
+        if unit is None and len(number) <= _DAY_DIGITS:
+            number += _SCALED
     unit = (unit or "").lower()
     if unit.startswith("per"):
         return f"{sign or ''}{currency or ''}{number}%"
@@ -853,9 +922,14 @@ def _join_hundreds(text: str) -> str:
 
 def spoken_values(text: str) -> str:
     """Rewrite every value in `text` to the one form both sides are compared in."""
+    return _marked_values(text).replace(_SCALED, "")
+
+
+def _marked_values(text: str) -> str:
+    """`spoken_values`, with `_SCALED` after each number it stands for."""
     # One blank between words, so the sign rule's fixed-width look-behinds see
     # "plus  or minus" as the tolerance it is.
-    joined = _join_hundreds(text.replace(_ONE_WORD, "\ufffd"))
+    joined = _join_hundreds(re.sub(f"[{_ONE_WORD}{_SCALED}]", "\ufffd", text))
     spaced = _BLANKS.sub(" ", digitize(joined))
     zeroed = _BARE_POINT.sub("0", spaced)
     return _SPOKEN_SIGN.sub("-", _AMOUNT.sub(_fold_amount, zeroed))
@@ -913,6 +987,12 @@ class _Number:
     repeats: bool
 
 
+def _is_suffixed(digits: str, number: re.Match[str]) -> bool:
+    """Whether the number is an ordinal from 1st to 99th in digits."""
+    suffix = _SUFFIX.match(digits, number.end())
+    return suffix is not None and f"{number[0]}{suffix[0]}".lower() in ORDINAL_WORDS
+
+
 # One comparison reads each of its two texts many times.
 @lru_cache(maxsize=2)
 def _numbers(digits: str) -> tuple[_Number, ...]:
@@ -923,6 +1003,8 @@ def _numbers(digits: str) -> tuple[_Number, ...]:
             bool(numbers)
             and numbers[-1].value == value
             and _STUTTER_GAP.fullmatch(digits, numbers[-1].end, match.start()) is not None
+            # The first number counts the second ("3 3rd-party loans").
+            and not _is_suffixed(digits, match)
         )
         numbers.append(_Number(value, match.start(), match.end(), repeats))
     return tuple(numbers)
@@ -1102,8 +1184,170 @@ def _surplus(
     return folded | (certain - count(other, _size_in(other, digits)))
 
 
+@dataclass(frozen=True)
+class _Ordinal:
+    """An ordinal from 1st to 99th that a text has in words or in digits."""
+
+    words: str
+    start: int
+    end: int
+    # The word after it.
+    after: str
+    # Whether it needs no word after it to be told from an amount: it is in words, has a
+    # suffix or ends its phrase.
+    marked: bool = True
+    # Whether it is the end of a longer ordinal in words ("one hundred and tenth").
+    longer: bool = False
+    # Whether "one" comes right before it: "one tenth" is 110th, or a count of one.
+    after_one: bool = False
+
+
+def _next_word(text: str, end: int, pattern: re.Pattern[str]) -> str:
+    found = pattern.match(text, end)
+    word = re.sub(r"[.\s]", "", found["word"]).lower() if found else ""
+    # "3rd" and "third" follow alike.
+    return ORDINAL_WORDS.get(word, word).partition(" ")[0]
+
+
+def _is_after_one(text: str, start: int) -> bool:
+    return _ONE_LAST.search(text, max(0, start - 12), start) is not None
+
+
+def _in_words(text: str, next_word: re.Pattern[str]) -> list[_Ordinal]:
+    leads = {lead.end(): lead.start() for lead in LONGER_ORDINAL.finditer(text)}
+    ordinals: list[_Ordinal] = []
+    for found in WORD_ORDINAL.finditer(text):
+        start, end = found.span()
+        lead = leads.get(start)
+        # A window as wide as a quantifier and a few blanks, so a long text is not read again.
+        longer = lead is not None and not ends_in_quantifier(text[max(0, lead - 20) : lead])
+        # "one sixty fifth" counts nothing, so only an ordinal of one word can follow a count.
+        after_one = bool(found[3]) and _is_after_one(text, start)
+        words = (found[3] or f"{found[1]} {found[2]}").lower()
+        after = _next_word(text, end, next_word)
+        ordinals.append(_Ordinal(words, start, end, after, longer=longer, after_one=after_one))
+    return ordinals
+
+
+def _is_priced(text: str, start: int, end: int) -> bool:
+    """Whether a currency sign is next to the number, across a few blanks at most."""
+    signs = text[max(0, start - 9) : start].rstrip()[-1:]
+    after = _SIGN_AFTER.match(text, end)
+    signs += after["sign"] if after else ""
+    return any(unicodedata.category(sign) == "Sc" for sign in signs)
+
+
+def _in_digits(text: str, next_word: re.Pattern[str]) -> list[_Ordinal]:
+    ordinals: list[_Ordinal] = []
+    for found in _ORDINAL_IN_DIGITS.finditer(text):
+        day = found["day"]
+        words = _DAY_IN_WORDS.get(int(day)) if day else ORDINAL_WORDS.get(found[0].lower())
+        start, end = found.span("day" if day else 0)
+        # "11st" and "May 0" are none, and "$10th" is an amount.
+        if words is None or _is_priced(text, start, end):
+            continue
+        after = _next_word(text, end, next_word)
+        # A sign with no value of its own can belong to the day across a comma ("10,%").
+        ended = _PHRASE_ENDS.match(text, end) and (not after or any(map(str.isalnum, after)))
+        ordinals.append(
+            _Ordinal(
+                words,
+                start,
+                end,
+                after,
+                marked=not day or bool(ended),
+                after_one=_is_after_one(text, start),
+            )
+        )
+    return ordinals
+
+
+def _plain_places(
+    text: str, ordinals: list[_Ordinal], next_word: re.Pattern[str]
+) -> set[tuple[str, str]]:
+    """The value and the next word of each number to 99 that is no ordinal, as `places` has them."""
+    starts = {ordinal.start for ordinal in ordinals}
+    return {
+        (words, _next_word(text, found.end(), next_word))
+        for found in _SHORT_NUMBER.finditer(text)
+        if found.start() not in starts and (words := _DAY_IN_WORDS.get(int(found[0])))
+    }
+
+
+def _split(ordinals: list[_Ordinal]) -> tuple[list[_Ordinal], list[_Ordinal]]:
+    """The ordinals that end no longer one, and those that may, right after a "one"."""
+    whole = [ordinal for ordinal in ordinals if not ordinal.longer]
+    return whole, [ordinal for ordinal in ordinals if ordinal.longer and ordinal.after_one]
+
+
+def _ordinals_in_words(
+    text: str, other: str, ours: re.Pattern[str], theirs: re.Pattern[str]
+) -> str:
+    """Put in words the ordinals that `text` has in digits and `other` in words.
+
+    An ordinal in words is no number to the check, but the 10 of "10th" is. One is put in
+    words only while `other` has more of it in words and fewer in digits: without the first
+    limit an invented "10th" would go unreported, without the second a day `other` lost.
+    Cleanup keeps the words and their order, so a day before a word that does not follow the
+    ordinal in `other` is an amount or a time ("May 10 euros", "May 10 people"). The end of a
+    longer ordinal is none of its own, but "one tenth" is where the digits keep its "one".
+    Of equal ordinals the first to go in words is one before the same word as in `other`, and the
+    last is one that `other` has in digits: a stutter after it ("May 10, 10 people") still folds.
+    `ours` and `theirs` find the word after an ordinal in `text` and in `other`.
+    """
+    said, kept = _in_words(other, theirs), _in_words(text, ours)
+    digits, others = _in_digits(text, ours), _in_digits(other, theirs)
+
+    def places(ordinals: Iterable[_Ordinal]) -> Counter[tuple[str, str]]:
+        return Counter((ordinal.words, ordinal.after) for ordinal in ordinals)
+
+    def count(ordinals: Iterable[_Ordinal]) -> Counter[str]:
+        return Counter(ordinal.words for ordinal in ordinals)
+
+    whole, ones = _split(said)
+    amounts = set(places(ordinal for ordinal in digits if not ordinal.marked))
+    told, unchanged = places(whole) - places(kept), places(others)
+    amounts -= set(told)
+    amounts -= set(places(ordinal for ordinal in others if ordinal.marked))
+    # Cleanup can also put a comma between the month and the amount ("In May, 10 euros").
+    others_amounts = amounts | _plain_places(text, digits, ours)
+
+    def is_day(ordinal: _Ordinal) -> bool:
+        return ordinal.marked or (ordinal.words, ordinal.after) not in amounts
+
+    def is_others_day(ordinal: _Ordinal) -> bool:
+        return ordinal.marked or (ordinal.words, ordinal.after) not in others_amounts
+
+    counted = count(ones) & count(ordinal for ordinal in digits if ordinal.after_one)
+    # Cleanup can make a kept ordinal the end of a longer one ("a tenth" as "one tenth"), so
+    # the words also have to be fewer with those ends counted.
+    due = (count(whole) + counted - count(_split(kept)[0])) & (count(said) - count(kept))
+    due &= count(filter(is_day, digits)) - count(filter(is_others_day, others))
+
+    def rank(ordinal: _Ordinal) -> tuple[bool, bool]:
+        place = (ordinal.words, ordinal.after)
+        return place not in told, place in unchanged
+
+    chosen: list[_Ordinal] = []
+    for ordinal in sorted(filter(is_day, digits), key=rank):
+        if due[ordinal.words]:
+            due[ordinal.words] -= 1
+            chosen.append(ordinal)
+    pieces, start = list[str](), 0
+    for ordinal in sorted(chosen, key=lambda ordinal: ordinal.start):
+        pieces += (text[start : ordinal.start], ordinal.words)
+        start = ordinal.end
+    return "".join((*pieces, text[start:])).replace(_SCALED, "")
+
+
 def _number_diff(before: str, after: str) -> NumberDiff:
-    said, kept = spoken_values(before), spoken_values(after)
+    said, kept = _marked_values(before), _marked_values(after)
+    turns, pieces = (len(_PARAGRAPH_BREAK.findall(text)) for text in (said, kept))
+    spoken_next, kept_next = _NEXT_IN_TURN, _NEXT_IN_CHUNKS if pieces > turns else _NEXT_IN_TURN
+    said, kept = (
+        _ordinals_in_words(said, kept, spoken_next, kept_next),
+        _ordinals_in_words(kept, said, kept_next, spoken_next),
+    )
     spoken = Counter(_value_tokens(said))
     written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
