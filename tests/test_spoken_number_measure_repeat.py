@@ -811,3 +811,19 @@ def test_a_count_and_its_size_stand_for_none_of_another_speaker() -> None:
     # A turn of fillers alone leaves no turn.
     emptied = verify_numbers(f"Um.\n\n{said}", "Get 5. 5-page reports.")
     assert not emptied.drifted
+
+
+def test_a_stutter_that_ends_a_sentence_makes_no_size_in_the_next_one() -> None:
+    invented = [
+        (
+            "We have five, five days. Passes expire tomorrow.",
+            "We have 5. 5-day passes expire tomorrow.",
+        ),
+        ("We have five, five days passes expire.", "We have 5. 5-day passes expire."),
+        ("He is five, five foot. Boards are due.", "He is 5. 5-foot boards are due."),
+    ]
+    assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+    kept_end = verify_numbers(
+        "Read five five page. Reports are due.", "Read 5. 5-page. Reports are due."
+    )
+    assert not kept_end.drifted

@@ -228,6 +228,8 @@ _SPOKEN_WORD = re.compile(
     r"|(?P<word>[^\W\d_]++(?:['\u2019][^\W\d_]++)*+)",
     re.IGNORECASE,
 )
+# A sentence end right after a word.
+_SENTENCE_END = re.compile(r"[^\w\n]*?[.?!]")
 
 
 # The word after an ordinal, across all that cleanup can add or drop between the two. "p. m."
@@ -1479,9 +1481,15 @@ def _join_sizes(kept: str, said: str) -> str:
         first, measure = place[0], place[-1] + 1
         low, high, added = _window(found, first, measure, len(theirs.keys))
         phrase = ours.keys[first : measure + 1]
+        ended = _SENTENCE_END.match(kept, ours.ends[measure])
         # Cleanup adds no word before the numbers.
         for last in range(low + added + len(phrase) - 1, high):
-            if theirs.keys[last + 1 - len(phrase) : last + 1] == phrase and last + 1 == high:
+            if theirs.keys[last + 1 - len(phrase) : last + 1] != phrase:
+                continue
+            # A size that ends its sentence takes no noun from the next ("five foot. Boards").
+            if _SENTENCE_END.match(said, theirs.ends[last]) and not ended:
+                continue
+            if last + 1 == high:
                 return True
         return False
 
