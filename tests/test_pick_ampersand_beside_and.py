@@ -72,3 +72,10 @@ def test_a_name_heard_in_part_beside_its_own_first_word_is_a_spot_either_way() -
     assert {name: _spots(other, one) for name, (one, other) in cases.items()} == {
         name: [(heard, said) for said, heard in spots] for name, spots in expected.items()
     }
+
+
+def test_a_name_both_sides_write_with_an_ampersand_joins_the_spots_around_it() -> None:
+    said, heard = _said("R&D and one AT&T line"), _said("R and D and two AT&T lines")
+
+    assert _spots(said, heard) == [("one AT&T line", "two AT&T lines")]
+    assert _spots(heard, said) == [("two AT&T lines", "one AT&T line")]

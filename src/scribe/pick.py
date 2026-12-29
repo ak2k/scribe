@@ -702,9 +702,24 @@ class _Alignment:
                 return start, stop
             start, stop = low, high
 
-    def throughout(self, words: set[int], extents: dict[int, tuple[int, int]]) -> set[int]:
-        """Return the words of `words` whose steps, first to last by `extents`, all match."""
-        return {word for word in words if None not in self.matched[slice(*extents[word])]}
+    def apart(self, said: set[int], heard: set[int]) -> tuple[set[int], set[int]]:
+        """Return the names of `said` and of `heard`, each written apart, to keep so.
+
+        Every step of a name kept matches, first to last, and not with a name of the other side
+        alone: where both write the "&", the name is one token, as to the spots around it.
+        """
+        both = {self.transcript_extents[name] for name in said} & {
+            self.reference_extents[name] for name in heard
+        }
+
+        def kept(names: set[int], extents: dict[int, tuple[int, int]]) -> set[int]:
+            return {
+                name
+                for name in names
+                if extents[name] not in both and None not in self.matched[slice(*extents[name])]
+            }
+
+        return kept(said, self.transcript_extents), kept(heard, self.reference_extents)
 
     def facing(self, said: dict[int, set[str]], heard: dict[int, set[str]]) -> _Alignment:
         """Pair words anew where that brings a name beside the part of it the other side has.
@@ -832,8 +847,7 @@ def _aligned(
         return aligned, said_as, heard_as
     while True:
         aligned, said_as, heard_as = _aligned_apart(transcript, reference, said_and, heard_and)
-        said_whole = aligned.throughout(said_and, aligned.transcript_extents)
-        heard_whole = aligned.throughout(heard_and, aligned.reference_extents)
+        said_whole, heard_whole = aligned.apart(said_and, heard_and)
         if said_whole == said_and and heard_whole == heard_and:
             break
         said_and, heard_and = said_whole, heard_whole
