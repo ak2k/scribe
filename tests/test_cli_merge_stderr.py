@@ -1,21 +1,24 @@
 from __future__ import annotations
 
+import codecs
 import errno
+import gzip
 import io
 import os
 import pty
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, override
+from typing import IO, TYPE_CHECKING, cast, override
 
 import pytest
 
 from scribe.cli import app
 from scribe.schema import Engine, Source, Transcript, Word
+from tests.test_cli_merge import _far_pair  # pyright: ignore[reportPrivateUsage]  # its pair
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer
+    from collections.abc import Buffer, Callable
 
 
 class _OneLineReader(io.BytesIO):
@@ -168,6 +171,152 @@ def test_a_line_that_a_buffer_still_holds_at_shutdown_does_not_fail_the_merge(
     os.close(writer)
 
     assert (result.returncode, result.stdout) == (0, f"{out}\n".encode())
+
+
+def _said(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    over: Callable[[IO[bytes]], IO[str]],
+    name: str = "call.app.json",
+) -> tuple[bytes, str]:
+    """What merge leaves in a file under the stderr `over` builds, and the wordless-side line."""
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / "far.json").rename(tmp_path / name)
+    log = tmp_path / "stderr"
+    with log.open("wb") as raw, over(raw) as stderr:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        app(["merge", str(mic), str(far)], standalone_mode=False)
+    return log.read_bytes(), f"scribe: APP {far} has no words; merged the other side's words alone"
+
+
+_SUMMARY = "scribe: merged 0 app words and 3 of 3 mic words"
+
+
+def test_a_stderr_that_names_no_encoding_gets_both_lines_and_the_path_is_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    said, line = _said(
+        tmp_path, monkeypatch, lambda raw: cast("IO[str]", codecs.getwriter("utf-8")(raw))
+    )
+
+    assert capsys.readouterr().out == f"{tmp_path / 'call.mic.merged.json'}\n"
+    first, second = said.decode().splitlines()
+    assert first == line
+    assert second.startswith(_SUMMARY)
+
+
+class _Adapter:
+    """A caller's own stderr that can print and no more: no descriptor, encoding or terminal."""
+
+    def __init__(self) -> None:
+        self.text = io.StringIO()
+
+    def write(self, text: str) -> int:
+        return self.text.write(text)
+
+    def flush(self) -> None:
+        pass
+
+
+def test_a_stderr_that_can_only_print_gets_the_summary_and_the_offset_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mic, far = _far_pair(tmp_path, [1.2] * 6)
+    adapter = _Adapter()
+    monkeypatch.setattr(sys, "stderr", adapter)
+
+    app(["merge", str(mic), str(far)], standalone_mode=False)
+
+    summary, offset = adapter.text.getvalue().splitlines()
+    assert summary.startswith("scribe: merged 48 app words and 54 of 54 mic words")
+    assert offset.endswith("merge again with --offset 1.20")
+
+
+# typer writes UTF-8 to a stream that says ASCII; the others start with one byte-order mark.
+@pytest.mark.parametrize(
+    ("encoding", "spelled"), [("ascii", "utf-8"), ("utf-8-sig", "utf-8-sig"), ("utf-16", "utf-16")]
+)
+def test_both_lines_are_encoded_as_one_text_by_the_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str, spelled: str
+) -> None:
+    said, line = _said(
+        tmp_path,
+        monkeypatch,
+        lambda raw: io.TextIOWrapper(raw, encoding, "backslashreplace"),
+        "caf\u00e9.json",
+    )
+
+    first, second = said.decode(spelled).splitlines()
+    assert first == line
+    assert second.startswith(_SUMMARY)
+
+
+def test_a_stderr_that_compresses_gets_both_lines_in_its_own_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said, line = _said(
+        tmp_path,
+        monkeypatch,
+        lambda raw: io.TextIOWrapper(gzip.GzipFile(fileobj=raw, mode="wb"), "utf-8"),
+    )
+
+    assert b"scribe: " not in said
+    first, second = gzip.decompress(said).decode().splitlines()
+    assert first == line
+    assert second.startswith(_SUMMARY)
+
+
+@pytest.mark.parametrize("color", [True, False])
+def test_an_explicit_color_setting_decides_on_an_escape_in_a_name_over_the_kind_of_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, color: bool
+) -> None:
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / "a\x1b[31mb.json")
+    # The kind that decides the other way when no color is set.
+    reader, writer = os.pipe() if color else pty.openpty()
+
+    with os.fdopen(writer, "w", encoding="utf-8") as stderr:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        app(["merge", str(mic), str(far)], standalone_mode=False, color=color)
+        said = os.read(reader, 1 << 16).partition(b" has no words")[0]
+    os.close(reader)
+
+    shown = "a\x1b[31mb.json" if color else "ab.json"
+    assert said == f"scribe: APP {tmp_path}/{shown}".encode()
+
+
+def test_a_stderr_with_strict_errors_gets_a_name_it_cannot_encode_escaped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said, _ = _said(
+        tmp_path, monkeypatch, lambda raw: io.TextIOWrapper(raw, "utf-8"), "caf\udce9.json"
+    )
+
+    first, second = said.decode().splitlines()
+    assert first.startswith(f"scribe: APP {tmp_path}/caf\\udce9.json has no words;")
+    assert second.startswith(_SUMMARY)
+
+
+@pytest.mark.parametrize("over", [io.TextIOWrapper, codecs.getwriter("utf-8")])
+def test_lines_that_a_full_stderr_loses_cost_no_later_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: Callable[[IO[bytes]], IO[str]]
+) -> None:
+    mic = _side(tmp_path / "call.mic.json", "Hello", "anyone", "there?")
+    far = _side(tmp_path / "call.app.json")
+    reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    os.write(writer, bytes(1 << 20))
+
+    with os.fdopen(writer, "wb") as raw, over(raw) as stderr:
+        monkeypatch.setattr(sys, "stderr", stderr)
+        app(["merge", str(mic), str(far)], standalone_mode=False)
+        os.read(reader, 1 << 20)
+        # As call-finish does, which runs the merge in its own process.
+        stderr.write("a later line\n")
+    said = os.read(reader, 1 << 20)
+    os.close(reader)
+
+    assert said == b"a later line\n"
 
 
 def test_the_readme_says_a_failed_write_to_stderr_does_not_fail_a_finished_merge() -> None:

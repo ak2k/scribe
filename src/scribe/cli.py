@@ -603,18 +603,19 @@ def _warn_or_drop(message: str, *, ask_room: bool = True) -> None:
     if stream is None:
         return
     with suppress(OSError, ValueError):
-        try:
-            descriptor = stream.fileno()
-        except io.UnsupportedOperation:
-            _warn(message)
-            return
         # A write to a full pipe can wait for a reader that itself waits for this program to end;
-        # one that is only behind makes room within the second.
-        if not ask_room or select.select([], [descriptor], [], 1)[1]:
-            # Off a terminal, typer strips the escapes a file name can hold.
-            line = io.StringIO()
-            typer.echo(f"scribe: {_one_line(message)}", file=line, color=stream.isatty())
-            os.write(descriptor, line.getvalue().encode(stream.encoding, "backslashreplace"))
+        # one that is only behind makes room within the second. No descriptor, no such pipe.
+        if ask_room:
+            with suppress(AttributeError, io.UnsupportedOperation):
+                if not select.select([], [stream.fileno()], [], 1)[1]:
+                    return
+        # The stream writes the line, not its descriptor: only the stream knows its encoding, its
+        # color setting and what a wrapper around the descriptor does to the bytes.
+        try:
+            _warn(message)
+        except UnicodeEncodeError:
+            # A stream with strict errors refuses a name that it cannot encode.
+            _warn(message.encode("ascii", "backslashreplace").decode())
         return
     # A codecs writer passes `raw` through itself; other streams keep it on their buffer.
     raw = cast("object", getattr(getattr(stream, "buffer", stream), "raw", None))
