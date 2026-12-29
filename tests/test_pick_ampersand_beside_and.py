@@ -106,13 +106,14 @@ def test_a_name_both_sides_write_with_an_ampersand_moves_no_other_name() -> None
     assert _spots(heard, said) == []
 
 
-def test_a_repeated_and_is_no_part_of_a_name() -> None:
-    said = [*_said("we spoke and and"), *_said("left", 10.0)]
-    heard = [*_said("we spoke"), *_said("and the R&D team", 3.0), *_said("left", 10.0)]
+def test_a_name_that_matches_the_start_of_a_longer_word_stays_a_spot() -> None:
+    said = _said("sales and AT&T today", step=0.3)
+    heard = _said("sales and AT and T-Mobile today", step=0.3)
 
-    assert _spots(said, heard) == []
-    assert _spots(heard, said) == []
-    assert unheard(said, heard) == [(4.0, 6.4, "the R&D team")]
+    assert _spots(said, heard) == [("AT&T", "T-Mobile")]
+    assert _spots(heard, said) == [("T-Mobile", "AT&T")]
+    # Here the rest of the longer word matches too.
+    assert _spots(_said("and R&D heavy", step=0.3), _said("and R and D-heavy", step=0.3)) == []
 
 
 def test_a_name_heard_in_part_beside_a_filler_or_another_word_is_a_spot_either_way() -> None:
@@ -148,3 +149,12 @@ def test_a_name_is_no_spot_against_a_word_said_long_before_it() -> None:
     said = [*_said("sales and R&D at AT&T called"), *_said("back today", 14.0)]
     heard = [*_said("sales and R and D at AT"), *_said("today", 15.0)]
     assert _spots(said, heard) == [("AT&T called back", "AT")]
+
+
+def test_a_repeated_and_is_no_part_of_a_name() -> None:
+    said = [*_said("we spoke and and"), *_said("left", 10.0)]
+    heard = [*_said("we spoke"), *_said("and the R&D team", 3.0), *_said("left", 10.0)]
+
+    assert _spots(said, heard) == []
+    assert _spots(heard, said) == []
+    assert unheard(said, heard) == [(4.0, 6.4, "the R&D team")]

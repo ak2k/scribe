@@ -704,8 +704,13 @@ class _Alignment:
             start, stop = low, high
 
     def throughout(self, words: set[int], extents: dict[int, tuple[int, int]]) -> set[int]:
-        """Return the words of `words` whose steps, first to last by `extents`, all match."""
-        return {word for word in words if None not in self.matched[slice(*extents[word])]}
+        """Return the words of `words` whose steps, first to last by `extents`, all match.
+
+        So must the rest of each word they touch: "AT&T" is not the "AT and T" of "AT and T-Mobile".
+        """
+        return {
+            word for word in words if None not in self.matched[slice(*self._whole(*extents[word]))]
+        }
 
     def joined(self, said: Sequence[Word], heard: Sequence[Word]) -> _Alignment:
         """Give a name written apart on both sides, and matched with itself, its own tokens.
