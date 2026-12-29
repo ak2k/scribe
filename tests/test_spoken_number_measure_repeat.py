@@ -847,3 +847,19 @@ def test_a_corrected_word_after_the_measure_leaves_a_count_and_its_size() -> Non
         ),
     ]
     assert {row: verify_numbers(*row).added for row in invented} == {row: ["5"] for row in invented}
+
+
+def test_a_stutter_on_the_measure_word_leaves_a_count_and_its_size() -> None:
+    said, kept = "We need five five page reports.", "We need 5. 5-page reports."
+    faithful = [
+        (
+            f"{said}\n\nMeet at five. Five d- day passes are due.",
+            f"{kept}\n\nMeet at 5. 5-day passes are due.",
+        ),
+        ("We need five five p- page reports.", kept),
+        ("We need five five page, page reports.", kept),
+        ("We need five five, um, page kind of reports.", kept),
+        # Two values said apart, with no size, stay apart.
+        (f"At five. Five men came. {said}", f"At 5. 5 men came. {kept}"),
+    ]
+    assert {row: diff for row in faithful if (diff := verify_numbers(*row)).drifted} == {}
