@@ -894,10 +894,24 @@ def test_the_readme_says_which_ampersand_pairs_are_still_spots() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
     assert (
-        'There are exceptions: a word right beside another "and" ("and R&D" against "and R and D") '
-        'or written with points ("A.T.&T." against "A.T. and T.") can still be a spot.'
+        'makes no spot. A name written with points ("A.T.&T." against "A.T. and T.") or with an '
+        '"A" apart ("AT&T" against "A T and T") can still be a spot. Beside another "and", so can '
+        'a name with a hyphen ("R&D-heavy" against "R and D heavy") and any the other transcript '
+        'does not have as exactly the same words, such as with a filler inside it ("R&D" against '
+        '"R uh and D") or its letters apart ("PG&E" against "P G and E").'
         in " ".join(readme.split())
     )
+    pairs = [
+        ("A.T.&T.", "A.T. and T."),
+        ("AT&T", "A T and T"),
+        ("R&D-heavy", "R and D heavy"),
+        ("R&D", "R uh and D"),
+        ("PG&E", "P G and E"),
+    ]
+    for name, words in pairs:
+        # The word left out puts the reference 1 s late.
+        late = _said("so", "lunch", "and", *words.split(), "sat", "down")[1:]
+        assert find_spots(_said("lunch", "and", name, "sat", "down"), late), name
 
 
 def test_a_contraction_beside_a_repeated_word_is_no_spot() -> None:
