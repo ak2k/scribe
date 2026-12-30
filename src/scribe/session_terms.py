@@ -69,6 +69,19 @@ _POSSESSIVE = re.compile(r"['\u2019]s$")
 # leading "#" a terms file reads as an alias or a comment all fall outside it.
 _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
 _DIGIT_LED = re.compile(r"[~$]?\d")
+# A citation's line, line and column, or line range, as in "cli.py:133:7" or "notes.md:12-20".
+# DIVERGE: 6 digits at most; a run of 7 is a hash shape, which `_HEX_RUN` refuses.
+_LINE_NUMBER = re.compile(r":\d{1,6}(?:[:-]\d{1,6})?\Z")
+# A "." and a letter, which with "/" tells a cited file from a host and its port.
+_EXTENSION = re.compile(r"\.[A-Za-z]")
+# At an end of a name, one of these hides a key from the credential test.
+_MARKS = ".~+"
+_NAME_JOINS = re.compile(r"[/:@]")
+# No key holds one of these, so a key beside one ends there.
+_KEY_ENDS = re.compile(r"[:@.~]")
+# Joined up, a path such as "Projects/Scribe2/src" is as mixed as a key. These marks of a
+# random run, a digit before a letter or a capital that starts no word, tell most keys from it.
+_KEY_PIECE = re.compile(r"\d[A-Za-z]|[a-z][A-Z](?![a-z])")
 # Case-uniform, as a hash or id prints; a digit is required so that words
 # spelled only in a-f, such as "defaced", are not taken for one.
 _HEX_RUN = re.compile(r"(?=[a-f]*\d)[\da-f]{7,}|(?=[A-F]*\d)[\dA-F]{7,}")
@@ -326,6 +339,12 @@ def _secret_shaped(term: str) -> bool:
     )
 
 
+def _may_hold_key(term: str) -> bool:
+    """Tell whether `term` may hold a key beside text that hides it from `_credential_shaped`."""
+    runs = [run for run in _KEY_ENDS.split(term) if _KEY_PIECE.search(run)]
+    return any(map(_credential_shaped, (*runs, *re.split(r"[^A-Za-z\d]+", term))))
+
+
 def _admissible(term: str) -> bool:
     return (
         MIN_TERM_CHARS <= len(term) <= MAX_KEYTERM_CHARS
@@ -337,6 +356,13 @@ def _admissible(term: str) -> bool:
         and _DIGIT_LED.match(term) is None
         and not _secret_shaped(term)
     )
+
+
+def _admissible_cited(term: str, cited: str) -> bool:
+    """Tell whether `term`, which the text holds as `cited`, may be a term."""
+    # Only length or a quote may have refused `cited`, whatever key it held. A `cited`
+    # that is a term itself gives nothing new without its number.
+    return _admissible(term) and (_admissible(cited) or not _may_hold_key(term))
 
 
 def _identifier_shaped(term: str) -> bool:
@@ -356,17 +382,35 @@ def extract_terms(text: str) -> list[str]:
         token = _trim(raw)
         if "://" in token or token.lower().startswith("www."):
             continue
+        cited = token
+        bare, numbered = _LINE_NUMBER.subn("", token)
+        if numbered and ("/" in bare or _EXTENSION.search(bare)):
+            # What stood before the number now ends the token, and a "." there would hide a key.
+            # Not `_trim`: it takes a "(" off last, which leaves the "." before it.
+            token = bare.rstrip(_TRAIL)
+            readings = [name.strip(_MARKS) for name in _NAME_JOINS.split(token)]
+            # What follows a label is no path, so its last part may be a piece of the key.
+            labeled = _JOINS.search(token) and _KEY_PIECE.search(token)
+            if labeled:
+                readings.append(token.rstrip(_MARKS + "/"))
+            if any(map(_credential_shaped, readings)):
+                continue
+            if labeled and not _admissible(cited) and _may_hold_key(token):
+                continue
         if "/" in token:
             if _credential_shaped(token):
                 continue
             base = token.rstrip("/").rsplit("/", 1)[-1]
             # A capitalized basename such as "Makefile" needs no other identifier
             # shape; a lowercase one such as "null" or "status" is an ordinary word.
-            if _admissible(base) and (base[0].isupper() or _identifier_shaped(base)):
+            cited_base = cited.rstrip("/").rsplit("/", 1)[-1]
+            if _admissible_cited(base, cited_base) and (
+                base[0].isupper() or _identifier_shaped(base)
+            ):
                 terms.append(base)
-            if _admissible(token):
+            if _admissible_cited(token, cited):
                 terms.append(token)
-        elif _admissible(token) and _identifier_shaped(token):
+        elif _admissible_cited(token, cited) and _identifier_shaped(token):
             terms.append(token)
     return terms
 
