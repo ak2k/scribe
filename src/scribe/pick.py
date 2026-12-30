@@ -875,17 +875,22 @@ def _beside(
 
     A part is written as in the name: "AT" is a part of "AT&T", and "at" is another word.
     """
-    said = [mine[at].text for at in side if at is not None]
-    heard = [theirs[at].text for at in other if at is not None]
-    count = 0
-    for names, parts in ((said, heard), (heard, said)):
-        wholes = [set(_WRITTEN.findall(name)) for name in names if _AMPERSAND.search(name)]
-        pieces = [set(_WRITTEN.findall(part)) for part in parts]
-        count += min(
-            sum(any(whole & piece for piece in pieces) for whole in wholes),
-            sum(any(whole & piece for whole in wholes) for piece in pieces),
-        )
-    return count
+    said = {at: set(_WRITTEN.findall(mine[at].text)) for at in side if at is not None}
+    heard = {at: set(_WRITTEN.findall(theirs[at].text)) for at in other if at is not None}
+    pairs = [
+        (one, two)
+        for one in sorted(said)
+        for two in sorted(heard, reverse=True)
+        if said[one] & heard[two]
+        and (_AMPERSAND.search(mine[one].text) or _AMPERSAND.search(theirs[two].text))
+    ]
+    # The most pairs in the order said that share no word: the longest rising run of `two`,
+    # which takes one pair at most of each `one`, as those come in falling order.
+    chain: list[int] = []
+    for _, two in pairs:
+        at = bisect.bisect_left(chain, two)
+        chain[at : at + 1] = [two]
+    return len(chain)
 
 
 def _said(

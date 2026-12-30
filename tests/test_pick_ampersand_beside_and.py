@@ -246,3 +246,27 @@ def test_a_name_said_twice_stays_beside_the_part_of_it_written_as_in_the_name() 
     said, heard = _said("at AT&T AT AT AT&T AT&T"), _said("at AT AT AT AT", 1.0)
     assert _spots(said, heard) == [("AT&T", "AT"), ("AT&T AT&T", "AT")]
     assert _spots(heard, said) == [("AT", "AT&T"), ("AT", "AT&T AT&T")]
+
+
+def test_a_word_counts_as_the_part_of_one_name_and_a_name_as_having_one_part() -> None:
+    cases = {
+        # "T-Mobile" is two tokens and one word, so the second name needs the "AT".
+        "a word of two tokens": (
+            _said("AT&T AT&T at AT&T"),
+            _said("T-Mobile AT at"),
+            ("AT&T AT&T", "T-Mobile AT"),
+        ),
+        "a name in two parts": (
+            _said("Sales&Marketing AT&T AT&T at AT&T", 1.0),
+            _said("Sales Marketing AT AT at"),
+            ("Sales&Marketing AT&T AT&T", "Sales Marketing AT AT"),
+        ),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard, _) in cases.items()
+    }
+
+    assert found == {
+        name: ([(whole, part)], [(part, whole)]) for name, (_, _, (whole, part)) in cases.items()
+    }
