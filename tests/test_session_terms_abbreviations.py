@@ -84,3 +84,10 @@ def test_a_merge_writes_no_abbreviation_an_older_hook_stored(tmp_path: Path) -> 
     # The lines themselves: `parse_blocks` would hide an abbreviation the merge wrote.
     _header, *lines = (tmp_path / "current.txt").read_text(encoding="utf-8").splitlines()
     assert lines == ["a.c"]
+
+
+def test_no_part_of_an_abbreviation_is_a_term() -> None:
+    assert extract_terms("and/or:( x and/or.() y And/Or...( z and/or:12") == []
+    assert not {"or.", "or:"} & set(extract_terms("and/or./ x and/or:/"))
+    # A longer path that holds one stays, with its file name.
+    assert extract_terms("x/and/or and/or.py") == ["x/and/or", "or.py", "and/or.py"]

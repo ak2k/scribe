@@ -411,12 +411,16 @@ def extract_terms(text: str) -> list[str]:
         if "/" in token:
             if _credential_shaped(token):
                 continue
-            base = token.rstrip("/").rsplit("/", 1)[-1]
+            path = token.rstrip("/")
+            base = path.rsplit("/", 1)[-1]
             # A capitalized basename such as "Makefile" needs no other identifier
             # shape; a lowercase one such as "null" or "status" is an ordinary word.
             cited_base = cited.rstrip("/").rsplit("/", 1)[-1]
-            if _admissible_cited(base, cited_base) and (
-                base[0].isupper() or _identifier_shaped(base)
+            # The "or:" of "and/or:(" would pass as a name.
+            if (
+                not _abbreviation(path)
+                and _admissible_cited(base, cited_base)
+                and (base[0].isupper() or _identifier_shaped(base))
             ):
                 terms.append(base)
             if _admissible_cited(token, cited):
