@@ -50,6 +50,8 @@ def test_a_parenthesis_before_a_line_number_does_not_expose_a_key() -> None:
     key = "Zq7" * 8
     for cited in (f"{key}.(:12)", f"{key}.():12", f"{key}.(:12:3)", f"{key}.(:12-15)"):
         assert extract_terms(f"prod-config.example.toml:{cited}") == []
+    # A "(" still refuses the token, as it does with the number on.
+    assert extract_terms(f"app.toml:{key}.d(:12)") == []
 
 
 def test_a_mark_at_an_end_of_a_name_does_not_hide_a_key_once_the_number_is_off() -> None:
@@ -57,8 +59,10 @@ def test_a_mark_at_an_end_of_a_name_does_not_hide_a_key_once_the_number_is_off()
     # With its number each is over the length cap, so only the credential test is left.
     for name in (f"{key}./", f"{key}~", f".{key}", f"~{key}"):
         assert extract_terms(f"prod-config.example.toml:{name}:12") == [], name
-    assert extract_terms(f"prod-config.local.toml:{key[:12]}/{key[12:]}~:12") == []
-    assert extract_terms(f"prod-config.example/a.d/{key}+:12") == []
+    for end in ("~", "./"):
+        assert extract_terms(f"prod-config.local.toml:{key[:12]}/{key[12:]}{end}:12") == [], end
+    for end in ("+", ".+"):
+        assert extract_terms(f"prod-config.example/a.d/{key}{end}:12") == [], end
     # The same marks beside ordinary names keep the file.
     assert extract_terms("~/.config/../src/cli.py~:12") == ["cli.py~", "~/.config/../src/cli.py~"]
 
