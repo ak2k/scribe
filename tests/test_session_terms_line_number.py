@@ -89,6 +89,11 @@ def test_a_key_cut_by_a_slash_or_beside_a_dot_stays_refused_once_the_number_is_o
         f"prod-config.example.toml:a.d/{key[:9]}+{key[9:]}:123",
         f"prod-config.example.tom:{key}.d:12",
         f"prod-config.example.region.toml:{'JBSWY3DP' * 2}.d:123456",
+        f"prod-config.example.tom:{'Qoxwm' * 4}7.d:123456",
+        f"prod-config.example.{key}.d:123456",
+        f"a/prod-config.example.{key}.d:123456",
+        # After a label the last half goes too, though with the number it was a term.
+        f"prod-config.local.toml:~{key[:12]}/{key[12:]}:12",
     ):
         assert extract_terms(cited) == [], cited
 
@@ -99,13 +104,36 @@ def test_a_long_path_is_kept_and_a_doubtful_one_leaves_its_file_name() -> None:
     # Joined up, this path has the shape of a key, but its file name was a term with the number.
     doubtful = "src/main/java/com/example/codec/Base64Utils.java"
     assert extract_terms(f"{doubtful}:120") == ["Base64Utils.java"]
+    doubtful = "services/example/java/SessionTermsExtractor2.java"
+    assert extract_terms(f"{doubtful}:120") == ["SessionTermsExtractor2.java"]
+    # A path that was a term with its number is one without it, doubtful or not.
+    path = "web1:/srv/app/Http2Client/Main.java"
+    assert extract_terms(f"{path}:12") == ["Main.java", path]
+    # So is a path cited with no number.
+    path = "lib/SessionTermsExtractor2.d/"
+    assert extract_terms(path) == ["SessionTermsExtractor2.d", path]
 
 
 def test_a_cited_backup_of_a_file_with_no_extension_is_kept() -> None:
     # Joined up without its "~", each path is as long and as mixed as a key.
-    for folder in ("src/MyProject2", "docs/Release2", "src/MyProject2/Documentation/Examples"):
+    for folder in (
+        "src/MyProject2",
+        "docs/Release2",
+        "src/MyProject2/Documentation/Examples",
+        "src/Http2Client/i18n/Docker",
+        "HEAD:src/MyProject2",
+    ):
         path = f"{folder}/Makefile~"
         assert extract_terms(f"{path}:12") == ["Makefile~", path]
-    # The two halves of a key before the same mark stay refused, with a label and without.
+    # After a label, the two halves of a key before the same mark stay refused.
     halves = "/".join(["Zq7" * 4] * 2)
-    assert extract_terms(f"app.toml:{halves}~:12 {halves}~:12") == []
+    assert extract_terms(f"app.toml:{halves}~:12") == []
+
+
+def test_a_cut_key_with_its_one_digit_last_stays_refused_once_the_number_is_off() -> None:
+    half = "QoxWM" * 2
+    for cited in (
+        f"prod-config.local.toml:~{half}/{half}7:123456",
+        f"`~/{half}/{half}7`:12",
+    ):
+        assert not any(half in term and "/" in term for term in extract_terms(cited)), cited

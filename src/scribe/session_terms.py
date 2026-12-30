@@ -79,9 +79,9 @@ _MARKS = ".~+"
 _NAME_JOINS = re.compile(r"[/:@]")
 # No key holds one of these, so a key beside one ends there.
 _KEY_ENDS = re.compile(r"[:@.~]")
-# Joined up, a path such as "Projects/Scribe2/src" is as mixed as a key, but only a
-# key's pieces, and few names, hold a digit before a letter.
-_KEY_PIECE = re.compile(r"\d[A-Za-z]")
+# Joined up, a path such as "Projects/Scribe2/src" is as mixed as a key. These marks of a
+# random run, a digit before a letter or a capital that starts no word, tell most keys from it.
+_KEY_PIECE = re.compile(r"\d[A-Za-z]|[a-z][A-Z](?![a-z])")
 # Case-uniform, as a hash or id prints; a digit is required so that words
 # spelled only in a-f, such as "defaced", are not taken for one.
 _HEX_RUN = re.compile(r"(?=[a-f]*\d)[\da-f]{7,}|(?=[A-F]*\d)[\dA-F]{7,}")
@@ -340,8 +340,8 @@ def _secret_shaped(term: str) -> bool:
 
 
 def _may_hold_key(term: str) -> bool:
-    """Tell whether `term` holds a key beside text that hides it from `_credential_shaped`."""
-    runs = [run for run in _KEY_ENDS.split(term.replace("+", "/")) if _KEY_PIECE.search(run)]
+    """Tell whether `term` may hold a key beside text that hides it from `_credential_shaped`."""
+    runs = [run for run in _KEY_ENDS.split(term) if _KEY_PIECE.search(run)]
     return any(map(_credential_shaped, (*runs, *re.split(r"[^A-Za-z\d]+", term))))
 
 
@@ -389,12 +389,13 @@ def extract_terms(text: str) -> list[str]:
             # Not `_trim`: it takes a "(" off last, which leaves the "." before it.
             token = bare.rstrip(_TRAIL)
             readings = [name.strip(_MARKS) for name in _NAME_JOINS.split(token)]
-            if _KEY_PIECE.search(token):
+            # What follows a label is no path, so its last part may be a piece of the key.
+            labeled = _JOINS.search(token) and _KEY_PIECE.search(token)
+            if labeled:
                 readings.append(token.rstrip(_MARKS + "/"))
             if any(map(_credential_shaped, readings)):
                 continue
-            # What follows a label is no path, so its last part may be a piece of the key.
-            if _JOINS.search(token) and not _admissible(cited) and _may_hold_key(token):
+            if labeled and not _admissible(cited) and _may_hold_key(token):
                 continue
         if "/" in token:
             if _credential_shaped(token):
