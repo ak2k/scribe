@@ -310,13 +310,18 @@ _AND_A_HALF = re.compile(
     rf"(?<![^\W_])(?<![.,:])(\d{{1,3}})(?:{_JOIN.pattern})(?i:and)"
     rf"(?:{_JOIN.pattern})(?i:a)(?:{_JOIN.pattern})(?i:half)(?![^\W\d_])"
 )
+_AND_HALF_PERCENT = (
+    rf"(?i:and)(?:{_JOIN.pattern})(?:(?i:a)(?:{_JOIN.pattern}))?"
+    rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of)"
+)
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
 # that opens with "and", since the count may be cut off there. "$5" counts no percents.
 _WRITTEN_BEFORE_HALF = re.compile(
-    rf"(?:\A[\W_]*|(?<![^\W_])(?<![.,:$€£])(?<![$€£]{_BLANK})\d{{1,3}}(?:{_JOIN.pattern}))"
-    rf"(?=(?i:and)(?:{_JOIN.pattern})(?:(?i:a)(?:{_JOIN.pattern}))?"
-    rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of))"
+    rf"(?:\A[\W_]*|(?<![^\W_])(?<![.,:$€£])(?<![$€£]{_BLANK})\d{{1,3}}"
+    rf"(?:{_JOIN.pattern}|,{_BLANK}*))(?={_AND_HALF_PERCENT})"
 )
+# Cleanup adds and drops a comma there, so it does not part the "half" from its count.
+_COMMA_BEFORE_HALF = re.compile(rf",{_BLANK}*(?={_AND_HALF_PERCENT})")
 
 
 @dataclass(frozen=True)
@@ -481,6 +486,16 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
     return None if scale is None else (str(scale // 2), index + 3)
 
 
+def _ends_in_count(words: list[_Word], end: int, found: list[tuple[int, int, str]]) -> bool:
+    """Whether the word before `end` ends a count below 1,000 or a quantifier."""
+    last = words[end - 1]
+    if found and found[-1][1] == last.end:
+        digits = found[-1][2]
+        return digits.isdecimal() and int(digits) < _SCALES["thousand"]
+    # `found` leaves out a lone "one" and a "hundred" after a quantifier.
+    return last.text in _QUANTIFIERS | _SIZES | {"dozen"}
+
+
 def _is_half_of_count(
     words: list[_Word],
     index: int,
@@ -490,20 +505,15 @@ def _is_half_of_count(
 ) -> bool:
     """Whether "and" or "and a" ties the "half" at `index` to a count below 1,000.
 
-    `last_end` is the index after the last number, 0 for one before the chain. The day
-    of a date is no count.
+    `last_end` is 0 where a count comes before the chain. The day of a date is no count.
     """
     lead = [word.text for word in words[max(index - 2, 0) : index]]
     if lead[-1:] != ["and"] and lead != ["and", "a"]:
         return False
     end = index - 1 if lead[-1] == "and" else index - 2
-    if end > 0 and words[end - 1].text in _QUANTIFIERS:
-        return True
-    # A lone "one" is a count here, though `found` leaves it out.
-    digits = found[-1][2] if found and found[-1][1] == words[end - 1].end else "1"
-    if last_end != end or words[end].start in days:
+    if words[end].start in days:
         return False
-    return digits.isdecimal() and int(digits) < _SCALES["thousand"]
+    return last_end == 0 if end == 0 else _ends_in_count(words, end, found)
 
 
 def _half_percent(
@@ -872,11 +882,12 @@ def digitize(text: str) -> str:
     "half a percent", "half of a percent" and "half percent", with "percent" or
     "per cent", are 0.5 ("half a percent" becomes "0.5 percent"), but with no
     article after it a "half" that follows "and" or "and a" is left to its count.
-    Its count is a quantifier or a number below 1,000, no price or day of a month,
-    right before that "and", or was cut off where the "and" opens the text. With no
-    count it is 0.5 ("one percent and half percent" becomes "1 percent and 0.5
-    percent"). An article before a "half" that is 0.5 goes with it, unless such a count
-    comes first ("minus a half percent" becomes "minus 0.5 percent").
+    Its count is a quantifier, a dozen or a number below 1,000, no price or day of a
+    month, right before that "and" or a comma before it, or was cut off where the
+    "and" opens the text. With no count it is 0.5 ("one percent and half percent"
+    becomes "1 percent and 0.5 percent"). An article before a "half" that is 0.5 goes
+    with it, unless such a count comes first ("minus a half percent" becomes "minus
+    0.5 percent").
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
@@ -960,8 +971,12 @@ def digitize(text: str) -> str:
     days = _days(text)
     for chain in _chains(text):
         after_number = chain[0].start in written
-        for start, end, digits in _replacements(text, chain, days, after_number=after_number):
+        found = _replacements(text, chain, days, after_number=after_number)
+        for start, end, digits in found:
             pieces.extend([text[cursor:start], digits])
             cursor = end
+        comma = _COMMA_BEFORE_HALF.match(text, chain[-1].end)
+        if comma is not None and _ends_in_count(chain, len(chain), found):
+            written.add(comma.end())
     pieces.append(text[cursor:])
     return _AND_A_HALF.sub(r"\1.5", "".join(pieces))

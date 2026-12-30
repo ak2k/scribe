@@ -562,6 +562,28 @@ def test_which_half_percent_is_left_to_a_count() -> None:
     assert {text: digitize(text) for text in cases} == cases
 
 
+def test_a_half_percent_stays_with_its_count_across_a_comma() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("up one, and a half percent", "up 0.5%", [], ["0.5%"]),
+        ("up a dozen and a half percent", "up 0.5%", [], ["0.5%"]),
+        ("up two, and half percent", "up two and half percent", [], []),
+        ("up 2 and half percent", "up 2, and half percent", [], []),
+        ("up a couple, and half percent", "up a couple and half percent", [], []),
+        # A day, a year or a percentage before the comma is no count.
+        ("on May five, and half percent", "on May 5, and half a percent", [], []),
+        ("in twenty twenty five, and half percent", "in 2025, and half a percent", [], []),
+        ("up one percent, and half percent", "up 1%, and half a percent", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+    # Only the half of a percent reaches over the comma.
+    assert digitize("two, and a half hundred") == "2, and a half 100"
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),
