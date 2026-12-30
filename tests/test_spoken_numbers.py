@@ -530,6 +530,16 @@ def test_an_article_before_half_percent_is_part_of_the_amount() -> None:
     assert found == cases
 
 
+def test_the_readme_says_which_half_percent_is_left_to_its_number() -> None:
+    diff = verify_numbers("up one and half percent", "up one and 0.5%")
+    assert (diff.missing, diff.added) == ([], ["0.5%"])
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    assert (
+        'so "0.5%" written for one is no difference. A "half percent" after a number and "and", '
+        'as in "one and half percent", belongs to that number and is not read.'
+    ) in " ".join(readme.read_text(encoding="utf-8").split())
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),
