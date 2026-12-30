@@ -185,3 +185,31 @@ def test_a_filler_of_two_words_counts_for_nothing_after_the_part_of_a_name_eithe
 
     assert _spots(said, heard) == [("AT&T", "AT you know")]
     assert _spots(heard, said) == [("AT you know", "AT&T")]
+
+
+def test_a_name_heard_in_part_is_the_spot_where_the_other_side_misses_a_word_near_it() -> None:
+    cases = {
+        # The "at" both sides have pairs with "AT", and "was" with the other "at".
+        "word before": (_said("she was at AT&T today"), _said("she at AT today")),
+        "two words before": (_said("she was really at AT&T today"), _said("she at AT today")),
+        "word after, late": (_said("AT&T at the home"), _said("AT at home", 1.0)),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard) in cases.items()
+    }
+
+    assert found == {name: ([("AT&T", "AT")], [("AT", "AT&T")]) for name in cases}
+    # Each name is tried, though a step added for one moves the steps after it.
+    said = _said("she was at AT&T today and he was at AT&T too")
+    heard = _said("she at AT today and he at AT too")
+    assert _spots(said, heard) == [("AT&T", "AT"), ("AT&T", "AT")]
+    assert _spots(heard, said) == [("AT", "AT&T"), ("AT", "AT&T")]
+    # A name both sides write is one token again on both sides before words are paired anew.
+    said, heard = _said("AT R&D at AT&T R&D"), _said("R&D at AT R&D")
+    assert _spots(said, heard) == [("AT&T", "AT")]
+    assert _spots(heard, said) == [("AT", "AT&T")]
+    # The reference's tokens move with its words, for the tries that follow.
+    said, heard = _said("R&D AT&T at AT&T"), _said("sales R&D AT at", 1.0)
+    assert _spots(said, heard) == [("AT&T", "AT")]
+    assert _spots(heard, said) == [("AT", "AT&T")]
