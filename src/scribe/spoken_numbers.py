@@ -474,6 +474,25 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
     return None if scale is None else (str(scale // 2), index + 3)
 
 
+def _half_percent(words: list[_Word], index: int) -> tuple[str, int] | None:
+    """Read the "half a" of "half a percent" at `index` as "0.5"; the percent word stays."""
+    if _at(words, index) != "half":
+        return None
+    end = index + 1
+    if _at(words, end) == "of" and _at(words, end + 1) in _ARTICLES:
+        end += 1
+    if _at(words, end) in _ARTICLES:
+        end += 1
+    else:
+        # "one and half percent": that half belongs to the count.
+        lead = [word.text for word in words[max(index - 2, 0) : index]]
+        if lead[-1:] == ["and"] or lead == ["and", "a"]:
+            return None
+    if _at(words, end) != "percent" and (_at(words, end), _at(words, end + 1)) != ("per", "cent"):
+        return None
+    return "0.5", end
+
+
 def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] | None:
     """Read "point five" before a unit or a scale word from "million" up as "0.5"."""
     fraction, end = _decimal(words, index)
@@ -756,6 +775,7 @@ def _replacements(
         amount = (
             _basis_points(words, index)
             or _half_of_scale(words, index)
+            or _half_percent(words, index)
             or _bare_decimal(text, words, index)
         )
         if amount is not None:
@@ -808,6 +828,9 @@ def digitize(text: str) -> str:
     token), and a year spoken in halves ("twenty twenty-six" becomes "2026").
     "half a" or "half an" before a scale word is half of that scale ("half a
     million" becomes "500000").
+    "half a percent", "half of a percent" and "half percent", with "percent" or
+    "per cent", are 0.5 ("half a percent" becomes "0.5 percent"), but with no
+    article after it a "half" that follows "and" or "and a" is left to its count.
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
