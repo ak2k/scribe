@@ -117,11 +117,11 @@ def test_a_long_path_is_kept_and_a_doubtful_one_leaves_its_file_name() -> None:
 def test_a_cited_backup_of_a_file_with_no_extension_is_kept() -> None:
     # Joined up without its "~", each path is as long and as mixed as a key.
     for folder in (
-        "src/MyProject2",
+        "src/Component2",
         "docs/Release2",
-        "src/MyProject2/Documentation/Examples",
+        "src/Component2/Documentation/Examples",
         "src/Http2Client/i18n/Docker",
-        "HEAD:src/MyProject2",
+        "HEAD:src/Component2",
     ):
         path = f"{folder}/Makefile~"
         assert extract_terms(f"{path}:12") == ["Makefile~", path]
