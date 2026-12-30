@@ -310,6 +310,13 @@ _AND_A_HALF = re.compile(
     rf"(?<![^\W_])(?<![.,:])(\d{{1,3}})(?:{_JOIN.pattern})(?i:and)"
     rf"(?:{_JOIN.pattern})(?i:a)(?:{_JOIN.pattern})(?i:half)(?![^\W\d_])"
 )
+# A written count that the "half" of "2 and half percent" belongs to, or the start of a text
+# that opens with "and", since the count may be cut off there. "$5" counts no percents.
+_WRITTEN_BEFORE_HALF = re.compile(
+    rf"(?:\A[\W_]*|(?<![^\W_])(?<![.,:$€£])(?<![$€£]{_BLANK})\d{{1,3}}(?:{_JOIN.pattern}))"
+    rf"(?=(?i:and)(?:{_JOIN.pattern})(?:(?i:a)(?:{_JOIN.pattern}))?"
+    rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of))"
+)
 
 
 @dataclass(frozen=True)
@@ -474,7 +481,38 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
     return None if scale is None else (str(scale // 2), index + 3)
 
 
-def _half_percent(words: list[_Word], index: int) -> tuple[str, int] | None:
+def _is_half_of_count(
+    words: list[_Word],
+    index: int,
+    last_end: int,
+    found: list[tuple[int, int, str]],
+    days: dict[int, int],
+) -> bool:
+    """Whether "and" or "and a" ties the "half" at `index` to a count below 1,000.
+
+    `last_end` is the index after the last number, 0 for one before the chain. The day
+    of a date is no count.
+    """
+    lead = [word.text for word in words[max(index - 2, 0) : index]]
+    if lead[-1:] != ["and"] and lead != ["and", "a"]:
+        return False
+    end = index - 1 if lead[-1] == "and" else index - 2
+    if end > 0 and words[end - 1].text in _QUANTIFIERS:
+        return True
+    # A lone "one" is a count here, though `found` leaves it out.
+    digits = found[-1][2] if found and found[-1][1] == words[end - 1].end else "1"
+    if last_end != end or words[end].start in days:
+        return False
+    return digits.isdecimal() and int(digits) < _SCALES["thousand"]
+
+
+def _half_percent(
+    words: list[_Word],
+    index: int,
+    last_end: int,
+    found: list[tuple[int, int, str]],
+    days: dict[int, int],
+) -> tuple[str, int] | None:
     """Read the "half a" of "half a percent" at `index` as "0.5"; the percent word stays."""
     if _at(words, index) != "half":
         return None
@@ -483,11 +521,8 @@ def _half_percent(words: list[_Word], index: int) -> tuple[str, int] | None:
         end += 1
     if _at(words, end) in _ARTICLES:
         end += 1
-    else:
-        # "one and half percent": that half belongs to the count.
-        lead = [word.text for word in words[max(index - 2, 0) : index]]
-        if lead[-1:] == ["and"] or lead == ["and", "a"]:
-            return None
+    elif _is_half_of_count(words, index, last_end, found, days):
+        return None
     if _at(words, end) != "percent" and (_at(words, end), _at(words, end + 1)) != ("per", "cent"):
         return None
     return "0.5", end
@@ -775,7 +810,7 @@ def _replacements(
         amount = (
             _basis_points(words, index)
             or _half_of_scale(words, index)
-            or _half_percent(words, index)
+            or _half_percent(words, index, last_end, found, days)
             or _bare_decimal(text, words, index)
         )
         if amount is not None:
@@ -831,6 +866,10 @@ def digitize(text: str) -> str:
     "half a percent", "half of a percent" and "half percent", with "percent" or
     "per cent", are 0.5 ("half a percent" becomes "0.5 percent"), but with no
     article after it a "half" that follows "and" or "and a" is left to its count.
+    Its count is a quantifier or a number below 1,000, no price or day of a month,
+    right before that "and", or was cut off where the "and" opens the text. With no
+    count it is 0.5 ("one percent and half percent" becomes "1 percent and 0.5
+    percent").
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
@@ -909,7 +948,8 @@ def digitize(text: str) -> str:
     """
     pieces: list[str] = []
     cursor = 0
-    written = {match.end() for match in _WRITTEN_BEFORE_HUNDRED.finditer(text)}
+    before = (_WRITTEN_BEFORE_HUNDRED, _WRITTEN_BEFORE_HALF)
+    written = {match.end() for pattern in before for match in pattern.finditer(text)}
     days = _days(text)
     for chain in _chains(text):
         after_number = chain[0].start in written

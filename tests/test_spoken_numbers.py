@@ -486,6 +486,32 @@ def test_the_half_percent_rule_has_its_limits_and_is_written_down() -> None:
     ) in " ".join(readme.read_text(encoding="utf-8").split())
 
 
+def test_a_half_percent_after_and_with_no_count_reads_the_same_in_every_form() -> None:
+    forms = ("half percent", "a half percent", "half a percent", "half of a percent", "0.5%")
+    leads = [
+        ("one percent and", "1% and"),
+        ("one percent and", "one percent, and"),
+        ("inflation and", "inflation, and"),
+        ("a fee of five dollars and", "a fee of $5 and"),
+        ("two percent in twenty twenty five and", "2% in 2025 and"),
+        ("two percent on May fifth and", "2% on May 5 and"),
+    ]
+    found = [
+        (f"{before} {said}", f"{after} {cleaned}", diff.missing, diff.added)
+        for spoken, written in leads
+        for before, after in ((spoken, spoken), (spoken, written), (written, spoken))
+        for said in forms
+        for cleaned in forms
+        for diff in [verify_numbers(f"{before} {said}", f"{after} {cleaned}")]
+        if diff.missing or diff.added
+    ]
+    assert found == []
+    # A count right before "and" keeps its half, spoken or written.
+    for count in ("one", "two", "2", "twenty five", "25", "a couple"):
+        assert "0.5" not in digitize(f"up {count} and half percent"), count
+        assert "0.5" not in digitize(f"up {count} and a half percent"), count
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),
