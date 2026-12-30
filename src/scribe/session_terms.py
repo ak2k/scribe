@@ -69,6 +69,9 @@ _POSSESSIVE = re.compile(r"['\u2019]s$")
 # leading "#" a terms file reads as an alias or a comment all fall outside it.
 _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
 _DIGIT_LED = re.compile(r"[~$]?\d")
+# Abbreviations of ordinary prose, lower-cased, without their last point. A closed list:
+# a pattern for letters joined by points would refuse file names such as "a.c" or "x.h".
+_ABBREVIATIONS = frozenset({"e.g", "i.e", "a.m", "p.m", "and/or"})
 # A citation's line, line and column, or line range, as in "cli.py:133:7" or "notes.md:12-20".
 # DIVERGE: 6 digits at most; a run of 7 is a hash shape, which `_HEX_RUN` refuses.
 _LINE_NUMBER = re.compile(r":\d{1,6}(?:[:-]\d{1,6})?\Z")
@@ -275,9 +278,10 @@ def format_block(block: SessionBlock) -> str:
 def parse_blocks(text: str) -> list[SessionBlock]:
     """Parse `current.txt`: per session, a `# session` header line, then its terms.
 
-    A term that `_secret_shaped` refuses is left out: a hook older than this
-    reader, as on a host not yet upgraded, still writes one. So is a line over
-    `MAX_KEYTERM_CHARS`, which only a corrupt file holds and xAI would refuse.
+    A term that `_secret_shaped` or `_abbreviation` refuses is left out: a hook
+    older than this reader, as on a host not yet upgraded, still writes one. So
+    is a line over `MAX_KEYTERM_CHARS`, which only a corrupt file holds and xAI
+    would refuse.
 
     Raises:
         InputValidationError: a `# session` line is malformed, or a term comes
@@ -304,8 +308,9 @@ def parse_blocks(text: str) -> list[SessionBlock]:
             if not parts:
                 raise InputValidationError(f"line {number}: a term before any session header")
             # Length first: `_HEX_RUN` takes quadratic time, and a match blocks every thread.
-            if len(line) <= MAX_KEYTERM_CHARS and not _secret_shaped(line):
-                parts[-1][1].append(line)
+            if len(line) > MAX_KEYTERM_CHARS or _secret_shaped(line) or _abbreviation(line):
+                continue
+            parts[-1][1].append(line)
     return [replace(head, terms=tuple(terms)) for head, terms in parts]
 
 
@@ -345,6 +350,11 @@ def _may_hold_key(term: str) -> bool:
     return any(map(_credential_shaped, (*runs, *re.split(r"[^A-Za-z\d]+", term))))
 
 
+def _abbreviation(term: str) -> bool:
+    # `_trim` leaves the last point before a "(", and a basename keeps the one before a "/".
+    return term.rstrip(_TRAIL).lower() in _ABBREVIATIONS
+
+
 def _admissible(term: str) -> bool:
     return (
         MIN_TERM_CHARS <= len(term) <= MAX_KEYTERM_CHARS
@@ -354,6 +364,7 @@ def _admissible(term: str) -> bool:
         and not term.startswith("-")
         and not (term.isalpha() and term.isupper())
         and _DIGIT_LED.match(term) is None
+        and not _abbreviation(term)
         and not _secret_shaped(term)
     )
 
@@ -400,12 +411,16 @@ def extract_terms(text: str) -> list[str]:
         if "/" in token:
             if _credential_shaped(token):
                 continue
-            base = token.rstrip("/").rsplit("/", 1)[-1]
+            path = token.rstrip("/")
+            base = path.rsplit("/", 1)[-1]
             # A capitalized basename such as "Makefile" needs no other identifier
             # shape; a lowercase one such as "null" or "status" is an ordinary word.
             cited_base = cited.rstrip("/").rsplit("/", 1)[-1]
-            if _admissible_cited(base, cited_base) and (
-                base[0].isupper() or _identifier_shaped(base)
+            # The "or:" of "and/or:(" would pass as a name.
+            if (
+                not _abbreviation(path)
+                and _admissible_cited(base, cited_base)
+                and (base[0].isupper() or _identifier_shaped(base))
             ):
                 terms.append(base)
             if _admissible_cited(token, cited):

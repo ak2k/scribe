@@ -152,10 +152,11 @@ written), and exit 2 with no usable CLI names `--no-llm-speakers`.
 the session's transcript and keeps the identifiers in it (file names, paths,
 functions, commands, the repo and branch), so dictation into that session can
 pass them to xAI as keyterms. A file cited with its line number, as in
-`src/scribe/cli.py:120`, is kept without the number. It leaves out a term
-that holds a run of 20 or more lower-case letters and digits, at least 3 of
-them digits, as a Nix store hash does. A file name with no such run stays,
-even when its path holds one.
+`src/scribe/cli.py:120`, is kept without the number. The abbreviations
+"e.g.", "i.e.", "a.m.", "p.m." and "and/or" are never terms, in any letter
+case. It leaves out a term that holds a run of 20 or more lower-case letters
+and digits, at least 3 of them digits, as a Nix store hash does. A file name
+with no such run stays, even when its path holds one.
 But a path is left out with its file name if one part of it, or all of it
 without the slashes, looks like a mixed-case key, as in
 `/nix/store/<hash>-source/Makefile`.
@@ -729,6 +730,7 @@ shape that the hook refuses (a run of 7 or more hex digits in one case, at least
 one of them 0-9; a run of 20 or more lower-case letters and digits, at least 3
 of them digits; a mixed-case or capitals-and-digits key; or a known key prefix
 followed by key material), so a host with an older hook cannot send one.
+It leaves out the abbreviations that are never terms (see above) as well.
 Sessions take turns, most recently prompted first, up to xAI's 100 keyterms; the
 file's terms and the Dictionary's words always go first. `--no-session-terms`
 sends none. `GET /health` shows each source's live sessions, terms and the age
