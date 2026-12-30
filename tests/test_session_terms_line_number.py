@@ -44,3 +44,9 @@ def test_punctuation_before_a_line_number_goes_with_the_number() -> None:
 
 def test_a_quoted_file_with_its_line_number_outside_the_quotes_is_the_file() -> None:
     assert extract_terms("`src/scribe/cli.py`:120") == ["cli.py", "src/scribe/cli.py"]
+
+
+def test_a_parenthesis_before_a_line_number_does_not_expose_a_key() -> None:
+    key = "Zq7" * 8
+    for cited in (f"{key}.(:12)", f"{key}.():12", f"{key}.(:12:3)", f"{key}.(:12-15)"):
+        assert extract_terms(f"prod-config.example.toml:{cited}") == []

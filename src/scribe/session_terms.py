@@ -364,7 +364,8 @@ def extract_terms(text: str) -> list[str]:
         cited, numbered = _LINE_NUMBER.subn("", token)
         if numbered and ("/" in cited or _EXTENSION.search(cited)):
             # What stood before the number now ends the token, and a "." there would hide a key.
-            token = _trim(cited)
+            # Not `_trim`: it takes a "(" off last, which leaves the "." before it.
+            token = cited.rstrip(_TRAIL)
         if "/" in token:
             if _credential_shaped(token):
                 continue
