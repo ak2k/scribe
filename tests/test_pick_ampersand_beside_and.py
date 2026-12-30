@@ -261,6 +261,12 @@ def test_a_word_counts_as_the_part_of_one_name_and_a_name_as_having_one_part() -
             _said("Sales Marketing AT AT at"),
             ("Sales&Marketing AT&T AT&T", "Sales Marketing AT AT"),
         ),
+        # Its "AT" and its "R" lie on either side of the "at", and are one word all the same.
+        "a word around the word both heard": (
+            _said("AT&T at AT&T at"),
+            _said("AT-at-R at", 3.0),
+            ("at AT&T", "AT-at-R"),
+        ),
         # The first "AT" is no second part of the last name.
         "each name with its part": (
             _said("AT&T at AT&T"),
