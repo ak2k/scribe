@@ -730,6 +730,7 @@ shape that the hook refuses (a run of 7 or more hex digits in one case, at least
 one of them 0-9; a run of 20 or more lower-case letters and digits, at least 3
 of them digits; a mixed-case or capitals-and-digits key; or a known key prefix
 followed by key material), so a host with an older hook cannot send one.
+It leaves out the abbreviations that are never terms (see above) as well.
 Sessions take turns, most recently prompted first, up to xAI's 100 keyterms; the
 file's terms and the Dictionary's words always go first. `--no-session-terms`
 sends none. `GET /health` shows each source's live sessions, terms and the age

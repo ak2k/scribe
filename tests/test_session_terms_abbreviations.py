@@ -5,7 +5,17 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scribe.session_terms import SessionRecord, TermCount, extract_terms, parse_blocks, write_merged
+from scribe.session_sources import remote_source
+from scribe.session_terms import (
+    WINDOW,
+    SessionBlock,
+    SessionRecord,
+    TermCount,
+    extract_terms,
+    format_block,
+    parse_blocks,
+    write_merged,
+)
 
 
 def test_an_abbreviation_of_ordinary_prose_is_no_term() -> None:
@@ -47,3 +57,30 @@ def test_the_readme_names_the_abbreviations_that_are_never_terms() -> None:
 def test_an_abbreviation_before_a_bracket_or_a_slash_is_no_term() -> None:
     assert extract_terms("(e.g.( the first ), i.e.() and 9 a.m.() or P.M.:( x") == []
     assert extract_terms("x/e.g./ a.c() x.h(") == ["x/e.g./", "a.c", "x.h"]
+
+
+def test_an_abbreviation_in_a_file_an_older_hook_wrote_is_not_sent() -> None:
+    now = datetime(2026, 10, 5, 12, tzinfo=UTC)
+    terms = ("e.g", "I.e", "a.m.", "P.M", "And/Or", "a.c", "src/e.g")
+    text = format_block(SessionBlock("s", now, now + WINDOW, terms, "/w", ()))
+    source = remote_source("box-a", runner=lambda _argv, _timeout: text)
+
+    source.refresh(lambda: now)
+
+    assert [block.terms for block in source.live(now)] == [("a.c", "src/e.g")]
+
+
+def test_a_merge_writes_no_abbreviation_an_older_hook_stored(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 5, 12, tzinfo=UTC)
+    stored = [TermCount(term=term, count=1, last_seen=now) for term in ("e.g", "And/Or", "a.c")]
+    record = SessionRecord(
+        session_id="s", cwd="/w", updated=now, ranked=now, entrypoint="cli", terms=stored
+    )
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "s.json").write_text(record.model_dump_json(), encoding="utf-8")
+
+    write_merged(tmp_path, now=now)
+
+    # The lines themselves: `parse_blocks` would hide an abbreviation the merge wrote.
+    _header, *lines = (tmp_path / "current.txt").read_text(encoding="utf-8").splitlines()
+    assert lines == ["a.c"]
