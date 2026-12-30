@@ -545,6 +545,23 @@ def test_half_a_percentage_point_is_not_read_as_half_a_percent() -> None:
         assert digitize(text) == text
 
 
+def test_which_half_percent_is_left_to_a_count() -> None:
+    cases = {
+        # An opening mark or blank does not hide that the count may be cut off.
+        "\n... and half percent": "\n... and half percent",
+        # A decimal, a price or a number from 1,000 up has no half after it.
+        "up one point five and half percent": "up 1.5 and 0.5 percent",
+        "up 1.5 and half percent": "up 1.5 and 0.5 percent",
+        "a fee of $ 5 and half percent": "a fee of $ 5 and 0.5 percent",
+        "1,000 and half percent": "1,000 and 0.5 percent",
+        # An article after "half" makes it 0.5 also beside a count.
+        "two and half a percent": "2 and 0.5 percent",
+        "two and a half a percent": "2 and a 0.5 percent",
+        "2 and a half of a percent": "2 and a 0.5 percent",
+    }
+    assert {text: digitize(text) for text in cases} == cases
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),
