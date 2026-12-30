@@ -213,3 +213,36 @@ def test_a_name_heard_in_part_is_the_spot_where_the_other_side_misses_a_word_nea
     said, heard = _said("R&D AT&T at AT&T"), _said("sales R&D AT at", 1.0)
     assert _spots(said, heard) == [("AT&T", "AT")]
     assert _spots(heard, said) == [("AT", "AT&T")]
+
+
+def test_a_name_said_twice_stays_beside_the_part_of_it_written_as_in_the_name() -> None:
+    cases = {
+        # Each "at" is the word both sides heard. Only the "AT" is a part of the name.
+        "first name missed": (
+            _said("we use AT&T at AT&T today"),
+            [*_said("we use"), *_said("at AT today", 3.0)],
+        ),
+        "first name missed, no word before": (_said("AT&T at AT&T today"), _said("at AT today", 1)),
+        "first name heard": (
+            _said("we AT&T AT&T at AT&T we"),
+            [*_said("we AT&T"), *_said("at AT we", 3.0)],
+        ),
+        "word before missed, late": (_said("AT&T AT&T today", 2.0), _said("at AT&T AT today")),
+        "written apart after": (_said("AT&T AT&T today"), _said("AT AT&T AT and T today")),
+        # The "at" of the other side is beside the second name until the words are paired anew.
+        "second name missed": (_said("AT&T at AT&T"), _said("AT at", 1.0)),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard) in cases.items()
+    }
+
+    assert found == {name: ([("AT&T", "AT")], [("AT", "AT&T")]) for name in cases}
+    # One "AT" is the part of one name only, so two names in a run need two of them.
+    said, heard = _said("AT&T AT&T at AT&T"), _said("AT AT at")
+    assert _spots(said, heard) == [("AT&T AT&T", "AT AT")]
+    assert _spots(heard, said) == [("AT AT", "AT&T AT&T")]
+    # Of two names in a run, one may go to another part where the other keeps its own.
+    said, heard = _said("at AT&T AT AT AT&T AT&T"), _said("at AT AT AT AT", 1.0)
+    assert _spots(said, heard) == [("AT&T", "AT"), ("AT&T AT&T", "AT")]
+    assert _spots(heard, said) == [("AT", "AT&T"), ("AT", "AT&T AT&T")]

@@ -139,6 +139,7 @@ _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
 _WORD_APART = "\x1f"
 # An "&" inside a word ("AT&T"), not one that stands alone or ends a word.
 _AMPERSAND = re.compile(r"(?<=\w)&(?=\w)")
+_WRITTEN = re.compile(r"\w+")
 
 
 @dataclass(frozen=True)
@@ -790,6 +791,11 @@ class _Alignment:
                     if one is not None and two is not None
                 ):
                     start = pairs[0]
+                    # No name gives up the part beside it for a word that is a part of none.
+                    kept = _beside(mine, side[bound:first], theirs, other[bound:start])
+                    kept += _beside(mine, side[low:high], theirs, words)
+                    if kept < _beside(mine, side[bound:first], theirs, other[bound:first]):
+                        continue
                     # This side's words from `start` then stand alone, before the words between.
                     alone = [at for at in range(start, first) if side[at] is not None]
                     order = [*alone, *range(first, low)]
@@ -857,6 +863,29 @@ def _holds(
         and (len(kept) < UNHEARD_WORDS or name.issuperset(token for token, _ in kept))
         for at, name in (names[word] for word in side if word in names)
     )
+
+
+def _beside(
+    mine: Sequence[Word],
+    side: Sequence[int | None],
+    theirs: Sequence[Word],
+    other: Sequence[int | None],
+) -> int:
+    """Count the names on either side that have a part of their own on the other.
+
+    A part is written as in the name: "AT" is a part of "AT&T", and "at" is another word.
+    """
+    said = [mine[at].text for at in side if at is not None]
+    heard = [theirs[at].text for at in other if at is not None]
+    count = 0
+    for names, parts in ((said, heard), (heard, said)):
+        wholes = [set(_WRITTEN.findall(name)) for name in names if _AMPERSAND.search(name)]
+        pieces = [set(_WRITTEN.findall(part)) for part in parts]
+        count += min(
+            sum(any(whole & piece for piece in pieces) for whole in wholes),
+            sum(any(whole & piece for whole in wholes) for piece in pieces),
+        )
+    return count
 
 
 def _said(
