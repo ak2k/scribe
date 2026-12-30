@@ -513,15 +513,21 @@ def _half_percent(
     found: list[tuple[int, int, str]],
     days: dict[int, int],
 ) -> tuple[str, int] | None:
-    """Read the "half a" of "half a percent" at `index` as "0.5"; the percent word stays."""
-    if _at(words, index) != "half":
+    """Read the "half a" of "half a percent" at `index` as "0.5"; the percent word stays.
+
+    An article before "half" goes with it: left in the text, it would part a "minus" from
+    the number.
+    """
+    half = index + 1 if _at(words, index) in _ARTICLES else index
+    if _at(words, half) != "half":
         return None
-    end = index + 1
+    end = half + 1
     if _at(words, end) == "of" and _at(words, end + 1) in _ARTICLES:
         end += 1
-    if _at(words, end) in _ARTICLES:
+    bare = _at(words, end) not in _ARTICLES
+    if not bare:
         end += 1
-    elif _is_half_of_count(words, index, last_end, found, days):
+    if (bare or half > index) and _is_half_of_count(words, half, last_end, found, days):
         return None
     if _at(words, end) != "percent" and (_at(words, end), _at(words, end + 1)) != ("per", "cent"):
         return None
@@ -869,7 +875,8 @@ def digitize(text: str) -> str:
     Its count is a quantifier or a number below 1,000, no price or day of a month,
     right before that "and", or was cut off where the "and" opens the text. With no
     count it is 0.5 ("one percent and half percent" becomes "1 percent and 0.5
-    percent").
+    percent"). An article before a "half" that is 0.5 goes with it, unless such a count
+    comes first ("minus a half percent" becomes "minus 0.5 percent").
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or

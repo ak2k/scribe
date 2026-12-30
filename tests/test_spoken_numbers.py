@@ -512,6 +512,24 @@ def test_a_half_percent_after_and_with_no_count_reads_the_same_in_every_form() -
         assert "0.5" not in digitize(f"up {count} and a half percent"), count
 
 
+def test_an_article_before_half_percent_is_part_of_the_amount() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("minus half a percent", "minus a half percent", [], []),
+        ("minus a half percent", "-0.5%", [], []),
+        ("negative a half per cent", "-0.5%", [], []),
+        ("minus a half percent", "0.5%", ["-0.5%"], ["0.5%"]),
+        # A repeat of the amount is one value, whatever the form.
+        ("up half a percent, half a percent", "up half a percent, a half percent", [], []),
+        ("up one and a half percent", "up 1.5%", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),
