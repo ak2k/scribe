@@ -751,7 +751,13 @@ class _Alignment:
         # The second round, on the steps reversed, looks past the words after a run as the first
         # does past those before it, and turns the steps back.
         for _ in range(2):
-            aligned = aligned._faced(said, heard)._faced(heard, said)
+            # One repair can free the part of a name tried before it. Each pairs words nearer the
+            # start of these steps, so the tries end.
+            before, again = None, False
+            while aligned != before:
+                before = aligned
+                aligned = aligned._faced(said, heard, again=again)._faced(heard, said, again=again)
+                again = True
             aligned = _Alignment.over(
                 aligned.matched[::-1],
                 aligned.transcript_tokens[::-1],
@@ -761,8 +767,11 @@ class _Alignment:
             )
         return aligned
 
-    def _faced(self, mine: Sequence[Word], theirs: Sequence[Word]) -> _Alignment:
-        """Do so for each run of the transcript alone, from the run before it; swap the sides."""
+    def _faced(self, mine: Sequence[Word], theirs: Sequence[Word], *, again: bool) -> _Alignment:
+        """Do so for each run of the transcript alone, from the run before it; swap the sides.
+
+        Tried `again`, a part one name has goes to another only where one more name then has one.
+        """
         matched = self.matched[:]
         side, other = self.transcript[:], self.reference[:]
         said, heard = self.transcript_tokens[:], self.reference_tokens[:]
@@ -794,7 +803,8 @@ class _Alignment:
                     # No name gives up the part beside it for a word that is a part of none.
                     kept = _beside(mine, side[bound:first], theirs, other[bound:start])
                     kept += _beside(mine, side[low:high], theirs, words)
-                    if kept < _beside(mine, side[bound:first], theirs, other[bound:first]):
+                    held = _beside(mine, side[bound:first], theirs, other[bound:first])
+                    if kept < held or (again and kept == held > 0):
                         continue
                     # This side's words from `start` then stand alone, before the words between.
                     alone = [at for at in range(start, first) if side[at] is not None]

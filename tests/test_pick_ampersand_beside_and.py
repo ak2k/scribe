@@ -270,3 +270,29 @@ def test_a_word_counts_as_the_part_of_one_name_and_a_name_as_having_one_part() -
     assert found == {
         name: ([(whole, part)], [(part, whole)]) for name, (_, _, (whole, part)) in cases.items()
     }
+
+
+def test_a_name_is_tried_again_once_the_name_before_it_is_beside_the_word_both_heard() -> None:
+    cases = {
+        # The first repair leaves an "at" beside the first name, and the "AT" to the last.
+        "name said twice": (_said("she was at AT&T at AT&T today"), _said("she at at AT today")),
+        "name said three times": (
+            _said("she was at AT&T at AT&T at AT&T today"),
+            _said("she at at at AT today"),
+        ),
+        "word after missed, late": (
+            _said("AT&T at AT&T at the office"),
+            _said("AT at at office", 2.0),
+        ),
+        # A name that has its part keeps it: another name with no part is no better place.
+        "each name as good": (
+            _said("AT&T AT&T at AT&T at AT&T"),
+            [*_said("AT&T AT"), *_said("AT AT", 3.0, 2.0)],
+        ),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard) in cases.items()
+    }
+
+    assert found == {name: ([("AT&T", "AT")], [("AT", "AT&T")]) for name in cases}
