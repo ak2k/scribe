@@ -540,6 +540,11 @@ def test_the_readme_says_which_half_percent_is_left_to_its_number() -> None:
     ) in " ".join(readme.read_text(encoding="utf-8").split())
 
 
+def test_half_a_percentage_point_is_not_read_as_half_a_percent() -> None:
+    for text in ("up half a percentage point", "up half percentage points"):
+        assert digitize(text) == text
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),
