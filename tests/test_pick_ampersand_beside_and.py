@@ -261,6 +261,23 @@ def test_a_word_counts_as_the_part_of_one_name_and_a_name_as_having_one_part() -
             _said("Sales Marketing AT AT at"),
             ("Sales&Marketing AT&T AT&T", "Sales Marketing AT AT"),
         ),
+        # The first "AT" is no second part of the last name.
+        "each name with its part": (
+            _said("AT&T at AT&T"),
+            [*_said("AT"), *_said("AT at", 2.0)],
+            ("AT&T at AT&T", "AT AT at"),
+        ),
+        "a name on each side": (
+            _said("AT AT AT AT&T"),
+            _said("AT AT&T AT", 1.0),
+            ("AT AT&T", "AT&T AT"),
+        ),
+        # An "at" is no part of an "at": only a name has parts.
+        "the same word on both sides": (
+            [*_said("at R&D", 1.0), *_said("at", 4.0)],
+            [*_said("the at", 1.0), *_said("at r", 5.0)],
+            ("R&D at", "r"),
+        ),
     }
 
     found = {
