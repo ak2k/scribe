@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -435,6 +437,53 @@ def test_half_a_million_is_checked_as_half_of_it() -> None:
         '("half a million" becomes "500000").'
     )
     assert sentence in doc
+
+
+def test_half_a_percent_is_checked_as_half_of_one() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("up half a percent", "up 0.5%", [], []),
+        ("up half a per cent", "up 0.5%", [], []),
+        ("up half a percent", "up .5 percent", [], []),
+        ("up half a percent", "up half a percent", [], []),
+        ("up half a percent", "up 5%", ["0.5%"], ["5%"]),
+        ("up half a percent", "up", ["0.5%"], []),
+        # The same amount in other words is still the same amount.
+        ("up a half percent", "up 0.5%", [], []),
+        ("up half a percent", "up half percent", [], []),
+        ("up half a percent", "up half of a percent", [], []),
+        # A count and a half, and a longer word, stay as they are.
+        ("up one and a half percent", "up 1.5%", [], []),
+        ("up one and half percent", "up one and half percent", [], []),
+        ("half a percentage point", "half a percentage point", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+
+
+def test_the_half_percent_rule_has_its_limits_and_is_written_down() -> None:
+    # A bare "half" after "and" is left to its count, also where "and" opens the text.
+    assert digitize("up one and half percent") == "up one and half percent"
+    assert digitize("and half percent") == "and half percent"
+    # "of" is read only before an article, and an article ends the tie to "and".
+    assert digitize("up half of percent") == "up half of percent"
+    assert digitize("up one percent and half a percent") == "up 1 percent and 0.5 percent"
+
+    doc = " ".join((digitize.__doc__ or "").split())
+    sentence = (
+        '"half a percent", "half of a percent" and "half percent", with "percent" or '
+        '"per cent", are 0.5 ("half a percent" becomes "0.5 percent"), but with no '
+        'article after it a "half" that follows "and" or "and a" is left to its count.'
+    )
+    assert sentence in doc
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    assert (
+        'The number check reads "half a percent", "half of a percent" and "half percent" '
+        '("per cent" too) as 0.5 percent, so "0.5%" written for one is no difference.'
+    ) in " ".join(readme.read_text(encoding="utf-8").split())
 
 
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
