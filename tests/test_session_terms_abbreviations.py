@@ -42,3 +42,8 @@ def test_the_readme_names_the_abbreviations_that_are_never_terms() -> None:
         'The abbreviations "e.g.", "i.e.", "a.m.", "p.m." and "and/or" are never '
         "terms, in any letter case."
     ) in " ".join(readme.split())
+
+
+def test_an_abbreviation_before_a_bracket_or_a_slash_is_no_term() -> None:
+    assert extract_terms("(e.g.( the first ), i.e.() and 9 a.m.() or P.M.:( x") == []
+    assert extract_terms("x/e.g./ a.c() x.h(") == ["x/e.g./", "a.c", "x.h"]

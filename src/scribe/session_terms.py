@@ -69,7 +69,7 @@ _POSSESSIVE = re.compile(r"['\u2019]s$")
 # leading "#" a terms file reads as an alias or a comment all fall outside it.
 _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
 _DIGIT_LED = re.compile(r"[~$]?\d")
-# Abbreviations of ordinary prose, lower-cased, as `_trim` leaves them. A closed list:
+# Abbreviations of ordinary prose, lower-cased, without their last point. A closed list:
 # a pattern for letters joined by points would refuse file names such as "a.c" or "x.h".
 _ABBREVIATIONS = frozenset({"e.g", "i.e", "a.m", "p.m", "and/or"})
 # A citation's line, line and column, or line range, as in "cli.py:133:7" or "notes.md:12-20".
@@ -357,7 +357,8 @@ def _admissible(term: str) -> bool:
         and not term.startswith("-")
         and not (term.isalpha() and term.isupper())
         and _DIGIT_LED.match(term) is None
-        and term.lower() not in _ABBREVIATIONS
+        # `_trim` leaves the last point before a "(", and a basename keeps the one before a "/".
+        and term.rstrip(_TRAIL).lower() not in _ABBREVIATIONS
         and not _secret_shaped(term)
     )
 
