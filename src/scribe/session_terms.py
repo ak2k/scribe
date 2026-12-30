@@ -74,8 +74,9 @@ _DIGIT_LED = re.compile(r"[~$]?\d")
 _LINE_NUMBER = re.compile(r":\d{1,6}(?:[:-]\d{1,6})?\Z")
 # A "." and a letter, which with "/" tells a cited file from a host and its port.
 _EXTENSION = re.compile(r"\.[A-Za-z]")
-# The marks at either end of a name in a path or after a label, where they hide a key.
-_NAME_ENDS = re.compile(r"(?<![^/:@])[.~+]+|(?<![.~+])[.~+]+(?![^/:@])")
+# At an end of a name, one of these hides a key from the credential test.
+_MARKS = ".~+"
+_NAME_JOINS = re.compile(r"[/:@]")
 # Case-uniform, as a hash or id prints; a digit is required so that words
 # spelled only in a-f, such as "defaced", are not taken for one.
 _HEX_RUN = re.compile(r"(?=[a-f]*\d)[\da-f]{7,}|(?=[A-F]*\d)[\dA-F]{7,}")
@@ -369,7 +370,8 @@ def extract_terms(text: str) -> list[str]:
             # Not `_trim`: it takes a "(" off last, which leaves the "." before it.
             token = cited.rstrip(_TRAIL)
             # With its number the token may have been too long to be a term, whatever it held.
-            if _credential_shaped(_NAME_ENDS.sub("", token)):
+            names = [name.strip(_MARKS) for name in _NAME_JOINS.split(token)]
+            if any(map(_credential_shaped, (token.rstrip(_MARKS + "/"), *names))):
                 continue
         if "/" in token:
             if _credential_shaped(token):

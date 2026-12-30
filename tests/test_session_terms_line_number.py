@@ -61,3 +61,13 @@ def test_a_mark_at_an_end_of_a_name_does_not_hide_a_key_once_the_number_is_off()
     assert extract_terms(f"prod-config.example/a.d/{key}+:12") == []
     # The same marks beside ordinary names keep the file.
     assert extract_terms("~/.config/../src/cli.py~:12") == ["cli.py~", "~/.config/../src/cli.py~"]
+
+
+def test_a_file_under_a_home_or_a_dot_directory_is_kept_without_its_line_number() -> None:
+    # Without its leading mark, each of these joined up would look like a mixed-case key.
+    for path in (
+        "~/Projects/Scribe2/Makefile",
+        ".config/Projects2/Makefile",
+        "../Lib2/Src/Makefile",
+    ):
+        assert extract_terms(f"{path}:12") == ["Makefile", path]
