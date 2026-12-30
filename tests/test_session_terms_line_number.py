@@ -75,3 +75,27 @@ def test_a_file_under_a_home_or_a_dot_directory_is_kept_without_its_line_number(
         "../Lib2/Src/Makefile",
     ):
         assert extract_terms(f"{path}:12") == ["Makefile", path]
+
+
+def test_a_key_cut_by_a_slash_or_beside_a_dot_stays_refused_once_the_number_is_off() -> None:
+    key = "Zq7" * 8
+    halves = f"{key[:14]}/{key[14:]}"
+    # With its number, or its quotes, none of these is a term.
+    for cited in (
+        f"prod-config.local.toml:~{halves}:12",
+        f"prod-config.local.toml:.{halves}:12:3",
+        f"`app.toml:~{halves}`:12-20",
+        f"prod-config.example/a.d/{halves}:12",
+        f"prod-config.example.toml:a.d/{key[:9]}+{key[9:]}:123",
+        f"prod-config.example.tom:{key}.d:12",
+        f"prod-config.example.region.toml:{'JBSWY3DP' * 2}.d:123456",
+    ):
+        assert extract_terms(cited) == [], cited
+
+
+def test_a_long_path_is_kept_and_a_doubtful_one_leaves_its_file_name() -> None:
+    path = "/home/dev/Projects/Scribe2/src/scribe/cli.py"
+    assert extract_terms(f"{path}:120-123456") == ["cli.py", path]
+    # Joined up, this path has the shape of a key, but its file name was a term with the number.
+    doubtful = "src/main/java/com/example/codec/Base64Utils.java"
+    assert extract_terms(f"{doubtful}:120") == ["Base64Utils.java"]
