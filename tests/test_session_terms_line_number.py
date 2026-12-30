@@ -99,3 +99,13 @@ def test_a_long_path_is_kept_and_a_doubtful_one_leaves_its_file_name() -> None:
     # Joined up, this path has the shape of a key, but its file name was a term with the number.
     doubtful = "src/main/java/com/example/codec/Base64Utils.java"
     assert extract_terms(f"{doubtful}:120") == ["Base64Utils.java"]
+
+
+def test_a_cited_backup_of_a_file_with_no_extension_is_kept() -> None:
+    # Joined up without its "~", each path is as long and as mixed as a key.
+    for folder in ("src/MyProject2", "docs/Release2", "src/MyProject2/Documentation/Examples"):
+        path = f"{folder}/Makefile~"
+        assert extract_terms(f"{path}:12") == ["Makefile~", path]
+    # The two halves of a key before the same mark stay refused, with a label and without.
+    halves = "/".join(["Zq7" * 4] * 2)
+    assert extract_terms(f"app.toml:{halves}~:12 {halves}~:12") == []

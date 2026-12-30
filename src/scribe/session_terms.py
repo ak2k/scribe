@@ -388,8 +388,10 @@ def extract_terms(text: str) -> list[str]:
             # What stood before the number now ends the token, and a "." there would hide a key.
             # Not `_trim`: it takes a "(" off last, which leaves the "." before it.
             token = bare.rstrip(_TRAIL)
-            names = [name.strip(_MARKS) for name in _NAME_JOINS.split(token)]
-            if any(map(_credential_shaped, (token.rstrip(_MARKS + "/"), *names))):
+            readings = [name.strip(_MARKS) for name in _NAME_JOINS.split(token)]
+            if _KEY_PIECE.search(token):
+                readings.append(token.rstrip(_MARKS + "/"))
+            if any(map(_credential_shaped, readings)):
                 continue
             # What follows a label is no path, so its last part may be a piece of the key.
             if _JOINS.search(token) and not _admissible(cited) and _may_hold_key(token):
