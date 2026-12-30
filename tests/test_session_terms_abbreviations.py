@@ -1,0 +1,44 @@
+"""The terms hook keeps no abbreviation of ordinary prose as a term."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+from scribe.session_terms import SessionRecord, TermCount, extract_terms, parse_blocks, write_merged
+
+
+def test_an_abbreviation_of_ordinary_prose_is_no_term() -> None:
+    prose = (
+        "Pick one (e.g. the first), i.e., the oldest. E.g.: call at 9 a.m. or 5 p.m., "
+        "by phone and/or mail, before 6 P.M."
+    )
+
+    assert extract_terms(prose) == []
+    # A short file name and a path of plain words keep their shape and stay terms.
+    assert extract_terms("a.md and src/scribe, e.g. x.py") == ["a.md", "src/scribe", "x.py"]
+
+
+def test_a_merge_leaves_out_an_abbreviation_an_older_hook_stored(tmp_path: Path) -> None:
+    now = datetime(2026, 10, 5, 12, tzinfo=UTC)
+    older = ("e.g", "I.e", "a.m", "P.M", "And/Or", "a.c")
+    stored = [TermCount(term=term, count=1, last_seen=now) for term in older]
+    record = SessionRecord(
+        session_id="s", cwd="/w", updated=now, ranked=now, entrypoint="cli", terms=stored
+    )
+    (tmp_path / "sessions").mkdir()
+    (tmp_path / "sessions" / "s.json").write_text(record.model_dump_json(), encoding="utf-8")
+
+    write_merged(tmp_path, now=now)
+
+    merged = parse_blocks((tmp_path / "current.txt").read_text(encoding="utf-8"))
+    assert [block.terms for block in merged] == [("a.c",)]
+
+
+def test_the_readme_names_the_abbreviations_that_are_never_terms() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+
+    assert (
+        'The abbreviations "e.g.", "i.e.", "a.m.", "p.m." and "and/or" are never '
+        "terms, in any letter case."
+    ) in " ".join(readme.split())
