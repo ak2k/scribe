@@ -1583,10 +1583,19 @@ def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> Numb
     # stutters too, so a spoken repeat covers two copies apart only when a hyphen ties it.
     lost = _surplus(said, kept, false_starts=True) & _surplus(said, kept, false_starts=False)
     new = _surplus(kept, said, false_starts=False, twice=_HYPHEN_MEASURE.match)
+    # A repeat counted once hides a value changed to the one beside it. Cleanup writes no
+    # stutter, so each copy it has over what was said is new. Where both texts have as many
+    # numbers, it removed none either, so each copy it has fewer is lost.
+    said_each, kept_each = (
+        Counter(number.value for number in _numbers(text)) for text in (said, kept)
+    )
+    if said_each.total() == kept_each.total():
+        lost |= said_each - kept_each
+    surplus = (Counter(_value_tokens(kept, false_starts=False)) & new) | (kept_each - said_each)
     return NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],
-        added=list((Counter(_value_tokens(kept, false_starts=False)) & new).elements()),
+        added=list((kept_each & surplus).elements()),
         checked=sum(spoken.values()),
     )
 
