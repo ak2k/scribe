@@ -1,0 +1,118 @@
+"""The FIFO tests of test_call_publish.py and test_override_terms.py on a loaded machine."""
+
+from __future__ import annotations
+
+import inspect
+import threading
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
+
+import pytest
+
+from tests import test_call_publish, test_override_terms
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+RUN_SECONDS = 30  # above the 19.26 s measured under load, below the 60 s limit
+HANG_SECONDS = 60
+
+
+class SlowThread:
+    """A thread whose run ends only after its test has given it RUN_SECONDS of join time.
+
+    It adds up the join limits and waits for none of them. The target then runs
+    in a real thread.
+    """
+
+    def __init__(self, *, target: Callable[[], object], daemon: bool) -> None:
+        self.thread = threading.Thread(target=target, daemon=daemon)
+        self.given = 0.0
+
+    def start(self) -> None:
+        pass
+
+    def join(self, timeout: float | None = None) -> None:
+        self.given += RUN_SECONDS if timeout is None else timeout
+        if self.given >= RUN_SECONDS and self.thread.ident is None:
+            self.thread.start()
+            self.thread.join(HANG_SECONDS)
+
+    def is_alive(self) -> bool:
+        return self.thread.ident is None or self.thread.is_alive()
+
+
+def test_the_fifo_tests_do_not_fail_where_a_run_takes_30_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(test_call_publish, "threading", SimpleNamespace(Thread=SlowThread))
+    merged = test_call_publish.test_call_sweep_waits_on_no_fifo_at_the_merged_json_of_a_replaced_mic
+    checks: dict[str, Callable[[Path, pytest.MonkeyPatch], None]] = {
+        "call-finish turns": (
+            test_call_publish.test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo
+        ),
+        "call-sweep receipt": (
+            test_call_publish.test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name
+        ),
+        "merged.json": lambda path, patch: merged(path, patch, writer=False),
+        "merged.json with a writer": lambda path, patch: merged(path, patch, writer=True),
+    }
+
+    failed: list[str] = []
+    for name, check in checks.items():
+        directory = tmp_path / name
+        directory.mkdir()
+        with monkeypatch.context() as patch:
+            # What the own_state fixture of test_call_publish.py sets for its tests.
+            patch.setenv("XDG_STATE_HOME", str(directory / "state"))
+            try:
+                check(directory, patch)
+            except (AssertionError, OSError):
+                failed.append(name)
+
+    assert failed == []
+
+
+def test_the_person_file_fifo_tests_do_not_fail_where_a_run_takes_30_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(test_override_terms, "threading", SimpleNamespace(Thread=SlowThread))
+    fixture = cast("Callable[..., object]", test_override_terms.served)
+    served = cast(
+        "Callable[[pytest.MonkeyPatch, Path], test_override_terms.Served]", inspect.unwrap(fixture)
+    )
+
+    failed: list[str] = []
+    for check in (
+        test_override_terms.test_a_bad_person_file_at_start_is_logged_and_serve_starts_without_it,
+        test_override_terms.test_a_person_file_gone_bad_keeps_its_last_good_read,
+    ):
+        directory = tmp_path / check.__name__
+        directory.mkdir()
+        with monkeypatch.context() as patch:
+            try:
+                check(served(patch, directory), "a FIFO")
+            except pytest.fail.Exception:
+                failed.append(check.__name__)
+
+    assert failed == []
+
+
+def test_a_call_sweep_run_over_its_limit_fails_on_the_sweep_tests_assertion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Longer than the limit, and no reader waits on the FIFO when the sweep test opens it.
+    monkeypatch.setitem(globals(), "RUN_SECONDS", 90)
+    monkeypatch.setattr(test_call_publish, "threading", SimpleNamespace(Thread=SlowThread))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    raised: type[Exception] | None = None
+    try:
+        test_call_publish.test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name(
+            tmp_path, monkeypatch
+        )
+    except (AssertionError, OSError) as exc:
+        raised = type(exc)
+
+    assert raised is AssertionError
