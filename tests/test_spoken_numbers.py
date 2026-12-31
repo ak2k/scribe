@@ -484,11 +484,10 @@ def test_pence_written_as_an_amount_in_another_currency_are_a_change() -> None:
 def test_an_amount_with_one_decimal_digit_is_no_number_of_cents() -> None:
     rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
         ("They were $0.05, $.5, 5 cents.", "They were $0.05, $0.05, 5 cents."): (
-            ["$0.5"],
             [],
+            ["5"],
             ["$0.05"],
         ),
-        ("They were $.5, 5 cents.", "They were 5 cents, 5 cents."): (["$0.5"], [], ["5"]),
         ("They were $0.50, $ .5.", "They were $ .5, 5."): ([], ["$0.5"], ["5"]),
         ("They were $.5 and $.05.", "They were $0.50 and $0.05."): ([], [], []),
     }
@@ -519,6 +518,12 @@ def test_a_dropped_false_start_is_not_lost_beside_an_equal_number() -> None:
     }
     diffs = {row: verify_numbers(*row) for row in rows}
     assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+def test_an_amount_with_one_decimal_digit_does_not_hide_a_changed_currency() -> None:
+    said = "It was fifty pence. Then it was $0.5."
+    diff = verify_numbers(said, "It was €.50. Then it was $.5.")
+    assert (diff.missing, diff.reduced, diff.added) == (["50"], [], ["€0.5"])
 
 
 @pytest.mark.parametrize(

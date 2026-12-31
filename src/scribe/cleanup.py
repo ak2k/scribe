@@ -353,8 +353,6 @@ _BARE_POINT = re.compile(
 )
 # The blank, if any, between a currency symbol and the point of an amount with no zero.
 _NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
-# The same where what follows the point is no number of cents: that has two digits.
-_NO_ZERO_NOR_CENTS = re.compile(rf"{_NO_ZERO.pattern}(?!\.\d\d(?!\d))")
 # What follows a number of cents or pence below a hundred, which can be written as "$0.50".
 _CENTS = re.compile(rf"(?<!\d\d\d){_SCALE_JOIN}?(?:cents?\b|¢|(?P<pence>pence\b))", re.IGNORECASE)
 # What comes before the number of cents in an amount with no zero ("$.50").
@@ -1083,14 +1081,11 @@ def verify_numbers(
     """
     # "$.50" stands for ".50 dollars", and also for "fifty cents", whose number is a
     # 50 with no unit: of the two readings the one that differs less was meant.
-    zeroed, bare = (
-        [zero.sub(r"\g<1>0", text) for text in (before, after)]
-        for zero in (_NO_ZERO, _NO_ZERO_NOR_CENTS)
-    )
+    zeroed = [_NO_ZERO.sub(r"\g<1>0", text) for text in (before, after)]
     entries = _glossary_entries(glossary or {})
     diffs = [_number_diff(*zeroed, glossary=entries)]
-    if zeroed != bare:
-        diffs.append(_number_diff(*bare, glossary=entries))
+    if zeroed != [before, after]:
+        diffs.append(_number_diff(before, after, glossary=entries))
     return min(diffs, key=lambda diff: diff[0])[1]
 
 
@@ -1595,10 +1590,11 @@ def _worth(text: str, number: _Number) -> str:
     """
     if not number.value.isdecimal():
         return number.value
-    # A "$.50" with no zero is read as a 50, which is one of cents too.
-    if alone := _CENTS_ALONE.search(text, max(0, number.start - 3), number.start):
+    # A "$.50" with no zero is read as a 50, which is one of cents too. The 5 of a "$.5" is none.
+    alone = _CENTS_ALONE.search(text, max(0, number.start - 3), number.start)
+    if alone and len(number.value) == len("50"):
         sign = alone["sign"]
-    elif unit := _CENTS.match(text, number.end):
+    elif not alone and (unit := _CENTS.match(text, number.end)):
         sign = "£" if unit["pence"] else "¢"
     else:
         return number.value
