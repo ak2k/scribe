@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
 from functools import lru_cache, partial
-from itertools import pairwise, product
+from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -1566,27 +1566,45 @@ def _join_sizes(kept: str, said: str) -> str:
     return "".join(chars)
 
 
+def _worth(text: str, number: _Number) -> str:
+    """The amount that a number of cents is ("¢0.5"), or the number itself."""
+    # A "$.50" with no zero is read as a 50, which is one of cents too.
+    if number.value.isdecimal() and (
+        _CENTS.match(text, number.end) or _CENTS_ALONE.match(text, number.start)
+    ):
+        return _normalize(f"¢0.{number.value:0>2}")
+    return number.value
+
+
 def _pair_cents(said: str, kept: str, fewer: Counter[str], more: Counter[str]) -> None:
     """Take each "50 cents" of one text that is a "$0.50" in the other out of both counts.
 
-    A 50 of something else that one text has more often is a change, and pairs with none.
+    Of a 50 and the amounts that 50 cents can be, a text has as many fewer or more as it has
+    by what each is worth. A count above that is a number written in the other form.
     """
     cents: set[str] = set()
-    others: Counter[str] = Counter()
-    for text, step in ((said, 1), (kept, -1)):
+    worths: tuple[Counter[str], Counter[str]] = Counter(), Counter()
+    for text, worth in zip((said, kept), worths, strict=True):
         for number in _numbers(text):
-            # A "$.50" with no zero is read as a 50, which is one of cents too.
-            if _CENTS.match(text, number.end) or _CENTS_ALONE.match(text, number.start):
-                cents.add(number.value)
-            else:
-                others[number.value] += step
-    for value, sign in product(cents, "$€£"):
-        amount = _normalize(f"{sign}0.{value:0>2}")
-        for ours, theirs in ((fewer, more), (more, fewer)):
-            paired = min(ours[value], theirs[amount]) - abs(others[value])
-            if paired > 0:
-                ours[value] -= paired
+            value = _worth(text, number)
+            worth[value] += 1
+            if value != number.value:
+                cents.add(number.value.zfill(2))
+    lost, gained = worths[0] - worths[1], worths[1] - worths[0]
+    for value in cents:
+        coins, *amounts = (_normalize(f"{sign}0.{value}") for sign in "¢$€£")
+        for amount in amounts:
+            for ours, theirs in ((lost, gained), (gained, lost)):
+                paired = min(ours[coins], theirs[amount])
+                ours[coins] -= paired
                 theirs[amount] -= paired
+        tokens = dict.fromkeys((value, value.removeprefix("0"), *amounts))
+        for count, change in ((fewer, lost), (more, gained)):
+            spare = sum(count[token] - change[token] for token in tokens) - change[coins]
+            for token in tokens:
+                cut = max(0, min(spare, count[token] - change[token]))
+                count[token] -= cut
+                spare -= cut
 
 
 def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> tuple[int, NumberDiff]:

@@ -448,6 +448,15 @@ def test_a_number_after_an_ellipsis_is_no_number_of_cents() -> None:
     assert (changed.missing, changed.reduced, changed.added) == ([], ["$0.5"], ["50"])
 
 
+def test_a_stutter_removed_beside_cents_written_as_an_amount_is_no_change() -> None:
+    said = "We had 50, 50 people. It was 50, fifty cents, $.50."
+    assert not verify_numbers(said, "We had 50 people. It was 50, $.50, $.50.").drifted
+    assert not verify_numbers(said, "We had 50 people. It was 50, fifty cents, $0.50.").drifted
+    # With no stutter removed, a 50 written as an amount is still a change.
+    changed = verify_numbers(said, "We had 50, $.50 people. It was 50, $.50, $.50.")
+    assert (changed.missing, changed.reduced, changed.added) == ([], ["50"], ["$0.5"])
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [
