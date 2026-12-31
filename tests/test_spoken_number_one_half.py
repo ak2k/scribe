@@ -111,3 +111,5 @@ def test_a_one_before_and_one_half_counts_only_where_the_half_folds_into_it() ->
     assert digitize("on May one and one half percent") == "on May one and one 0.5 percent"
     assert digitize("by May one and one half percent") == "by May 1.5 percent"
     assert digitize("minus one and one half percent") == "minus 1.5 percent"
+    # A half that runs on into another letter is a longer word.
+    assert digitize("this one and one half\u00e9") == "this one and one half\u00e9"

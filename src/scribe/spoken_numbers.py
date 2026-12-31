@@ -824,7 +824,8 @@ def _folds_half(
     if not found or found[-1][1] != words[last_end - 1].end:
         return False
     start, end, digits = found[-1]
-    rewritten = text[:start] + digits + text[end : words[index - 1].end]
+    # With the character after the "half", which can make it a longer word.
+    rewritten = text[:start] + digits + text[end : words[index - 1].end + 1]
     return _AND_A_HALF.match(rewritten, start) is not None
 
 
