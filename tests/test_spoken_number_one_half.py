@@ -116,6 +116,39 @@ def test_a_one_before_and_one_half_counts_only_where_the_half_folds_into_it() ->
     assert digitize("this one and one half\u00e9") == "this one and one half\u00e9"
 
 
+def test_the_day_of_a_date_takes_no_one_half() -> None:
+    for day, rest in (
+        ("on May one", "and one half of the fee was due"),
+        ("on May twenty-one", "and one half of the fee was due"),
+        ("on May 5", "and one half of the fee was due"),
+        ("on Friday, May 5", "and one half the fee was due"),
+        ("on May 5", "and one half million users joined"),
+        ("on May 5", "and one half hundred users joined"),
+        ("on May five", "and one-half hundred users joined"),
+    ):
+        diff = verify_numbers(f"It was {day} {rest}.", f"It was {day}, {rest}.")
+        assert (day, rest, diff.missing, diff.added) == (day, rest, [], [])
+    said = "It closed on May fifth and one half of the fee was due."
+    diff = verify_numbers(said, said.replace("fifth", "5"))
+    assert (diff.missing, diff.added) == ([], [])
+    diff = verify_numbers(said.replace("fifth", "five"), said.replace("fifth", "nine"))
+    assert (diff.missing, diff.added) == (["5"], ["9"])
+    # With no "on" or weekday the number is a count, and "a half" goes with a day too.
+    assert digitize("by May 5 and one half million") == "by May 5.5 million"
+    assert digitize("on May 5 and a half million") == "on May 5.5 million"
+
+    doc = " ".join((digitize.__doc__ or "").split())
+    assert (
+        'The day of a date takes no "one half" ("on May two and one half of it" becomes '
+        '"on May 2 and one half of it").'
+    ) in doc
+    assert digitize("on May two and one half of it") == "on May 2 and one half of it"
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    assert (
+        'The day of a date takes no "one half": "on May 5 and one half of it" holds a 5.'
+    ) in " ".join(readme.read_text(encoding="utf-8").split())
+
+
 def test_a_long_text_is_read_in_linear_time() -> None:
     def seconds(text: str) -> float:
         took: list[float] = []

@@ -313,7 +313,7 @@ _WRITTEN_BEFORE_HUNDRED = re.compile(
 # One to three digits, so a number under 1,000, then "and a half". Matched on the
 # rewritten text, so the spoken and the written number read the same.
 _AND_A_HALF = re.compile(
-    rf"(?<![^\W_])(?<![.,:])(\d{{1,3}})(?:{_JOIN.pattern})(?i:and)"
+    rf"(?<![^\W_])(?<![.,:])(?P<count>\d{{1,3}})(?:{_JOIN.pattern})(?i:and)"
     rf"(?:{_JOIN.pattern}){_HALF_ARTICLE}(?:{_JOIN.pattern})(?i:half)(?![^\W\d_])"
 )
 _AND = rf"(?i:and)(?:{_JOIN.pattern})"
@@ -348,10 +348,15 @@ _WRITTEN_BEFORE_HALF = re.compile(
 )
 # Only "on" or a weekday before the month tells its day from a count: "by May two and half
 # percent of loans" and "prices march two and half percent" hold a count.
-_DATE_BEFORE_HALF = re.compile(
+_DATE = (
     rf"(?i:(?<![a-z])(?:on|(?:mon|tues|wednes|thurs|fri|satur|sun)day,?)(?:{_JOIN.pattern})"
-    rf"{_MONTH_DAY})(?:{_TO_HALF.pattern})"
+    rf"{_MONTH_DAY})"
 )
+# That day takes no "one half", whatever word comes after it.
+_TO_ONE_HALF = rf"(?:{_JOIN.pattern})(?={_AND}(?i:one)(?:{_JOIN.pattern})(?i:half))"
+_DATE_BEFORE_HALF = re.compile(rf"{_DATE}(?:{_TO_HALF.pattern}|{_TO_ONE_HALF})")
+# A date matches first and as a whole, so its day is not the number of a half.
+_DATE_OR_AND_A_HALF = re.compile(rf"{_DATE}{_TO_ONE_HALF}|{_AND_A_HALF.pattern}")
 
 
 @dataclass(frozen=True)
@@ -555,7 +560,7 @@ def _is_half_of_count(
     if lead[-1:] != ["and"] and not (lead[:1] == ["and"] and lead[-1] in _HALF_ARTICLES):
         return False
     if lead[-1] == "one" and not _folds_half(
-        text, words, index + 1, last_end, found, after_number=True
+        text, words, index + 1, last_end, found, dates, after_number=True
     ):
         return False
     end = index - 1 if lead[-1] == "and" else index - 2
@@ -809,6 +814,7 @@ def _folds_half(
     index: int,
     last_end: int,
     found: list[tuple[int, int, str]],
+    dates: set[int],
     *,
     after_number: bool,
 ) -> bool:
@@ -816,8 +822,11 @@ def _folds_half(
 
     That number ends at `last_end`: a written one before the chain, or the last
     one in `found`, which `_AND_A_HALF` must take as `digitize` rewrites it.
+    "and one half" never folds into the day of a date.
     """
     if last_end < 0 or last_end != index - 3 or not _before_and_a_half(words, last_end):
+        return False
+    if words[last_end + 1].text == "one" and words[last_end].start in dates:
         return False
     if last_end == 0:
         return after_number
@@ -836,13 +845,13 @@ def _takes_and_half(
     """Whether "and a half" or "and one half" follows `read`, the number that ends at `end`.
 
     "and one half" does only where the half folds into that number: the "half" of "one half
-    a million", or of a percent after the day of a date, is part of another amount.
+    a million" is part of another amount.
     """
     if not _before_and_a_half(words, end) or words[end + 1].text != "one":
         return _before_and_a_half(words, end)
     half = end + 2
     return (
-        _folds_half(text, words, half + 1, end, [read], after_number=False)
+        _folds_half(text, words, half + 1, end, [read], dates, after_number=False)
         and _half_of_scale(words, half) is None
         and _half_percent(text, words, half, end, [read], dates) is None
     )
@@ -954,7 +963,7 @@ def _replacements(
         lone_one = value == 1 and value_end == index + 1 and not counted
         if lone_one and _is_one_unit(text, words, value_end):
             lone_one = _after_unclear_point(text, words, index)
-        half = _folds_half(text, words, index, last_end, found, after_number=after_number)
+        half = _folds_half(text, words, index, last_end, found, dates, after_number=after_number)
         bare_hundred = _is_bare_hundred(text, words, index, end, last_end, halved=half)
         # The tail of an ordinal ("twenty-first") is a position, not a count.
         if not (lone_one or bare_hundred) and not _is_ordinal_after(words, end, value):
@@ -991,6 +1000,8 @@ def digitize(text: str) -> str:
     itself ("two hundred and one half percent" becomes "201 0.5 percent").
     "and one half percent" with no number directly before it is 0.5 too ("a couple and
     one half percent" becomes "a couple and one 0.5 percent").
+    The day of a date takes no "one half" ("on May two and one half of it" becomes
+    "on May 2 and one half of it").
     "point" and its digit words right before "percent", "million", "billion" or
     "trillion" are a decimal below one ("point five percent" becomes "0.5
     percent"), unless a determiner such as "a", "the" or "this" comes right
@@ -1083,4 +1094,7 @@ def digitize(text: str) -> str:
         if half is not None:
             written.add(half)
     pieces.append(text[cursor:])
-    return _AND_A_HALF.sub(r"\1.5", "".join(pieces))
+    return _DATE_OR_AND_A_HALF.sub(
+        lambda match: match[0] if match["count"] is None else f"{match['count']}.5",
+        "".join(pieces),
+    )
