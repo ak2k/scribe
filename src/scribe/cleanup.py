@@ -353,10 +353,10 @@ _BARE_POINT = re.compile(
 )
 # The blank, if any, between a currency symbol and the point of an amount with no zero.
 _NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
-# What follows a number of cents below a hundred, which can be written as "$0.50".
-_CENTS = re.compile(rf"(?<!\d\d\d){_SCALE_JOIN}?(?:cents?\b|pence\b|¢)", re.IGNORECASE)
-# The number of cents in an amount with no zero ("$.50").
-_CENTS_ALONE = re.compile(r"(?:(?<=[$€£]\.)|(?<=[$€£] \.))\d")
+# What follows a number of cents or pence below a hundred, which can be written as "$0.50".
+_CENTS = re.compile(rf"(?<!\d\d\d){_SCALE_JOIN}?(?:cents?\b|¢|(?P<pence>pence\b))", re.IGNORECASE)
+# What comes before the number of cents in an amount with no zero ("$.50").
+_CENTS_ALONE = re.compile(r"(?P<sign>[$€£]) ?\.\Z")
 _MULTIPLIERS = {
     "hundred": 100,
     "k": 1_000,
@@ -1567,13 +1567,20 @@ def _join_sizes(kept: str, said: str) -> str:
 
 
 def _worth(text: str, number: _Number) -> str:
-    """The amount that a number of cents is ("¢0.5"), or the number itself."""
+    """The amount that a number of cents or pence is, or the number itself.
+
+    Cents can be of a dollar or of a euro, so an amount of them has a sign of its own ("¢0.5").
+    """
+    if not number.value.isdecimal():
+        return number.value
     # A "$.50" with no zero is read as a 50, which is one of cents too.
-    if number.value.isdecimal() and (
-        _CENTS.match(text, number.end) or _CENTS_ALONE.match(text, number.start)
-    ):
-        return _normalize(f"¢0.{number.value:0>2}")
-    return number.value
+    if alone := _CENTS_ALONE.search(text, max(0, number.start - 3), number.start):
+        sign = alone["sign"]
+    elif unit := _CENTS.match(text, number.end):
+        sign = "£" if unit["pence"] else "¢"
+    else:
+        return number.value
+    return _normalize(f"{sign}0.{number.value:0>2}")
 
 
 def _pair_cents(said: str, kept: str, fewer: Counter[str], more: Counter[str]) -> None:
@@ -1593,7 +1600,7 @@ def _pair_cents(said: str, kept: str, fewer: Counter[str], more: Counter[str]) -
     lost, gained = worths[0] - worths[1], worths[1] - worths[0]
     for value in cents:
         coins, *amounts = (_normalize(f"{sign}0.{value}") for sign in "¢$€£")
-        for amount in amounts:
+        for amount in amounts[:2]:
             for ours, theirs in ((lost, gained), (gained, lost)):
                 paired = min(ours[coins], theirs[amount])
                 ours[coins] -= paired

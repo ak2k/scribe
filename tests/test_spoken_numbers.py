@@ -457,6 +457,30 @@ def test_a_stutter_removed_beside_cents_written_as_an_amount_is_no_change() -> N
     assert (changed.missing, changed.reduced, changed.added) == ([], ["50"], ["$0.5"])
 
 
+def test_pence_written_as_an_amount_in_another_currency_are_a_change() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("It was 50, 50 pence, $0.50.", "It was 50, $0.50, $0.50."): ([], ["50"], ["$0.5"]),
+        ("It was 50, 50 cents, £0.50.", "It was 50, £0.50, £0.50."): ([], ["50"], ["£0.5"]),
+        # The pence are the second £0.50, so the second $0.50 is the one added.
+        (
+            "It was 50, fifty pence, £0.50 and $0.50.",
+            "It was 50, £0.50, £0.50 and $0.50, $0.50.",
+        ): ([], [], ["$0.5"]),
+        # Cents are of a dollar or of a euro.
+        (
+            "It was 50, fifty cents, €0.50, then 50, fifty cents, $0.50.",
+            "It was 50, €0.50, €0.50, then 50, $0.50, $0.50.",
+        ): ([], [], []),
+        # Each is the same amount in its own currency.
+        (
+            "It was 50, fifty pence, £0.50, $0.50, $0.50.",
+            "It was 50, fifty cents, £0.50, £0.50, $0.50.",
+        ): ([], [], []),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [
