@@ -115,6 +115,46 @@ def test_an_ampersand_inside_a_name_reads_as_and() -> None:
     assert found == cases
 
 
+def test_a_title_or_versus_written_short_is_no_spot() -> None:
+    cases = [
+        ("Mr. Kim", "Mister Kim", 0),
+        ("Dr. Kim", "doctor Kim", 0),
+        ("us vs. them", "us versus them", 0),
+        ("mr kim", "mister kim", 0),
+        ("dr kim", "doctor kim", 0),
+        ("Vs. them", "versus them", 0),
+        # What is no spot with the short form as written stays none.
+        ("vs code", "vscode", 0),
+        ("DrKim", "Dr. Kim", 0),
+        # Another title, another word and an acronym are no such short form.
+        ("Mr. Kim", "Mrs. Kim", 1),
+        ("Dr. Kim", "Drive Kim", 1),
+        ("VS Code", "versus code", 1),
+        # Nor is one inside a longer word.
+        ("DrKim", "Doctor Kim", 1),
+        ("TVs work", "T versus work", 1),
+    ]
+    found: list[tuple[str, str, int]] = []
+    for said, heard, _ in cases:
+        one, other = (_said("so", *text.split(), "now", "today") for text in (said, heard))
+        spots = find_spots(one, other)
+        assert len(find_spots(other, one)) == len(spots)
+        found.append((said, heard, len(spots)))
+    assert found == cases
+
+
+def test_the_docs_name_the_short_forms_that_make_no_spot() -> None:
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    assert (
+        '"Mr.", "Dr." and "vs.", with or without the point, against "mister", "doctor" and '
+        '"versus" make no spot either; all in capitals they are other words '
+        '("VS Code" against "versus code").'
+    ) in " ".join(readme.split())
+    assert (
+        '"Mr", "Dr" or "vs", not all in capitals, against "mister", "doctor" or "versus"'
+    ) in " ".join((find_spots.__doc__ or "").split())
+
+
 def test_the_same_words_in_another_order_are_a_spot() -> None:
     transcript = _said("John", "fired", "Mary", "yesterday")
     reference = _said("Mary", "fired", "John", "yesterday")
