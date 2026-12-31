@@ -139,6 +139,10 @@ _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
 _WORD_APART = "\x1f"
 # An "&" inside a word ("AT&T"), not one that stands alone or ends a word.
 _AMPERSAND = re.compile(r"(?<=\w)&(?=\w)")
+# A title or "versus" written short, with or without its point. All in capitals the letters are
+# other words ("VS Code"), and "dr" reads only as "doctor".
+_SHORT_FORM = re.compile(r"\b(?:[Mm]r|[Dd]r|[Vv]s)\b")
+_LONG_FORMS = {"mr": "mister", "dr": "doctor", "vs": "versus"}
 _WRITTEN = re.compile(r"\w+")
 
 
@@ -544,11 +548,21 @@ def alike(
     # readings are also compared with each "&" inside a word as " and ". Only as a further
     # comparison: rewritten in all of them, "AT&T" against "AT T" would be a spot.
     sides = (first, second, before, after)
+    one, other, left, right = (
+        [_SHORT_FORM.sub(_long_form, text) for text in side] for side in sides
+    )
     return (
         _alike(*sides)
         or _alike(*(_in_digits(side) for side in sides))
         or _alike(*([_AMPERSAND.sub(" and ", text) for text in side] for side in sides))
+        or _alike(one, other, left, right)
+        # As matched, a "Dr." beside the readings still folds a "DR" they start or end with.
+        or _alike(one, other, before, after)
     )
+
+
+def _long_form(short: re.Match[str]) -> str:
+    return _LONG_FORMS[short[0].lower()]
 
 
 def _alike(
@@ -859,13 +873,55 @@ class _Alignment:
             spans.append((start, stop))
         return spans
 
-    def context(self, start: int, stop: int) -> tuple[list[str], list[str]]:
-        """Return the matched tokens among the CONTEXT_TOKENS steps before and after a span."""
-        before = self.matched[max(0, start - CONTEXT_TOKENS) : start]
-        after = self.matched[stop : stop + CONTEXT_TOKENS]
-        return [token for token in before if token is not None], [
-            token for token in after if token is not None
-        ]
+    def context(
+        self, start: int, stop: int, said: Sequence[Word], heard: Sequence[Word]
+    ) -> tuple[list[str], list[str]]:
+        """Return the matched tokens among the CONTEXT_TOKENS steps before and after a span.
+
+        `said` and `heard` are the words as read, for `_long_at`.
+        """
+        sides = (
+            (self.transcript, self.transcript_extents, said),
+            (self.reference, self.reference_extents, heard),
+        )
+
+        def near(first: int, last: int) -> list[str]:
+            return [
+                _cased(token, *(_long_at(step, *side) for side in sides))
+                for step, token in enumerate(self.matched[first:last], first)
+                if token is not None
+            ]
+
+        return near(max(0, start - CONTEXT_TOKENS), start), near(stop, stop + CONTEXT_TOKENS)
+
+
+def _cased(token: str, *long: str | None) -> str:
+    """Return `token`, a matched one, in capitals if one of `long` is not `token` written out.
+
+    `long` is what `_long_at` gives for each side. Tokens are in lower case, so a "vs" can be the
+    "VS" of "VS Code"; written out it would fold a "versus" said beside it.
+    """
+    written = _SHORT_FORM.sub(_long_form, token)
+    return token if all(each == written for each in long) else token.upper()
+
+
+def _long_at(
+    step: int,
+    side: Sequence[int | None],
+    extents: dict[int, tuple[int, int]],
+    words: Sequence[Word],
+) -> str | None:
+    """Return the token `side` takes at `step`, with the short forms of its word written out."""
+    word = side[step]
+    if word is None:
+        return None
+    first, last = extents[word]
+    text = _SHORT_FORM.sub(_long_form, words[word].text)
+    tokens = norm_tokens(text)
+    # A name aligned as written apart takes a step for each of its words ("R", "and", "D").
+    if len(tokens) != side[first:last].count(word):
+        tokens = norm_tokens(_AMPERSAND.sub(" and ", text))
+    return tokens[side[first:step].count(word)]
 
 
 def _extents(side: Sequence[int | None]) -> dict[int, tuple[int, int]]:
@@ -1134,8 +1190,9 @@ def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Sp
         matched tokens on each side, are left out: equal, or words written apart
         on the other side (never split off as "a", "an" or "the"), or an acronym
         against its letters said one at a time ("LLM", "L L M"), or an "&" inside
-        a word against "and" ("AT&T", "AT and T"). So is a spot where either side
-        holds only fillers other than "like".
+        a word against "and" ("AT&T", "AT and T"), or "Mr", "Dr" or "vs", not all
+        in capitals, against "mister", "doctor" or "versus". So is a spot where
+        either side holds only fillers other than "like".
 
     """
     return list(spot_contexts(transcript, reference))
@@ -1153,7 +1210,7 @@ def spot_contexts(
         heard = [word.text for word in heard_as[spot.reference.start : spot.reference.stop]]
         if _fillers_only(said) or _fillers_only(heard):
             continue
-        before, after = aligned.context(start, stop)
+        before, after = aligned.context(start, stop, said_as, heard_as)
         if not alike(said, heard, before, after):
             spots[spot] = (before, after)
     return spots
