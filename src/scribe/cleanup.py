@@ -1588,13 +1588,11 @@ def _worth(text: str, number: _Number) -> str:
 
     Cents can be of a dollar or of a euro, so an amount of them has a sign of its own ("¢0.5").
     """
-    if not number.value.isdecimal():
-        return number.value
     # A "$.50" with no zero is read as a 50, which is one of cents too. The 5 of a "$.5" is none.
     alone = _CENTS_ALONE.search(text, max(0, number.start - 3), number.start)
     if alone and len(number.value) == len("50"):
         sign = alone["sign"]
-    elif not alone and (unit := _CENTS.match(text, number.end)):
+    elif unit := _CENTS.match(text, number.end):
         sign = "£" if unit["pence"] else "¢"
     else:
         return number.value
