@@ -318,13 +318,15 @@ _AND_A_HALF = re.compile(
 )
 _AND = rf"(?i:and)(?:{_JOIN.pattern})"
 _BARE_HALF_PERCENT = rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of)"
-_AND_HALF_PERCENT = rf"{_AND}(?:{_HALF_ARTICLE}(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
+_AND_HALF_PERCENT = rf"{_AND}(?:(?i:a)(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
 # What may stand between a count and the "and" of its half. Cleanup adds and drops a comma
 # there, and parts a long turn with a line break. A half after a period or a pause is an
 # amount of its own, and so is "a half percent" after a line break with no comma. After a line
 # break "And" opens a sentence of the next turn, where "and" can go on with a cut one.
+# "one half percent" goes only with a count that `_AND_A_HALF` folds it into.
 _TO_HALF = re.compile(
     rf"(?:{_JOIN.pattern}|,{_BLANK}*+)(?={_AND_HALF_PERCENT})"
+    rf"|(?:{_JOIN.pattern})(?={_AND}(?i:one)(?:{_JOIN.pattern}){_BARE_HALF_PERCENT})"
     rf"|,\s*+(?!And)(?={_AND_HALF_PERCENT})"
     rf"|\s*+(?:{_HYPHEN.pattern}\s*+)?(?!And)(?={_AND}{_BARE_HALF_PERCENT})"
 )
@@ -546,12 +548,15 @@ def _is_half_of_count(
     """Whether "and", "and a" or "and one" ties the "half" at `index` to a count below 1,000.
 
     `last_end` is 0 where a count comes before the chain. The day of a date is no count.
+    "and one" ties the "half" only to a number it folds into: with a quantifier before it,
+    or in "two hundred and one half percent", the half is an amount of its own.
     """
     lead = [word.text for word in words[max(index - 2, 0) : index]]
     if lead[-1:] != ["and"] and not (lead[:1] == ["and"] and lead[-1] in _HALF_ARTICLES):
         return False
-    if found and found[-1][1] == words[index - 1].end:
-        # The "one" of "two hundred and one half percent" went into the 201.
+    if lead[-1] == "one" and not _folds_half(
+        text, words, index + 1, last_end, found, after_number=True
+    ):
         return False
     end = index - 1 if lead[-1] == "and" else index - 2
     if words[end].start in dates:
@@ -963,6 +968,8 @@ def digitize(text: str) -> str:
     there as "a half" does ("two and one half" becomes "2.5").
     A number in words that ends in "hundred" or a larger scale word takes that "one"
     itself ("two hundred and one half percent" becomes "201 0.5 percent").
+    "and one half percent" with no number directly before it is 0.5 too ("a couple and
+    one half percent" becomes "a couple and one 0.5 percent").
     "point" and its digit words right before "percent", "million", "billion" or
     "trillion" are a decimal below one ("point five percent" becomes "0.5
     percent"), unless a determiner such as "a", "the" or "this" comes right

@@ -403,6 +403,7 @@ A "half percent" after a number and "and", as in "one and half percent",
 belongs to that number and is not read.
 After a number and "and", "one half" reads as "a half" does, so "2.5" written for
 "two and one half" is no difference.
+With a comma or no number right before that "and", "one half percent" is 0.5 percent.
 A number in words that ends in "hundred", "thousand" or a larger such word takes that
 "one" itself: "two hundred and one half percent" reads as 201 and 0.5 percent, so
 "200.5%" written for it is a difference.

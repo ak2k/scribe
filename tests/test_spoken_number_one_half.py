@@ -68,3 +68,31 @@ def test_the_docs_say_a_spoken_hundred_takes_the_one_before_half() -> None:
         'that "one" itself: "two hundred and one half percent" reads as 201 and 0.5 percent, '
         'so "200.5%" written for it is a difference.'
     ) in " ".join(readme.read_text(encoding="utf-8").split())
+
+
+def test_one_half_percent_with_no_number_to_take_it_is_an_amount_of_its_own() -> None:
+    for lead in (
+        "And",
+        "We finished phase two, and",
+        "We finished phase 2, and",
+        "It lost a couple and",
+        "It lost a couple\nand",
+        "It lost a dozen and",
+        "See x.two and",
+    ):
+        before = f"{lead} one half percent of the loans defaulted."
+        kept = verify_numbers(before, f"{lead} 0.5% of the loans defaulted.")
+        lost = verify_numbers(before, f"{lead} the loans defaulted.")
+        assert (lead, kept.missing, kept.added) == (lead, [], [])
+        assert (lead, lost.missing, lost.added) == (lead, ["0.5%"], [])
+
+    doc = " ".join((digitize.__doc__ or "").split())
+    assert (
+        '"and one half percent" with no number directly before it is 0.5 too ("a couple '
+        'and one half percent" becomes "a couple and one 0.5 percent").'
+    ) in doc
+    assert digitize("a couple and one half percent") == "a couple and one 0.5 percent"
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    assert (
+        'With a comma or no number right before that "and", "one half percent" is 0.5 percent.'
+    ) in " ".join(readme.read_text(encoding="utf-8").split())
