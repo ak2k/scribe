@@ -602,6 +602,14 @@ def test_a_currency_changed_beside_cents_written_as_an_amount_is_reported() -> N
     assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
 
 
+def test_negative_cents_written_as_an_amount_beside_a_repeat_are_no_change() -> None:
+    said = "We sold six, six. It was -50, negative fifty cents, -$0.50."
+    assert not verify_numbers(said, "We sold six. It was -50, -$0.50, -$0.50.").drifted
+    # An amount that lost its sign is a change.
+    diff = verify_numbers(said, "We sold six. It was -50, $0.50, -$0.50.")
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], ["$0.5"])
+
+
 @pytest.mark.parametrize(
     ("number", "words", "digits", "other"),
     [

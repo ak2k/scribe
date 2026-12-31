@@ -370,7 +370,7 @@ _FORMS = {
     "dollar": ("${0}",),
     "clock": ("{0}:00",),
 }
-_NO_UNIT = re.compile(r"\d+(?:\.\d+)?")
+_NO_UNIT = re.compile(r"(?P<minus>-?)(?P<digits>\d+(?:\.\d+)?)")
 _MULTIPLIERS = {
     "hundred": 100,
     "k": 1_000,
@@ -1611,9 +1611,10 @@ def _forms(digits: str, number: _Number) -> tuple[str, ...]:
     plain = _NO_UNIT.fullmatch(number.value)
     if unit is None or plain is None:
         return ()
-    hundredth = f"{Decimal(plain[0]).scaleb(-2):f}"
+    hundredth = f"{Decimal(plain['digits']).scaleb(-2):f}"
     return tuple(
-        _normalize(form.format(plain[0], hundredth)) for form in _FORMS[unit.lastgroup or ""]
+        _normalize(plain["minus"] + form.format(plain["digits"], hundredth))
+        for form in _FORMS[unit.lastgroup or ""]
     )
 
 
