@@ -1659,14 +1659,12 @@ def _changed_copies(said: str, kept: str) -> tuple[Counter[str], Counter[str]]:
     breaks = [[found.start() for found in _PARAGRAPH_BREAK.finditer(text)] for text in texts]
     by_turn = len(breaks[0]) == len(breaks[1])
     turns: dict[int, tuple[_Counted, _Counted]] = {}
-    names: dict[str, dict[str, None]] = {}
     for side, text in enumerate(texts):
         for number in _numbers(text):
             turn = bisect(breaks[side], number.start) if by_turn else 0
             counted = turns.setdefault(turn, (_Counted(), _Counted()))[side]
             if forms := _forms(text, number):
                 counted.worded[number.value, forms] += 1
-                names.setdefault(number.value, {number.value: None}).update(dict.fromkeys(forms))
             else:
                 counted.plain[number.value] += 1
     # Turn by turn first: "fifty cents" can be of a dollar in one turn and of a euro in the next.
@@ -1678,14 +1676,20 @@ def _changed_copies(said: str, kept: str) -> tuple[Counter[str], Counter[str]]:
             total.plain.update(counted.plain)
             total.worded.update(counted.worded)
     _pair_forms(*whole)
+    # Numbers that share a form are counted together ("a dollar", "100 cents").
+    names: dict[str, tuple[str, ...]] = {}
+    for value, forms in (*whole[0].worded, *whole[1].worded):
+        shared = [token for name in (value, *forms) for token in names.get(name, (name,))]
+        tokens = tuple(dict.fromkeys(shared))
+        names.update(dict.fromkeys(tokens, tokens))
     # What still differs has changed. A count above that is a number written in its other form.
     for count, ours, theirs in ((fewer, *whole), (more, *reversed(whole))):
         change = ours.plain - theirs.plain
         left: Counter[str] = Counter()
         for (value, _), times in (ours.worded - theirs.worded).items():
             left[value] += times
-        for value, tokens in names.items():
-            spare = sum(count[token] - change[token] for token in tokens) - left[value]
+        for tokens in dict.fromkeys(names.values()):
+            spare = sum(count[token] - change[token] - left[token] for token in tokens)
             for token in tokens:
                 surplus = max(0, min(spare, count[token] - change[token]))
                 count[token] -= surplus

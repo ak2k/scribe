@@ -565,6 +565,7 @@ def test_a_currency_changed_beside_cents_written_as_an_amount_is_reported() -> N
             "I paid ten cents.\n\nThe rates were $.50, $.50, £.50.",
             "I paid $.10.\n\nThe rates were $.50, £.50, £.50.",
         ): ([], ["$0.5"], ["£0.5"]),
+        ("It was fifty pence.", "It was $.50."): (["50"], [], ["$0.5"]),
         # Also beside a restated number that cleanup merged.
         (
             "I paid ten cents for 7, no, 7. The rates were $.50, $.50, £.50.",
@@ -635,6 +636,14 @@ def test_one_cent_written_as_an_amount_beside_a_repeat_is_no_change() -> None:
     }
     diffs = {row: verify_numbers(*row) for row in rows}
     assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+def test_amounts_in_words_that_share_a_form_hide_no_changed_rate() -> None:
+    said = "It was 100 and 1%, 1%. It was a dollar, 100, $1, 100 cents."
+    kept = "It was 100 and 1%, 1%. It was a dollar, 100, $1, $1."
+    assert not verify_numbers(said, kept).drifted
+    diff = verify_numbers(said, kept.replace("1%, 1%", "100, 1%"))
+    assert (diff.missing, diff.reduced, diff.added) == ([], ["1%"], ["$1"])
 
 
 @pytest.mark.parametrize(
