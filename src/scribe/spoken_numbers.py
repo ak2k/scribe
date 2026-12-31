@@ -329,11 +329,11 @@ _WRITTEN_BEFORE_HALF = re.compile(
     rf"\A[\W_]*(?={_AND_HALF_PERCENT})"
     rf"|(?<![^\W_])(?<![.,:])\d{{1,3}}(?:{_TO_HALF.pattern})"
 )
-# The word before the month tells a day after "on" from a count after "in".
+# Only "on" or a weekday before the month tells its day from a count: "by May two and half
+# percent of loans" and "prices march two and half percent" hold a count.
 _DATE_BEFORE_HALF = re.compile(
-    rf"(?i:(?:(?<![a-z])(?P<lead>on|in|during|early|mid|late|last|this|next)(?:{_JOIN.pattern}))?"
-    rf"{_MONTH_DAY})(?:(?P<mixed>(?:{_JOIN.pattern})(?={_AND}(?i:a)(?:{_JOIN.pattern})"
-    rf"{_BARE_HALF_PERCENT}))|{_TO_HALF.pattern})"
+    rf"(?i:(?<![a-z])(?:on|(?:mon|tues|wednes|thurs|fri|satur|sun)day,?)(?:{_JOIN.pattern})"
+    rf"{_MONTH_DAY})(?:{_TO_HALF.pattern})"
 )
 
 
@@ -658,19 +658,6 @@ def _days(text: str) -> dict[int, int]:
     }
 
 
-def _dates_before_half(text: str) -> set[int]:
-    """Where the "and" of a "half percent" follows the day of a date, which is no count.
-
-    A number after "in" and a month is no day. Without an "on" before the month, "May one
-    and a half percent" holds the one number 1.5.
-    """
-    return {
-        match.end()
-        for match in _DATE_BEFORE_HALF.finditer(text)
-        if (match["lead"] or "").lower() == "on" or not (match["lead"] or match["mixed"])
-    }
-
-
 def _is_range(text: str, words: list[_Word], index: int, end: int, day: int | None = None) -> bool:
     """Whether the pair read from `index` to `end` is two numbers; an "oh" keeps it one.
 
@@ -927,8 +914,8 @@ def digitize(text: str) -> str:
     article after it a "half" that follows "and" or "and a" is left to its count.
     Its count is a quantifier, a dozen or a number below 1,000, no price or day of a
     month, right before that "and" or a comma before it, or was cut off where the
-    "and" opens the text. After a month "one and a half percent" is 1.5 percent unless
-    "on" comes before the month. A line break may also part the count from an "and"
+    "and" opens the text. A number after a month is its day only where "on" or a weekday
+    comes before the month. A line break may also part the count from an "and"
     with no article after it. With no count it is 0.5 ("one percent and half
     percent" becomes "1 percent and 0.5 percent"). An article before a "half" that is
     0.5 goes with it, unless such a count comes first ("minus a half percent" becomes
@@ -1017,7 +1004,7 @@ def digitize(text: str) -> str:
         if not _is_price(text, match.start()):
             written.add(match.end())
     days = _days(text)
-    dates = _dates_before_half(text)
+    dates = {match.end() for match in _DATE_BEFORE_HALF.finditer(text)}
     for chain in _chains(text):
         after_number = chain[0].start in written
         found = _replacements(text, chain, days, dates, after_number=after_number)

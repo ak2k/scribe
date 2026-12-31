@@ -666,10 +666,10 @@ def test_a_number_and_a_half_percent_after_a_month_is_one_amount() -> None:
         ("In May one and a half percent", "In May 1 and 0.5%", ["1.5%"], ["1", "0.5%"]),
         ("By May 2 and a half percent of loans", "By May, 2.5% of loans", [], []),
         ("Prices march two and a half percent", "Prices march 2.5%", [], []),
-        # After "in" the number is no day, so its bare half stays with it too.
+        # With no "on" the number is no day, so its bare half stays with it too.
         ("In May two and half percent", "In May, two and half percent", [], []),
         ("in early May 2 and half percent", "In early May, 2 and half percent", [], []),
-        # Elsewhere it is a day, and after "on" whatever follows.
+        # An ordinal is a day, and so is a number after "on".
         ("on May five and a half percent", "on May 5 and 0.5%", [], []),
         ("since May fifth and half percent", "since May 5 and 0.5%", [], []),
         ("since May fifth, and a half percent", "since May 5, and 0.5%", [], []),
@@ -705,6 +705,41 @@ def test_a_dash_between_half_and_percent_parts_the_two() -> None:
     # An unspaced hyphen joins them.
     for said in ("half-percent", "half-a-percent", "half a per-cent", "half  of  a  percent"):
         assert verify_numbers(f"a {said} rise", "a 0.5% rise").drifted is False, said
+
+
+def test_a_number_after_a_month_is_a_day_only_after_on_or_a_weekday() -> None:
+    rest = "and half percent of loans were overdue"
+    found = [
+        (f"{lead} {count}", diff.missing, diff.added)
+        for lead in ("By May", "Since May", "Until May", "As of May", "May", "In May")
+        for count in ("one", "two", "2", "twenty five")
+        for diff in [verify_numbers(f"{lead} {count} {rest}", f"{lead}, {count} {rest}")]
+        if diff.drifted
+    ]
+    assert found == []
+    # So "0.5%" written for a count and its half is reported.
+    for lead in ("By May", "Since May", "May"):
+        diff = verify_numbers(f"{lead} one {rest}", f"{lead} 0.5% of loans were overdue")
+        assert (diff.missing, diff.added) == ([], ["0.5%"]), lead
+    # The half after a day is an amount of its own.
+    for day in ("on May five", "on May 5", "On Friday, May 5", "since monday may five"):
+        for form in ("half percent", "a half percent", "half a percent"):
+            assert not verify_numbers(f"{day} and {form}", f"{day} and 0.5%").drifted, (day, form)
+
+
+def test_the_verbs_march_and_may_leave_a_count_its_half_percent() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("Prices march two and half percent", "Prices march 2 and half percent", [], []),
+        ("Prices march two and half percent", "Prices march 2 and 0.5%", [], ["0.5%"]),
+        ("Results may one and half percent", "Results may one and 0.5%", [], ["0.5%"]),
+        ("Results may one and half percent", "Results may 0.5%", [], ["0.5%"]),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
 
 
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
