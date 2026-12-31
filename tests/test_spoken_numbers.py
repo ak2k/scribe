@@ -763,6 +763,31 @@ def test_the_end_of_a_written_date_or_price_is_no_count_of_a_half_percent() -> N
     assert digitize("up 10 250 and a half percent") == "up 10 250.5 percent"
 
 
+def test_a_new_turn_that_opens_with_and_has_a_half_percent_of_its_own() -> None:
+    forms = ("half percent", "a half percent", "half a percent", "half of a percent", "0.5%")
+    found: list[tuple[str, str, str, list[str], list[str]]] = []
+    for last in ("We hired two", "We hired 2", "We hired a couple", "We hired two,"):
+        for said in forms:
+            turns = [
+                Turn(speaker="A", start=0, end=1, text=last),
+                Turn(speaker="B", start=1, end=2, text=f"And {said} of payroll goes to training"),
+            ]
+            for cleaned in forms:
+                backend = FakeBackend(
+                    mutate=lambda reply, said=said, cleaned=cleaned: reply.replace(
+                        f"And {said} of", f"And {cleaned} of"
+                    )
+                )
+                kept = clean(CleanupRequest(turns=turns), backend).kept
+                assert f"And {cleaned} of payroll" in kept[1][1]
+                diff = verify_numbers(
+                    "\n\n".join(turn.text for turn in turns), "\n\n".join(text for _, text in kept)
+                )
+                if diff.drifted:
+                    found.append((last, said, cleaned, diff.missing, diff.added))
+    assert found == []
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),

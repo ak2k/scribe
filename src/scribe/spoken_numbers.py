@@ -318,10 +318,12 @@ _BARE_HALF_PERCENT = rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of)"
 _AND_HALF_PERCENT = rf"{_AND}(?:(?i:a)(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
 # What may stand between a count and the "and" of its half. Cleanup adds and drops a comma
 # there, and parts a long turn with a line break. A half after a period or a pause is an
-# amount of its own, and so is "a half percent" after a line break with no comma.
+# amount of its own, and so is "a half percent" after a line break with no comma. After a line
+# break "And" opens a sentence of the next turn, where "and" can go on with a cut one.
 _TO_HALF = re.compile(
-    rf"(?:{_JOIN.pattern}|,\s*+)(?={_AND_HALF_PERCENT})"
-    rf"|\s*+(?:{_HYPHEN.pattern}\s*+)?(?={_AND}{_BARE_HALF_PERCENT})"
+    rf"(?:{_JOIN.pattern}|,{_BLANK}*+)(?={_AND_HALF_PERCENT})"
+    rf"|,\s*+(?!And)(?={_AND_HALF_PERCENT})"
+    rf"|\s*+(?:{_HYPHEN.pattern}\s*+)?(?!And)(?={_AND}{_BARE_HALF_PERCENT})"
 )
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
 # that opens with "and", since the count may be cut off there. The end of a price or of a longer
@@ -920,12 +922,12 @@ def digitize(text: str) -> str:
     Its count is a quantifier, a dozen or a number below 1,000, no price and no part
     of a date, right before that "and" or a comma before it, or was cut off where the
     "and" opens the text. A number after a month is its day only where "on" or a weekday
-    comes before the month. A line break may also part the count from an "and"
-    with no article after it. With no count it is 0.5 ("one percent and half
-    percent" becomes "1 percent and 0.5 percent"). An article before a "half" that is
-    0.5 goes with it, unless such a count comes first ("minus a half percent" becomes
-    "minus 0.5 percent"). A dash between "half" and the percent word leaves both as
-    they are.
+    comes before the month. A line break may also part the count from an "and" with no
+    article after it, but an "And" after a line break opens a sentence of its own.
+    With no count it is 0.5 ("one percent and half percent" becomes "1 percent and 0.5
+    percent"). An article before a "half" that is 0.5 goes with it, unless such a count
+    comes first ("minus a half percent" becomes "minus 0.5 percent"). A dash between
+    "half" and the percent word leaves both as they are.
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
