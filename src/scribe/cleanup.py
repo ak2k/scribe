@@ -1571,6 +1571,23 @@ def _join_sizes(kept: str, said: str) -> str:
     return "".join(chars)
 
 
+def _whole_numbers(digits: str) -> Counter[str]:
+    """How often a text has each value, with every repeat of it but no false start."""
+    # The tokens with each repeat counted once are the numbers that repeat none, less the false
+    # starts. A false start is never equal to the token after it.
+    tokens = iter(_value_tokens(digits, is_size=_never_size))
+    token = next(tokens, None)
+    whole: Counter[str] = Counter()
+    is_whole = False
+    for number in _numbers(digits):
+        if not number.repeats:
+            is_whole = number.value == token
+            if is_whole:
+                token = next(tokens, None)
+        whole[number.value] += is_whole
+    return whole
+
+
 def _worth(text: str, number: _Number) -> str:
     """The amount that a number of cents or pence is, or the number itself.
 
@@ -1652,15 +1669,15 @@ def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> tupl
     )
     # A repeat counted once hides a value changed to the one beside it. Cleanup writes no
     # stutter, so each copy it has over what was said is new. Where both texts have as many
-    # numbers, it removed none either, so each copy it has fewer is lost. Cents written as
-    # an amount, or an amount as cents, are neither.
+    # numbers, it removed none either, so each copy it has fewer is lost, unless that is a
+    # false start. Cents written as an amount, or an amount as cents, are neither.
     said_each, kept_each = (
         Counter(number.value for number in _numbers(text)) for text in (said, kept)
     )
     fewer, more = said_each - kept_each, kept_each - said_each
     _pair_cents(said, kept, fewer, more)
     if said_each.total() == kept_each.total():
-        lost |= fewer
+        lost |= fewer & (_whole_numbers(said) - _whole_numbers(kept))
     surplus = new | more
     return entries, NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],

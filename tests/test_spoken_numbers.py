@@ -496,6 +496,31 @@ def test_an_amount_with_one_decimal_digit_is_no_number_of_cents() -> None:
     assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
 
 
+def test_a_dropped_false_start_is_not_lost_beside_an_equal_number() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("We had 86. Then 86, 86,400.", "We had 86. Then 86,400, 86,400."): ([], [], ["86400"]),
+        # A false start can be said twice running.
+        ("We had 86. Then 86, 86, 86,400.", "We had 86. Then 86,400, 86,400, 86,400."): (
+            [],
+            [],
+            ["86400", "86400"],
+        ),
+        # The 86 changed to 87 is no false start.
+        ("We had 86, 86. Then 86, 86,400.", "We had 86, 87. Then 86, 86,400."): (
+            [],
+            ["86"],
+            ["87"],
+        ),
+        ("We had 86, 86. Then 86, 86,400.", "We had 86, 87. Then 86,400, 86,400."): (
+            [],
+            ["86"],
+            ["87", "86400"],
+        ),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [
