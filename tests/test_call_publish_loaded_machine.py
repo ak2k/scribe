@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import threading
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
@@ -16,14 +17,14 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 RUN_SECONDS = 30  # above the 19.26 s measured under load, below the 60 s limit
-HANG_SECONDS = 60
+HANG_SECONDS = 60  # the longest one join waits for a run that has started
 
 
 class SlowThread:
     """A thread whose run ends only after its test has given it RUN_SECONDS of join time.
 
     It adds up the join limits and waits for none of them. The target then runs
-    in a real thread.
+    in a real thread, which every later join waits for, as a real one does.
     """
 
     def __init__(self, *, target: Callable[[], object], daemon: bool) -> None:
@@ -34,13 +35,33 @@ class SlowThread:
         pass
 
     def join(self, timeout: float | None = None) -> None:
-        self.given += RUN_SECONDS if timeout is None else timeout
-        if self.given >= RUN_SECONDS and self.thread.ident is None:
+        if self.thread.ident is None:
+            self.given += RUN_SECONDS if timeout is None else timeout
+            if self.given < RUN_SECONDS:
+                return
             self.thread.start()
-            self.thread.join(HANG_SECONDS)
+        self.thread.join(HANG_SECONDS if timeout is None else min(timeout, HANG_SECONDS))
 
     def is_alive(self) -> bool:
         return self.thread.ident is None or self.thread.is_alive()
+
+
+def test_a_join_waits_for_a_run_that_an_earlier_join_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ended: list[bool] = []
+
+    def run() -> None:
+        time.sleep(0.5)
+        ended.append(True)
+
+    thread = SlowThread(target=run, daemon=True)
+    with monkeypatch.context() as patch:
+        patch.setitem(globals(), "HANG_SECONDS", 0)
+        thread.join(RUN_SECONDS)
+    thread.join(60)
+
+    assert ended == [True]
 
 
 def test_the_fifo_tests_do_not_fail_where_a_run_takes_30_seconds(
