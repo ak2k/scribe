@@ -1,0 +1,43 @@
+"""A number "and one half" is that number and a half, as with "and a half"."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from scribe.cleanup import verify_numbers
+from scribe.spoken_numbers import digitize
+
+
+def test_a_number_and_one_half_is_checked_with_its_half() -> None:
+    rows: list[tuple[str, str, list[str], list[str]]] = [
+        ("up one and one half percent", "up 1.5%", [], []),
+        ("up one and one half percent", "up 0.5%", ["1.5%"], ["0.5%"]),
+        ("up two and one-half per cent", "up 2.5%", [], []),
+        ("up 2 and one half percent", "up 2.5%", [], []),
+        ("in two and one half years", "in 2.5 years", [], []),
+        ("in two and one half years", "in two and a half years", [], []),
+        ("in two and one half years", "in two years", ["2.5"], ["2"]),
+        ("two and one half million users", "2.5 million users", [], []),
+        ("two and one half hundred users", "250 users", [], []),
+        ("2 and one half hundred users", "250 users", [], []),
+        # With no count before it the half stands alone, and a longer word is no half.
+        ("up one half percent", "up 0.5%", [], []),
+        ("two and one halfway", "2 and one halfway", [], []),
+        # The "one" goes into the 201, so the half is an amount of its own.
+        ("up two hundred and one half percent", "up 201", ["0.5%"], []),
+        ("up two hundred and one half percent", "up 201 and 0.5%", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in rows
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == rows
+
+    doc = " ".join((digitize.__doc__ or "").split())
+    assert '"one half" reads there as "a half" does ("two and one half" becomes "2.5").' in doc
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    assert (
+        'After a number and "and", "one half" reads as "a half" does, so "2.5" written '
+        'for "two and one half" is no difference.'
+    ) in " ".join(readme.read_text(encoding="utf-8").split())
