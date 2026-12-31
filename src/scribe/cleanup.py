@@ -1082,7 +1082,7 @@ def verify_numbers(
     diffs = [_number_diff(*zeroed, glossary=entries)]
     if zeroed != [before, after]:
         diffs.append(_number_diff(before, after, glossary=entries))
-    return min(diffs, key=lambda diff: len(diff.missing + diff.reduced + diff.added))
+    return min(diffs, key=lambda diff: diff[0])[1]
 
 
 def _tie(digits: str, number: _Number, *, hyphen: bool = False) -> re.Match[str] | None:
@@ -1562,7 +1562,12 @@ def _join_sizes(kept: str, said: str) -> str:
     return "".join(chars)
 
 
-def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> NumberDiff:
+def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> tuple[int, NumberDiff]:
+    """How many entries the two texts differ by with each repeat counted once, and the diff.
+
+    The copies a repeat hides are in the diff only. In the count they would favor the reading
+    of an amount that hides more of them.
+    """
     said, kept = _marked_values(before), _marked_values(after)
     turns, pieces = (len(_PARAGRAPH_BREAK.findall(text)) for text in (said, kept))
     spoken_next, kept_next = (
@@ -1582,7 +1587,12 @@ def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> Numb
     # false starts and writes none, so a value new with none folded is new. It drops
     # stutters too, so a spoken repeat covers two copies apart only when a hyphen ties it.
     lost = _surplus(said, kept, false_starts=True) & _surplus(said, kept, false_starts=False)
-    new = _surplus(kept, said, false_starts=False, twice=_HYPHEN_MEASURE.match)
+    new = Counter(_value_tokens(kept, false_starts=False)) & _surplus(
+        kept, said, false_starts=False, twice=_HYPHEN_MEASURE.match
+    )
+    entries = new.total() + sum(
+        1 if token in written else times for token, times in spoken.items() if token in lost
+    )
     # A repeat counted once hides a value changed to the one beside it. Cleanup writes no
     # stutter, so each copy it has over what was said is new. Where both texts have as many
     # numbers, it removed none either, so each copy it has fewer is lost.
@@ -1591,8 +1601,8 @@ def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> Numb
     )
     if said_each.total() == kept_each.total():
         lost |= said_each - kept_each
-    surplus = (Counter(_value_tokens(kept, false_starts=False)) & new) | (kept_each - said_each)
-    return NumberDiff(
+    surplus = new | (kept_each - said_each)
+    return entries, NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],
         added=list((kept_each & surplus).elements()),

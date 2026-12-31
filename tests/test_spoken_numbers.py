@@ -387,6 +387,17 @@ def test_readme_says_a_number_changed_beside_a_repeat_is_listed() -> None:
     ) in text
 
 
+def test_an_amount_with_no_zero_changed_beside_itself_still_drifts() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("They were $.50, $.50 and $1.", "They were $.50, 50 and $1."): ([], ["$0.5"], ["50"]),
+        ("They were $.50, $.50 and 50.", "They were $.50, 50 and 50."): ([], ["$0.5"], ["50"]),
+        ("It was fifty cents, $.50.", "It was 50, fifty cents."): (["$0.5"], [], ["50"]),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+    assert all(diff.drifted for diff in diffs.values())
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [
