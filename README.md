@@ -76,7 +76,9 @@ apart ("AT&T" against "A T and T") can still be a spot. Beside another "and",
 so can a name with a hyphen ("R&D-heavy" against "R and D heavy") and any the
 other transcript does not have as exactly the same words, such as with a
 filler inside it ("R&D" against "R uh and D") or its letters apart ("PG&E"
-against "P G and E").
+against "P G and E"). "Mr.", "Dr." and "vs.", with or without the point,
+against "mister", "doctor" and "versus" make no spot either; all in capitals
+they are other words ("VS Code" against "versus code").
 
 Unless `--no-pick` is given, `transcribe` then runs that pick itself, on its
 filled words against Parakeet's (`--pick-model`, default opus, and
