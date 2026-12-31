@@ -401,6 +401,13 @@ The number check reads "half a percent", "half of a percent" and "half percent"
 ("per cent" too) as 0.5 percent, so "0.5%" written for one is no difference.
 A "half percent" after a number and "and", as in "one and half percent",
 belongs to that number and is not read.
+After a number and "and", "one half" reads as "a half" does, so "2.5" written for
+"two and one half" is no difference.
+With a comma or no number right before that "and", "one half percent" is 0.5 percent.
+The day of a date takes no "one half": "on May 5 and one half of it" holds a 5.
+A number in words that ends in "hundred", "thousand" or a larger such word takes that
+"one" itself: "two hundred and one half percent" reads as 201 and 0.5 percent, so
+"200.5%" written for it is a difference.
 An ordinal from 1st to 99th that one side has in words and the other in digits,
 as "tenth" and "10th" or "October tenth" and "October 10", is no difference.
 A number after a month that has no suffix and does not end its phrase is such an
