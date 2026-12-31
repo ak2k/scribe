@@ -199,6 +199,20 @@ def test_a_matched_name_with_an_ampersand_is_not_written_out() -> None:
             assert (said, *found) == (said, 1, 1)
 
 
+def test_each_short_form_in_one_hyphenated_word_is_read_by_its_own_letters() -> None:
+    # Only the copy beside the "versus" said decides whether that word is a repeat.
+    for name, spots in (("VS-vs.", 0), ("vs.-VS", 1), ("VS-VS", 1), ("V&S-vs.", 0), ("vs.-V&S", 1)):
+        one = _said("so", name, "versus", "every", "day", "now", "today")
+        other = _said("so", name, "everyday", "now", "today")
+        found = len(find_spots(one, other)), len(find_spots(other, one))
+        assert (name, *found) == (name, spots, spots)
+    # A name one side writes apart takes a step for each of its words.
+    one = _said("so", "V&S-vs.", "versus", "every", "day", "now", "today")
+    other = _said("so", "V", "and", "S", "vs.", "everyday", "now", "today")
+    assert not find_spots(one, other)
+    assert not find_spots(other, one)
+
+
 def test_the_docs_name_the_short_forms_that_make_no_spot() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     assert (

@@ -836,33 +836,50 @@ class _Alignment:
     ) -> tuple[list[str], list[str]]:
         """Return the matched tokens among the CONTEXT_TOKENS steps before and after a span.
 
-        `said` and `heard` are the words as read, for `_cased`.
+        `said` and `heard` are the words as read, for `_long_at`.
         """
+        sides = (
+            (self.transcript, self.transcript_extents, said),
+            (self.reference, self.reference_extents, heard),
+        )
 
         def near(first: int, last: int) -> list[str]:
-            steps = slice(first, last)
-            sides = self.transcript[steps], self.reference[steps]
             return [
-                _cased(token, said[one].text, heard[other].text)
-                for token, one, other in zip(self.matched[steps], *sides, strict=True)
-                if token is not None and one is not None and other is not None
+                _cased(token, *(_long_at(step, *side) for side in sides))
+                for step, token in enumerate(self.matched[first:last], first)
+                if token is not None
             ]
 
         return near(max(0, start - CONTEXT_TOKENS), start), near(stop, stop + CONTEXT_TOKENS)
 
 
-def _cased(token: str, *words: str) -> str:
-    """Return `token`, a matched one of `words`, in capitals if it is no short form in one of them.
+def _cased(token: str, *long: str | None) -> str:
+    """Return `token`, a matched one, in capitals if one of `long` is not `token` written out.
 
-    Tokens are in lower case, so a "vs" can be the "VS" of "VS Code"; written out it would fold a
-    "versus" said beside it. Any token but "mr", "dr" and "vs" stays as it is.
+    `long` is what `_long_at` gives for each side. Tokens are in lower case, so a "vs" can be the
+    "VS" of "VS Code"; written out it would fold a "versus" said beside it.
     """
-    # Once a word's short forms are taken out, a token still there was written another way. Its "&"
-    # can be aligned as written ("V&S" is the one token "vs") or as " and ".
-    left = [_SHORT_FORM.sub(" ", word) for word in words]
-    left += [_AMPERSAND.sub(" and ", text) for text in left]
-    capital = _SHORT_FORM.search(token) and any(token in norm_tokens(text) for text in left)
-    return token.upper() if capital else token
+    written = _SHORT_FORM.sub(_long_form, token)
+    return token if all(each == written for each in long) else token.upper()
+
+
+def _long_at(
+    step: int,
+    side: Sequence[int | None],
+    extents: dict[int, tuple[int, int]],
+    words: Sequence[Word],
+) -> str | None:
+    """Return the token `side` takes at `step`, with the short forms of its word written out."""
+    word = side[step]
+    if word is None:
+        return None
+    first, last = extents[word]
+    text = _SHORT_FORM.sub(_long_form, words[word].text)
+    tokens = norm_tokens(text)
+    # A name aligned as written apart takes a step for each of its words ("R", "and", "D").
+    if len(tokens) != side[first:last].count(word):
+        tokens = norm_tokens(_AMPERSAND.sub(" and ", text))
+    return tokens[side[first:step].count(word)]
 
 
 def _extents(side: Sequence[int | None]) -> dict[int, tuple[int, int]]:
