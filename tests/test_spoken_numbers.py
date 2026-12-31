@@ -440,6 +440,14 @@ def test_cents_written_as_an_amount_beside_a_repeat_are_no_change() -> None:
     ) in " ".join(_README.read_text(encoding="utf-8").split())
 
 
+def test_a_number_after_an_ellipsis_is_no_number_of_cents() -> None:
+    changed = verify_numbers("We had 50, then...50, $0.50.", "We had 50, then $0.50, $0.50.")
+    assert (changed.missing, changed.reduced, changed.added) == ([], ["50"], ["$0.5"])
+    # The 50 of a "$ .50" is one, so it does not hide the $0.50 changed to 50.
+    changed = verify_numbers("It was $0.50, $0.50, $ .50.", "It was $0.50, 50, fifty cents.")
+    assert (changed.missing, changed.reduced, changed.added) == ([], ["$0.5"], ["50"])
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [

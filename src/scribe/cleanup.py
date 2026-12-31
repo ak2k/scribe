@@ -355,6 +355,8 @@ _BARE_POINT = re.compile(
 _NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
 # What follows a number of cents below a hundred, which can be written as "$0.50".
 _CENTS = re.compile(rf"(?<!\d\d\d){_SCALE_JOIN}?(?:cents?\b|pence\b|¢)", re.IGNORECASE)
+# The number of cents in an amount with no zero ("$.50").
+_CENTS_ALONE = re.compile(r"(?:(?<=[$€£]\.)|(?<=[$€£] \.))\d")
 _MULTIPLIERS = {
     "hundred": 100,
     "k": 1_000,
@@ -1574,7 +1576,7 @@ def _pair_cents(said: str, kept: str, fewer: Counter[str], more: Counter[str]) -
     for text, step in ((said, 1), (kept, -1)):
         for number in _numbers(text):
             # A "$.50" with no zero is read as a 50, which is one of cents too.
-            if _CENTS.match(text, number.end) or text.endswith(".", 0, number.start):
+            if _CENTS.match(text, number.end) or _CENTS_ALONE.match(text, number.start):
                 cents.add(number.value)
             else:
                 others[number.value] += step
