@@ -30,15 +30,18 @@ MERGE_STAMP_LINE = re.compile(rb"(?m)^<!-- scribe merge sha256:([0-9a-f]{64}) --
 
 
 def hms(seconds: float) -> str:
-    """Format `seconds` as HH:MM:SS, the fraction dropped; hours are never cut to two digits."""
-    whole = int(seconds)
+    """Format `seconds` as HH:MM:SS, the fraction dropped; hours are never cut to two digits.
+
+    A time below 0 is written as 0.
+    """
+    whole = max(0, int(seconds))
     hours, rest = divmod(whole, _SECONDS_PER_HOUR)
     minutes, secs = divmod(rest, _SECONDS_PER_MINUTE)
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
 def _stamp(seconds: float, separator: str) -> str:
-    total_ms = round(seconds * _MS_PER_SECOND)
+    total_ms = max(0, round(seconds * _MS_PER_SECOND))
     hours, rest = divmod(total_ms, _MS_PER_HOUR)
     minutes, rest = divmod(rest, _MS_PER_MINUTE)
     secs, millis = divmod(rest, _MS_PER_SECOND)
@@ -111,10 +114,12 @@ def _split(speaker: str, words: Sequence[Word], max_seconds: float, max_chars: i
 
 
 def _shown(cue: Turn) -> Turn:
-    """`cue`, its end moved past its start where the two have no millisecond between them."""
-    if round(cue.end * _MS_PER_SECOND) > round(cue.start * _MS_PER_SECOND):
-        return cue
-    return cue.model_copy(update={"end": cue.start + _UNTIMED_CUE_SECONDS})
+    """`cue` from 0 at the earliest, its end past its start by a millisecond at the least."""
+    start = max(cue.start, 0.0)
+    end = cue.end
+    if round(end * _MS_PER_SECOND) <= round(start * _MS_PER_SECOND):
+        end = start + _UNTIMED_CUE_SECONDS
+    return cue.model_copy(update={"start": start, "end": end})
 
 
 def _own_words(transcript: Transcript) -> list[list[Word]] | None:
@@ -158,9 +163,10 @@ def build_cues(
         only that turn's own words, so every word is in one cue under the
         speaker markdown shows it under. Where the turns are not the words cut
         in order (a turns-only transcript has no word timings), each turn is
-        one unsplit cue. Every cue ends after it starts: one whose end is at or
-        before its start, to the millisecond, ends one second after its start,
-        even where that overlaps the next cue.
+        one unsplit cue. A cue's start below 0 is moved to 0 first. Every cue
+        then ends after it starts: one whose end is at or before its start, to
+        the millisecond, ends one second after its start, even where that
+        overlaps the next cue.
 
     """
     owned = _own_words(transcript)
