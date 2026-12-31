@@ -96,3 +96,18 @@ def test_one_half_percent_with_no_number_to_take_it_is_an_amount_of_its_own() ->
     assert (
         'With a comma or no number right before that "and", "one half percent" is 0.5 percent.'
     ) in " ".join(readme.read_text(encoding="utf-8").split())
+
+
+def test_a_one_before_and_one_half_counts_only_where_the_half_folds_into_it() -> None:
+    for before, after in (
+        ("We closed on May one and one half percent was due.", "on May one and 0.5% was due."),
+        ("I like this one and one half a percent agree.", "I like this one and 0.5% agree."),
+        ("I like this one and one half of a percent agree.", "I like this one and 0.5% agree."),
+        ("I like this one and one half a million agree.", "I like this one and 500,000 agree."),
+        ("See x.one and one half percent.", "See x.one and 0.5%."),
+    ):
+        diff = verify_numbers(before, after)
+        assert (before, diff.missing, diff.added) == (before, [], [])
+    assert digitize("on May one and one half percent") == "on May one and one 0.5 percent"
+    assert digitize("by May one and one half percent") == "by May 1.5 percent"
+    assert digitize("minus one and one half percent") == "minus 1.5 percent"

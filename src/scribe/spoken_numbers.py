@@ -828,6 +828,24 @@ def _folds_half(
     return _AND_A_HALF.match(rewritten, start) is not None
 
 
+def _takes_and_half(
+    text: str, words: list[_Word], end: int, found: list[tuple[int, int, str]], dates: set[int]
+) -> bool:
+    """Whether "and a half" or "and one half" follows the number that ends `found` at `end`.
+
+    "and one half" does only where the half folds into that number: the "half" of "one half
+    a million", or of a percent after the day of a date, is part of another amount.
+    """
+    if not _before_and_a_half(words, end) or words[end + 1].text != "one":
+        return _before_and_a_half(words, end)
+    half = end + 2
+    return (
+        _folds_half(text, words, half + 1, end, found, after_number=False)
+        and _half_of_scale(words, half) is None
+        and _half_percent(text, words, half, end, found, dates) is None
+    )
+
+
 def _is_dashless(text: str, words: list[_Word], index: int) -> bool:
     """Whether blanks or one unspaced hyphen join the word at `index` to the one before it."""
     return _DASHLESS_JOIN.fullmatch(text, words[index - 1].end, words[index].start) is not None
@@ -928,7 +946,8 @@ def _replacements(
         # still count. Before a percent or dollar word it is an amount, unless it
         # may be a tenth ("the breaking point one dollar").
         signed = index > 0 and words[index - 1].text in _SIGNS
-        halved = _before_and_a_half(words, value_end)
+        read = (words[index].start, words[value_end - 1].end, str(value))
+        halved = _takes_and_half(text, words, value_end, [*found, read], dates)
         counted = fraction or signed or halved
         lone_one = value == 1 and value_end == index + 1 and not counted
         if lone_one and _is_one_unit(text, words, value_end):
