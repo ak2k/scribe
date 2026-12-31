@@ -187,6 +187,18 @@ def test_a_short_form_repeated_across_a_spots_edge_is_no_spot() -> None:
     assert found == cases
 
 
+def test_a_matched_name_with_an_ampersand_is_not_written_out() -> None:
+    # "V&S" is one token, "vs", and no "versus" that the one said beside it repeats.
+    for name, word in (("V&S", "versus"), ("D&R", "doctor"), ("m&r", "mister")):
+        for said, heard in (
+            (f"{name} {word} every day", f"{name} everyday"),
+            (f"every day {word} {name}", f"everyday {name}"),
+        ):
+            one, other = (_said("so", *text.split(), "now", "today") for text in (said, heard))
+            found = len(find_spots(one, other)), len(find_spots(other, one))
+            assert (said, *found) == (said, 1, 1)
+
+
 def test_the_docs_name_the_short_forms_that_make_no_spot() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     assert (

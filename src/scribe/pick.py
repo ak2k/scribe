@@ -857,8 +857,10 @@ def _cased(token: str, *words: str) -> str:
     Tokens are in lower case, so a "vs" can be the "VS" of "VS Code"; written out it would fold a
     "versus" said beside it. Any token but "mr", "dr" and "vs" stays as it is.
     """
-    # Once a word's short forms are taken out, a token still there was written another way.
-    left = (_SHORT_FORM.sub(" ", _AMPERSAND.sub(" and ", word)) for word in words)
+    # Once a word's short forms are taken out, a token still there was written another way. Its "&"
+    # can be aligned as written ("V&S" is the one token "vs") or as " and ".
+    left = [_SHORT_FORM.sub(" ", word) for word in words]
+    left += [_AMPERSAND.sub(" and ", text) for text in left]
     capital = _SHORT_FORM.search(token) and any(token in norm_tokens(text) for text in left)
     return token.upper() if capital else token
 
