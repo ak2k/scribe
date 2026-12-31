@@ -728,6 +728,23 @@ def test_an_unsaid_half_percent_is_added_whatever_else_cleanup_does_to_a_half() 
     assert found == cases
 
 
+def test_a_half_in_digits_is_added_beside_a_half_percent_that_cleanup_moves_to_a_new_line() -> None:
+    said = "We quoted two\n\nand half percent for renewals"
+    digits = "We quoted two.\n\nAnd 0.5% for renewals"
+    cases = [
+        (
+            f"{said}\n\nAnd half a percent for new accounts",
+            f"{digits}.\n\nAnd a half percent for new accounts.",
+        ),
+        (
+            f"{said}\n\nOne for loans and half percent for new accounts",
+            f"{digits}.\n\nOne for loans\n\nand half percent for new accounts.",
+        ),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
 def test_a_half_percent_after_a_sentence_or_a_pause_is_an_amount() -> None:
     forms = ("half percent", "a half percent", "half a percent", "0.5%")
     found = [
