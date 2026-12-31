@@ -675,6 +675,28 @@ def test_a_number_and_a_half_percent_after_a_month_is_one_amount() -> None:
         assert digitize(f"{lead} May 2 and half percent") == f"{lead} May 2 and half percent"
 
 
+def test_a_dash_between_half_and_percent_parts_the_two() -> None:
+    first = "That was the first half"
+    pairs = [
+        (f"{first} - percent changes come next.", f"{first}. Percent changes come next."),
+        (f"{first} -percent changes come next.", f"{first}. Percent changes come next."),
+        (f"{first} - per cent changes come next.", f"{first}. Per cent changes come next."),
+        (f"{first} - a percent change comes next.", f"{first}. A percent change comes next."),
+        ("They took half of a - percent signs aside", "They took half of a, percent signs aside"),
+        ("They gave half per - cent coins only", "They gave half per, cent coins only"),
+    ]
+    found = [
+        (before, diff.missing, diff.added)
+        for before, after in pairs
+        for diff in [verify_numbers(before, after)]
+        if diff.drifted
+    ]
+    assert found == []
+    # An unspaced hyphen joins them.
+    for said in ("half-percent", "half-a-percent", "half a per-cent", "half  of  a  percent"):
+        assert verify_numbers(f"a {said} rise", "a 0.5% rise").drifted is False, said
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),

@@ -567,7 +567,11 @@ def _half_percent(
         end += 1
     if (bare or half > index) and _is_half_of_count(text, words, half, last_end, found, dates):
         return None
-    if _at(words, end) != "percent" and (_at(words, end), _at(words, end + 1)) != ("per", "cent"):
+    last = end if _at(words, end) == "percent" else end + 1
+    if last > end and (_at(words, end), _at(words, last)) != ("per", "cent"):
+        return None
+    # A dash parts them: "the first half - percent changes come next".
+    if not all(_is_dashless(text, words, joined) for joined in range(half + 1, last + 1)):
         return None
     return "0.5", end
 
@@ -930,7 +934,8 @@ def digitize(text: str) -> str:
     "and" with no article after it. With no count it is 0.5 ("one percent and half
     percent" becomes "1 percent and 0.5 percent"). An article before a "half" that is
     0.5 goes with it, unless such a count comes first ("minus a half percent" becomes
-    "minus 0.5 percent").
+    "minus 0.5 percent"). A dash between "half" and the percent word leaves both as
+    they are.
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
