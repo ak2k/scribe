@@ -1228,7 +1228,10 @@ def test_the_voices_step_leaves_exit_0_in_a_process_whose_stderr_is_gone(
 
 
 def end_fifo_reads(fifo: Path, worker: threading.Thread) -> None:
-    """Give each read `worker` waits for on `fifo` an end of file, until it ends or for 60 s."""
+    """Give each read `worker` waits for on `fifo` an end of file, so that the run can end.
+
+    The FIFO is replaced after 60 s, and the run then has 60 s more.
+    """
     for _ in range(600):
         if not worker.is_alive():
             return
@@ -1236,6 +1239,14 @@ def end_fifo_reads(fifo: Path, worker: threading.Thread) -> None:
         with contextlib.suppress(OSError):
             os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
         worker.join(timeout=0.1)
+    # A read that comes later finds an empty file; the close ends one that waits by now.
+    empty = fifo.with_name("empty")
+    empty.touch()
+    with contextlib.suppress(FileNotFoundError):
+        writer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+        empty.replace(fifo)
+        os.close(writer)
+    worker.join(timeout=60)
 
 
 def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(

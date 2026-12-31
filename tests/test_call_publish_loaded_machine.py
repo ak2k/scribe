@@ -172,9 +172,8 @@ FIFO_TESTS: dict[str, Check] = {
 }
 
 
-def read_fifo_twice(directory: Path) -> None:
-    """Read the FIFO under `directory` as a command that takes it for a file does."""
-    (fifo,) = (path for path in directory.rglob("*") if path.is_fifo())
+def read_twice(fifo: Path) -> None:
+    """Read `fifo` as a command that takes it for a file does."""
     fifo.read_bytes()
     fifo.read_bytes()
 
@@ -189,7 +188,8 @@ def left_running(
     threads: list[SlowThread] = []
 
     def thread(*, target: Callable[[], object], daemon: bool) -> SlowThread:
-        run = partial(read_fifo_twice, directory) if reads else target
+        (fifo,) = (path for path in directory.rglob("*") if path.is_fifo())
+        run = partial(read_twice, fifo) if reads else target
         threads.append(SlowThread(target=run, daemon=daemon))
         return threads[-1]
 
@@ -227,3 +227,17 @@ def test_a_run_that_reads_its_fifo_after_its_limit_ends_with_its_fifo_test(
     monkeypatch.setitem(globals(), "HANG_SECONDS", 1)
 
     assert [n for n in FIFO_TESTS if left_running(n, tmp_path / n, monkeypatch, reads=True)] == []
+
+
+def test_a_run_that_reads_its_fifo_as_the_clean_up_ends_has_ended_with_its_fifo_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left: list[tuple[float, str]] = []
+    # The clean-up loop opens the FIFO last at 119.8 s and 119.9 s of join time, then replaces it.
+    for seconds in (119.85, 119.95, 150):
+        monkeypatch.setitem(globals(), "RUN_SECONDS", seconds)
+        for name in FIFO_TESTS:
+            if left_running(name, tmp_path / f"{name} {seconds}", monkeypatch, reads=True):
+                left.append((seconds, name))
+
+    assert left == []
