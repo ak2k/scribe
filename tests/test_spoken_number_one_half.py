@@ -41,3 +41,30 @@ def test_a_number_and_one_half_is_checked_with_its_half() -> None:
         'After a number and "and", "one half" reads as "a half" does, so "2.5" written '
         'for "two and one half" is no difference.'
     ) in " ".join(readme.read_text(encoding="utf-8").split())
+
+
+def test_the_docs_say_a_spoken_hundred_takes_the_one_before_half() -> None:
+    rows = [
+        ("two hundred and one half percent", "201 0.5 percent"),
+        ("nineteen hundred and one half percent", "1901 0.5 percent"),
+        ("a thousand and one half percent", "1001 0.5 percent"),
+        ("two million and one half percent", "2000001 0.5 percent"),
+        # In digits, or not ending in such a word, the number leaves the "one" to its half.
+        ("200 and one half percent", "200.5 percent"),
+        ("two hundred five and one half percent", "205.5 percent"),
+    ]
+    assert [(text, digitize(text)) for text, _ in rows] == rows
+    diff = verify_numbers("up two hundred and one half percent", "up 200.5%")
+    assert (diff.missing, diff.added) == (["201", "0.5%"], ["200.5%"])
+
+    doc = " ".join((digitize.__doc__ or "").split())
+    assert (
+        'A number in words that ends in "hundred" or a larger scale word takes that "one" '
+        'itself ("two hundred and one half percent" becomes "201 0.5 percent").'
+    ) in doc
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    assert (
+        'A number in words that ends in "hundred", "thousand" or a larger such word takes '
+        'that "one" itself: "two hundred and one half percent" reads as 201 and 0.5 percent, '
+        'so "200.5%" written for it is a difference.'
+    ) in " ".join(readme.read_text(encoding="utf-8").split())

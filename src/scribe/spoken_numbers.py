@@ -961,6 +961,8 @@ def digitize(text: str) -> str:
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5"). "one half" reads
     there as "a half" does ("two and one half" becomes "2.5").
+    A number in words that ends in "hundred" or a larger scale word takes that "one"
+    itself ("two hundred and one half percent" becomes "201 0.5 percent").
     "point" and its digit words right before "percent", "million", "billion" or
     "trillion" are a decimal below one ("point five percent" becomes "0.5
     percent"), unless a determiner such as "a", "the" or "this" comes right
