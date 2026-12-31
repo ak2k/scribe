@@ -317,13 +317,11 @@ _AND = rf"(?i:and)(?:{_JOIN.pattern})"
 _BARE_HALF_PERCENT = rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of)"
 _AND_HALF_PERCENT = rf"{_AND}(?:(?i:a)(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
 # What may stand between a count and the "and" of its half. Cleanup adds and drops a comma
-# there. Before a bare "half" it can also be a pause or a line break, with the period of a
-# turn that ends there: cleanup parts a long turn with one. "A half percent" after such a
-# break opens a sentence of its own.
+# there, and parts a long turn with a line break. A half after a period or a pause is an
+# amount of its own, and so is "a half percent" after a line break with no comma.
 _TO_HALF = re.compile(
     rf"(?:{_JOIN.pattern}|,\s*+)(?={_AND_HALF_PERCENT})"
-    rf"|(?:(?:{_BLANK}|[-,;:\u2013\u2014\u2026]|\.{{2,}})++"
-    rf"|(?:[^\S\n]|[-{PUNCTUATION}])*+\n[-\s{PUNCTUATION}]*+)(?={_AND}{_BARE_HALF_PERCENT})"
+    rf"|\s*+(?:{_HYPHEN.pattern}\s*+)?(?={_AND}{_BARE_HALF_PERCENT})"
 )
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
 # that opens with "and", since the count may be cut off there.
@@ -930,8 +928,8 @@ def digitize(text: str) -> str:
     Its count is a quantifier, a dozen or a number below 1,000, no price or day of a
     month, right before that "and" or a comma before it, or was cut off where the
     "and" opens the text. After a month "one and a half percent" is 1.5 percent unless
-    "on" comes before the month. A pause or a line break may also part the count from an
-    "and" with no article after it. With no count it is 0.5 ("one percent and half
+    "on" comes before the month. A line break may also part the count from an "and"
+    with no article after it. With no count it is 0.5 ("one percent and half
     percent" becomes "1 percent and 0.5 percent"). An article before a "half" that is
     0.5 goes with it, unless such a count comes first ("minus a half percent" becomes
     "minus 0.5 percent"). A dash between "half" and the percent word leaves both as

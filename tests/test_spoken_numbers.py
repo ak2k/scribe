@@ -594,6 +594,7 @@ def test_a_long_turn_cut_before_and_half_percent_reads_as_it_did_whole() -> None
         "The rate rose a couple and half percent",
         "The rate rose by one, and half percent",
         "The rate rose by one, and a half percent",
+        "The rate rose by two - and half percent",
         "The bill of May 5 and half percent",
         "He has thoughts on inflation and half percent",
     ):
@@ -609,18 +610,13 @@ def test_a_long_turn_cut_before_and_half_percent_reads_as_it_did_whole() -> None
 
 def test_a_break_before_and_half_percent_is_read_with_the_count_before_it() -> None:
     cases: list[tuple[str, str, list[str], list[str]]] = [
-        # A turn's last period, a pause and a line break come and go in cleanup.
-        ("up two\n\nand half percent", "Up two.\n\nAnd half percent.", [], []),
-        ("up two\nand half percent", "up two and half percent", [], []),
-        ("up 2 - and half percent", "up 2 \u2014 and half percent", [], []),
-        ("up two... and half percent", "up two and half percent", [], []),
+        ("up two\n\nand half percent", "up two and half percent", [], []),
+        ("up 2\nand half percent", "up two and half percent", [], []),
         # With no count before the break the half is an amount.
         ("on inflation\n\nand half percent", "On inflation.\n\nAnd 0.5%.", [], []),
         ("up 2%\n\nand half percent", "Up 2%.\n\nAnd 0.5%.", [], []),
         ("up one percent\n\nand half percent", "Up 1%.\n\nAnd 0.5%.", [], []),
-        # So it is where a new sentence says "a half percent".
-        ("We hired two. And half percent", "We hired two. And 0.5%", [], []),
-        ("We hired two.\n\nAnd a half percent", "We hired two.\n\nAnd a 0.5%", [], []),
+        ("We hired two\n\nand a half percent", "We hired two.\n\nAnd a 0.5%", [], []),
     ]
     found = [
         (before, after, diff.missing, diff.added)
@@ -628,6 +624,20 @@ def test_a_break_before_and_half_percent_is_read_with_the_count_before_it() -> N
         for diff in [verify_numbers(before, after)]
     ]
     assert found == cases
+
+
+def test_a_half_percent_after_a_sentence_or_a_pause_is_an_amount() -> None:
+    forms = ("half percent", "a half percent", "half a percent", "0.5%")
+    found = [
+        (f"{count}{gap}And {said}", cleaned, diff.missing, diff.added)
+        for count in ("two", "2", "a couple")
+        for gap in (". ", ".\n\n", "?\n\n", " \u2014 ", "... ", "; ")
+        for said in forms
+        for cleaned in forms
+        for diff in [verify_numbers(f"{count}{gap}And {said}", f"{count}{gap}And {cleaned}")]
+        if diff.drifted
+    ]
+    assert found == []
 
 
 def test_a_price_is_no_count_of_a_half_percent_whatever_blanks_it_holds() -> None:
