@@ -395,6 +395,10 @@ warning; alone it does not change the exit code, but beside a number cleanup
 added it reads as a changed number and exits 3. A number cleanup added with
 none missing or reduced (as "about half" cleaned to "about 50%") also exits 3,
 with a `new after cleanup` warning.
+The number check reads "half a percent", "half of a percent" and "half percent"
+("per cent" too) as 0.5 percent, so "0.5%" written for one is no difference.
+A "half percent" after a number and "and", as in "one and half percent",
+belongs to that number and is not read.
 An ordinal from 1st to 99th that one side has in words and the other in digits,
 as "tenth" and "10th" or "October tenth" and "October 10", is no difference.
 A number after a month that has no suffix and does not end its phrase is such an
