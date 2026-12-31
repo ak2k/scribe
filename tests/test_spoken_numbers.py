@@ -398,6 +398,17 @@ def test_an_amount_with_no_zero_changed_beside_itself_still_drifts() -> None:
     assert all(diff.drifted for diff in diffs.values())
 
 
+def test_readme_says_a_false_start_is_not_listed_as_lost() -> None:
+    text = " ".join(_README.read_text(encoding="utf-8").split())
+
+    assert (
+        'listed too. The exception is a false start of the number said next, as the "86" in '
+        '"86, 86,400": it is no number of its own, so it is not listed when it is gone.'
+    ) in text
+    diff = verify_numbers("We had 86, 86,400.", "We had 86,400, 86,400.")
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], ["86400"])
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [

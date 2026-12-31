@@ -414,6 +414,8 @@ A count right before an equal ordinal, as in "3 3rd-party loans", is no stutter 
 A number that the cleaned text has more often than the input, each repeat counted, is
 listed as added. Where both texts have equally many numbers, no stutter is taken as
 removed, and a number that the cleaned text has less often is listed too.
+The exception is a false start of the number said next, as the "86" in "86, 86,400": it is
+no number of its own, so it is not listed when it is gone.
 The measures the check knows are day, week, month, year, page, mile and foot: in "ten
 ten-minute calls" the repeat still counts once.
 A sentence end that cleanup puts between a count and its equal size adds no number
