@@ -218,3 +218,12 @@ def test_a_call_sweep_run_that_reads_its_receipt_fifo_twice_ends_with_the_sweep_
     monkeypatch.setitem(globals(), "HANG_SECONDS", 1)
 
     assert not left_running("call-sweep receipt", tmp_path / "run", monkeypatch, reads=True)
+
+
+def test_a_run_that_reads_its_fifo_after_its_limit_ends_with_its_fifo_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(globals(), "RUN_SECONDS", 90)
+    monkeypatch.setitem(globals(), "HANG_SECONDS", 1)
+
+    assert [n for n in FIFO_TESTS if left_running(n, tmp_path / n, monkeypatch, reads=True)] == []

@@ -1258,11 +1258,8 @@ def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(
     runner.start()
     runner.join(timeout=60)
     waited = runner.is_alive()
-    if waited:
-        # A writer that comes and goes ends the read, so the run returns and restores stderr.
-        with contextlib.suppress(OSError):
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-        runner.join(timeout=60)
+    # The run restores stderr when it ends.
+    end_fifo_reads(fifo, runner)
 
     assert not waited, "call-finish waited for a writer on its turns FIFO"
     assert results[0].exit_code == 0, results[0].output
