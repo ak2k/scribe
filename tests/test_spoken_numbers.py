@@ -630,6 +630,26 @@ def test_a_break_before_and_half_percent_is_read_with_the_count_before_it() -> N
     assert found == cases
 
 
+def test_a_price_is_no_count_of_a_half_percent_whatever_blanks_it_holds() -> None:
+    blanks = ("", " ", "  ", "\t ", "\u00a0 ", " " * 9)
+    fees = [f"{sign}{gap}5" for sign in "$\u20ac\u00a3" for gap in blanks]
+    fees += [f"${gap}five" for gap in blanks[1:]]
+    found = [
+        (fee, form, diff.missing, diff.added)
+        for fee in fees
+        for form in ("half percent", "a half percent", "half a percent", "0.5%")
+        for diff in [verify_numbers(f"A fee of {fee} and {form}", f"A fee of {fee} and 0.5%")]
+        if diff.drifted
+    ]
+    assert found == []
+    # So a lost percentage is reported beside each of them.
+    for fee in fees:
+        assert verify_numbers(f"A fee of {fee} and half percent", f"A fee of {fee}").missing == [
+            "0.5%"
+        ], fee
+    assert digitize("a fee of $  one and half percent") == "a fee of $  one and 0.5 percent"
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),

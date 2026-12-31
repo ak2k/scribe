@@ -326,10 +326,10 @@ _TO_HALF = re.compile(
     rf"|(?:[^\S\n]|[-{PUNCTUATION}])*+\n[-\s{PUNCTUATION}]*+)(?={_AND}{_BARE_HALF_PERCENT})"
 )
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
-# that opens with "and", since the count may be cut off there. "$5" counts no percents.
+# that opens with "and", since the count may be cut off there.
 _WRITTEN_BEFORE_HALF = re.compile(
     rf"\A[\W_]*(?={_AND_HALF_PERCENT})"
-    rf"|(?<![^\W_])(?<![.,:$€£])(?<![$€£]{_BLANK})\d{{1,3}}(?:{_TO_HALF.pattern})"
+    rf"|(?<![^\W_])(?<![.,:])\d{{1,3}}(?:{_TO_HALF.pattern})"
 )
 _DATE_BEFORE_HALF = re.compile(rf"(?i:{_MONTH_DAY})(?:{_TO_HALF.pattern})")
 
@@ -496,17 +496,29 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
     return None if scale is None else (str(scale // 2), index + 3)
 
 
-def _ends_in_count(words: list[_Word], end: int, found: list[tuple[int, int, str]]) -> bool:
-    """Whether the word before `end` ends a count below 1,000 or a quantifier."""
+def _is_price(text: str, start: int) -> bool:
+    """Whether a currency sign stands before the number at `start`, across any blanks."""
+    while start > 0 and text[start - 1].isspace():
+        start -= 1
+    return start > 0 and text[start - 1] in "$€£"
+
+
+def _ends_in_count(
+    text: str, words: list[_Word], end: int, found: list[tuple[int, int, str]]
+) -> bool:
+    """Whether the word before `end` ends a count below 1,000 or a quantifier, and no price."""
     last = words[end - 1]
     if found and found[-1][1] == last.end:
-        digits = found[-1][2]
-        return digits.isdecimal() and int(digits) < _SCALES["thousand"]
+        start, _, digits = found[-1]
+        counts = digits.isdecimal() and int(digits) < _SCALES["thousand"]
+        return counts and not _is_price(text, start)
     # `found` leaves out a lone "one" and a "hundred" after a quantifier.
-    return last.text in _QUANTIFIERS | _SIZES | {"dozen"}
+    counts = last.text in _QUANTIFIERS | _SIZES | {"dozen"}
+    return counts and not _is_price(text, last.start)
 
 
 def _is_half_of_count(
+    text: str,
     words: list[_Word],
     index: int,
     last_end: int,
@@ -523,10 +535,11 @@ def _is_half_of_count(
     end = index - 1 if lead[-1] == "and" else index - 2
     if words[end].start in dates:
         return False
-    return last_end == 0 if end == 0 else _ends_in_count(words, end, found)
+    return last_end == 0 if end == 0 else _ends_in_count(text, words, end, found)
 
 
 def _half_percent(
+    text: str,
     words: list[_Word],
     index: int,
     last_end: int,
@@ -547,7 +560,7 @@ def _half_percent(
     bare = _at(words, end) not in _ARTICLES
     if not bare:
         end += 1
-    if (bare or half > index) and _is_half_of_count(words, half, last_end, found, dates):
+    if (bare or half > index) and _is_half_of_count(text, words, half, last_end, found, dates):
         return None
     if _at(words, end) != "percent" and (_at(words, end), _at(words, end + 1)) != ("per", "cent"):
         return None
@@ -836,7 +849,7 @@ def _replacements(
         amount = (
             _basis_points(words, index)
             or _half_of_scale(words, index)
-            or _half_percent(words, index, last_end, found, dates)
+            or _half_percent(text, words, index, last_end, found, dates)
             or _bare_decimal(text, words, index)
         )
         if amount is not None:
@@ -977,8 +990,10 @@ def digitize(text: str) -> str:
     """
     pieces: list[str] = []
     cursor = 0
-    before = (_WRITTEN_BEFORE_HUNDRED, _WRITTEN_BEFORE_HALF)
-    written = {match.end() for pattern in before for match in pattern.finditer(text)}
+    written = {match.end() for match in _WRITTEN_BEFORE_HUNDRED.finditer(text)}
+    for match in _WRITTEN_BEFORE_HALF.finditer(text):
+        if not _is_price(text, match.start()):
+            written.add(match.end())
     days = _days(text)
     dates = {match.end() for match in _DATE_BEFORE_HALF.finditer(text)}
     for chain in _chains(text):
@@ -988,7 +1003,7 @@ def digitize(text: str) -> str:
             pieces.extend([text[cursor:start], digits])
             cursor = end
         gap = _TO_HALF.match(text, chain[-1].end)
-        if gap is not None and _ends_in_count(chain, len(chain), found):
+        if gap is not None and _ends_in_count(text, chain, len(chain), found):
             written.add(gap.end())
     pieces.append(text[cursor:])
     return _AND_A_HALF.sub(r"\1.5", "".join(pieces))
