@@ -626,6 +626,50 @@ def test_a_break_before_and_half_percent_is_read_with_the_count_before_it() -> N
     assert found == cases
 
 
+def test_a_turn_that_opens_with_and_half_percent_can_get_a_period_or_a_capital() -> None:
+    said = "We hired two\n\nand half percent"
+    two = "up two\n\nand half percent, down three\n\nand half percent"
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        (said, "We hired two.\n\nAnd half percent.", [], []),
+        (said, "We hired 2.\n\nand half percent", [], []),
+        ("up two\n\nand half percent", "up two\n\nAnd half percent", [], []),
+        (
+            "We saw a few\n\nand a half percent",
+            "We saw a few.\n\nAnd a half percent.",
+            [],
+            [],
+        ),
+        # Of two places, one that is an amount already is passed over.
+        (
+            f"on inflation\n\nand half percent, {said}",
+            "On inflation\n\nand half percent, we hired two.\n\nAnd half percent.",
+            [],
+            [],
+        ),
+        (two, "Up two.\n\nAnd half percent, down three\n\nand half percent", [], []),
+        # A half written in digits, or one that was not said, is still added.
+        (two, "Up two\n\nand half percent, down three.\n\nAnd 0.5%.", [], ["0.5%"]),
+        (said, f"{said}.\n\nAnd half percent.", [], ["0.5%"]),
+        ("We hired two", "We hired two.\n\nAnd half percent.", [], ["0.5%"]),
+        (said, "We hired two and half percent.\n\nAnd half percent.", [], ["0.5%"]),
+        # "and half of them" is no half percent left to a count.
+        (
+            f"{said}. Half of them stayed",
+            "We hired two.\n\nAnd half percent. And half of them stayed.",
+            [],
+            [],
+        ),
+        # A dropped "half a percent" is still missing.
+        (f"{said}. Down half a percent.", f"{said}. Down.", ["0.5%"], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+
+
 def test_a_half_percent_after_a_sentence_or_a_pause_is_an_amount() -> None:
     forms = ("half percent", "a half percent", "half a percent", "0.5%")
     found = [
