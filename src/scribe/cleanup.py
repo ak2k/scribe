@@ -18,8 +18,9 @@ import re
 import stat
 import time
 import unicodedata
+from bisect import bisect
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from decimal import Context, Decimal
 from functools import lru_cache, partial
 from itertools import pairwise
@@ -353,10 +354,23 @@ _BARE_POINT = re.compile(
 )
 # The blank, if any, between a currency symbol and the point of an amount with no zero.
 _NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
-# What follows a number of cents or pence below a hundred, which can be written as "$0.50".
-_CENTS = re.compile(rf"(?<!\d\d\d){_SCALE_JOIN}?(?:cents?\b|¢|(?P<pence>pence\b))", re.IGNORECASE)
-# What comes before the number of cents in an amount with no zero ("$.50").
-_CENTS_ALONE = re.compile(r"(?P<sign>[$€£]) ?\.\Z")
+# The unit in words of an amount of money or an hour.
+_UNIT_IN_WORDS = (
+    rf"{_SCALE_JOIN}?"
+    r"(?:(?P<cent>cents?\b|¢)|(?P<pence>pence\b)|(?P<euro>euros?\b)|(?P<pound>pounds?\b)"
+    r"|(?P<dollar>(?:dollar|buck)s?\b)|(?P<clock>o['\u2019]clock\b|[ap]\.?m\b))"
+)
+_UNIT_AFTER = re.compile(_UNIT_IN_WORDS, re.IGNORECASE)
+# The forms in digits of a number with each unit: {0} is the number, {1} a hundredth of it.
+_FORMS = {
+    "cent": ("${1}", "€{1}"),
+    "pence": ("£{1}",),
+    "euro": ("€{0}",),
+    "pound": ("£{0}",),
+    "dollar": ("${0}",),
+    "clock": ("{0}:00",),
+}
+_NO_UNIT = re.compile(r"\d+(?:\.\d+)?")
 _MULTIPLIERS = {
     "hundred": 100,
     "k": 1_000,
@@ -1083,10 +1097,18 @@ def verify_numbers(
     # 50 with no unit: of the two readings the one that differs less was meant.
     zeroed = [_NO_ZERO.sub(r"\g<1>0", text) for text in (before, after)]
     entries = _glossary_entries(glossary or {})
-    diffs = [_number_diff(*zeroed, glossary=entries)]
+    compared = _compare(*zeroed, glossary=entries)
+    # A repeat hides no copy here. The copies are no part of the choice, which would favor the
+    # reading that hides more of them.
+    fewer, more = _changed_copies(compared.said, compared.kept)
     if zeroed != [before, after]:
-        diffs.append(_number_diff(before, after, glossary=entries))
-    return min(diffs, key=lambda diff: diff[0])[1]
+        bare = _compare(before, after, glossary=entries).diff()
+        differs, differs_bare = (
+            len(diff.missing + diff.reduced + diff.added) for diff in (compared.diff(), bare)
+        )
+        if differs_bare < differs:
+            return _with_copies(bare, replace(compared, lost=fewer, new=more).diff())
+    return replace(compared, lost=compared.lost | fewer, new=compared.new | more).diff()
 
 
 def _tie(digits: str, number: _Number, *, hyphen: bool = False) -> re.Match[str] | None:
@@ -1583,59 +1605,138 @@ def _whole_numbers(digits: str) -> Counter[str]:
     return whole
 
 
-def _worth(text: str, number: _Number) -> str:
-    """The amount that a number of cents or pence is, or the number itself.
+def _forms(digits: str, number: _Number) -> tuple[str, ...]:
+    """The values that a number with its unit in words has when it is written in digits."""
+    unit = _UNIT_AFTER.match(digits, number.end)
+    plain = _NO_UNIT.fullmatch(number.value)
+    if unit is None or plain is None:
+        return ()
+    hundredth = f"{Decimal(plain[0]).scaleb(-2):f}"
+    return tuple(
+        _normalize(form.format(plain[0], hundredth)) for form in _FORMS[unit.lastgroup or ""]
+    )
 
-    Cents can be of a dollar or of a euro, so an amount of them has a sign of its own ("¢0.5").
+
+@dataclass(frozen=True)
+class _Counted:
+    """How often a text or a turn has each number."""
+
+    plain: Counter[str] = field(default_factory=Counter)
+    # Those with a unit in words, each with its forms in digits.
+    worded: Counter[tuple[str, tuple[str, ...]]] = field(default_factory=Counter)
+
+
+def _pair_forms(said: _Counted, kept: _Counted) -> None:
+    """Count a number with its unit in words as the form in digits that the other text has more of.
+
+    One that both texts have in words is left as it is.
     """
-    # A "$.50" with no zero is read as a 50, which is one of cents too. The 5 of a "$.5" is none.
-    alone = _CENTS_ALONE.search(text, max(0, number.start - 3), number.start)
-    if alone and len(number.value) == len("50"):
-        sign = alone["sign"]
-    elif unit := _CENTS.match(text, number.end):
-        sign = "£" if unit["pence"] else "¢"
-    else:
-        return number.value
-    return _normalize(f"{sign}0.{number.value:0>2}")
+    for ours, theirs in ((said, kept), (kept, said)):
+        for word in ours.worded:
+            for form in word[1]:
+                over = ours.worded[word] - theirs.worded[word]
+                paired = max(0, min(over, theirs.plain[form] - ours.plain[form]))
+                ours.worded[word] -= paired
+                ours.plain[form] += paired
 
 
-def _pair_cents(said: str, kept: str, fewer: Counter[str], more: Counter[str]) -> None:
-    """Take each "50 cents" of one text that is a "$0.50" in the other out of both counts.
+def _changed_copies(said: str, kept: str) -> tuple[Counter[str], Counter[str]]:
+    """How many fewer and how many more of each value `kept` has, with every repeat counted.
 
-    Of a 50 and the amounts that 50 cents can be, a text has as many fewer or more as it has
-    by what each is worth. A count above that is a number written in the other form.
+    Cleanup writes no stutter, so each copy it has over what was said is new. Where both texts
+    have as many numbers, it removed none either, so each copy it has fewer is lost, unless
+    that is a false start. A number with its unit in words is equal to its form in digits.
     """
-    cents: set[str] = set()
-    worths: tuple[Counter[str], Counter[str]] = Counter(), Counter()
-    for text, worth in zip((said, kept), worths, strict=True):
+    said_each, kept_each = (
+        Counter(number.value for number in _numbers(text)) for text in (said, kept)
+    )
+    fewer, more = said_each - kept_each, kept_each - said_each
+    texts = said, kept
+    breaks = [[found.start() for found in _PARAGRAPH_BREAK.finditer(text)] for text in texts]
+    by_turn = len(breaks[0]) == len(breaks[1])
+    turns: dict[int, tuple[_Counted, _Counted]] = {}
+    names: dict[str, dict[str, None]] = {}
+    for side, text in enumerate(texts):
         for number in _numbers(text):
-            value = _worth(text, number)
-            worth[value] += 1
-            if value != number.value:
-                cents.add(number.value.zfill(2))
-    lost, gained = worths[0] - worths[1], worths[1] - worths[0]
-    for value in cents:
-        coins, *amounts = (_normalize(f"{sign}0.{value}") for sign in "¢$€£")
-        for amount in amounts[:2]:
-            for ours, theirs in ((lost, gained), (gained, lost)):
-                paired = min(ours[coins], theirs[amount])
-                ours[coins] -= paired
-                theirs[amount] -= paired
-        tokens = dict.fromkeys((value, value.removeprefix("0"), *amounts))
-        for count, change in ((fewer, lost), (more, gained)):
-            spare = sum(count[token] - change[token] for token in tokens) - change[coins]
+            turn = bisect(breaks[side], number.start) if by_turn else 0
+            counted = turns.setdefault(turn, (_Counted(), _Counted()))[side]
+            if forms := _forms(text, number):
+                counted.worded[number.value, forms] += 1
+                names.setdefault(number.value, {number.value: None}).update(dict.fromkeys(forms))
+            else:
+                counted.plain[number.value] += 1
+    # Turn by turn first: "fifty cents" can be of a dollar in one turn and of a euro in the next.
+    # Then across turns, since a turn that is gone and a new paragraph leave as many of them.
+    whole = _Counted(), _Counted()
+    for pair in turns.values():
+        _pair_forms(*pair)
+        for total, counted in zip(whole, pair, strict=True):
+            total.plain.update(counted.plain)
+            total.worded.update(counted.worded)
+    _pair_forms(*whole)
+    # What still differs has changed. A count above that is a number written in its other form.
+    for count, ours, theirs in ((fewer, *whole), (more, *reversed(whole))):
+        change = ours.plain - theirs.plain
+        left: Counter[str] = Counter()
+        for (value, _), times in (ours.worded - theirs.worded).items():
+            left[value] += times
+        for value, tokens in names.items():
+            spare = sum(count[token] - change[token] for token in tokens) - left[value]
             for token in tokens:
-                cut = max(0, min(spare, count[token] - change[token]))
-                count[token] -= cut
-                spare -= cut
+                surplus = max(0, min(spare, count[token] - change[token]))
+                count[token] -= surplus
+                spare -= surplus
+    if fewer.total() != more.total():
+        return Counter(), more
+    return fewer & (_whole_numbers(said) - _whole_numbers(kept)), more
 
 
-def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> tuple[int, NumberDiff]:
-    """How many entries the two texts differ by with each repeat counted once, and the diff.
+@dataclass(frozen=True)
+class _Compared:
+    """Two texts in the form they are compared in, and the values that one has more often."""
 
-    The copies a repeat hides are in the diff only. In the count they would favor the reading
-    of an amount that hides more of them.
-    """
+    said: str
+    kept: str
+    lost: Counter[str]
+    new: Counter[str]
+
+    def diff(self) -> NumberDiff:
+        spoken, written = Counter(_value_tokens(self.said)), Counter(_value_tokens(self.kept))
+        each = Counter(number.value for number in _numbers(self.kept))
+        return NumberDiff(
+            missing=[
+                token for token in spoken.elements() if self.lost[token] and token not in written
+            ],
+            reduced=[token for token in spoken if self.lost[token] and token in written],
+            added=list((each & self.new).elements()),
+            checked=spoken.total(),
+        )
+
+
+def _with_copies(diff: NumberDiff, copies: NumberDiff) -> NumberDiff:
+    """The diff of the reading of "$.50" as a 50, with the changed copies it does not list."""
+    lost, added = Counter(diff.missing + diff.reduced), Counter(diff.added)
+
+    def unlisted(tokens: list[str], listed: Counter[str]) -> list[str]:
+        rest: list[str] = []
+        for token in tokens:
+            _, _, decimals = token.partition("0.")
+            same = next((t for t in (token, decimals, f"{decimals}0") if listed[t]), None)
+            if same is None:
+                rest.append(token)
+            else:
+                listed[same] -= 1
+        return rest
+
+    return NumberDiff(
+        missing=diff.missing + unlisted(copies.missing, lost),
+        reduced=diff.reduced + unlisted(copies.reduced, lost),
+        added=diff.added + unlisted(copies.added, added),
+        checked=diff.checked,
+    )
+
+
+def _compare(before: str, after: str, *, glossary: Sequence[_Entry]) -> _Compared:
     said, kept = _marked_values(before), _marked_values(after)
     turns, pieces = (len(_PARAGRAPH_BREAK.findall(text)) for text in (said, kept))
     spoken_next, kept_next = (
@@ -1647,38 +1748,14 @@ def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> tupl
         _ordinals_in_words(kept, said, kept_next, spoken_next),
     )
     kept = _join_sizes(kept, said)
-    spoken = Counter(_value_tokens(said))
-    written = Counter(_value_tokens(kept))
     # One side can fold a false start the other keeps apart ("86, um, 86,400"
     # cleaned to "86, 86,400"), so a value is lost only when both sides read
     # alike say so: every false start folded, and none folded. Cleanup drops
     # false starts and writes none, so a value new with none folded is new. It drops
     # stutters too, so a spoken repeat covers two copies apart only when a hyphen ties it.
     lost = _surplus(said, kept, false_starts=True) & _surplus(said, kept, false_starts=False)
-    new = Counter(_value_tokens(kept, false_starts=False)) & _surplus(
-        kept, said, false_starts=False, twice=_HYPHEN_MEASURE.match
-    )
-    entries = new.total() + sum(
-        1 if token in written else times for token, times in spoken.items() if token in lost
-    )
-    # A repeat counted once hides a value changed to the one beside it. Cleanup writes no
-    # stutter, so each copy it has over what was said is new. Where both texts have as many
-    # numbers, it removed none either, so each copy it has fewer is lost, unless that is a
-    # false start. Cents written as an amount, or an amount as cents, are neither.
-    said_each, kept_each = (
-        Counter(number.value for number in _numbers(text)) for text in (said, kept)
-    )
-    fewer, more = said_each - kept_each, kept_each - said_each
-    _pair_cents(said, kept, fewer, more)
-    if said_each.total() == kept_each.total():
-        lost |= fewer & (_whole_numbers(said) - _whole_numbers(kept))
-    surplus = new | more
-    return entries, NumberDiff(
-        missing=[token for token in spoken.elements() if token in lost and token not in written],
-        reduced=[token for token in spoken if token in lost and token in written],
-        added=list((kept_each & surplus).elements()),
-        checked=sum(spoken.values()),
-    )
+    new = _surplus(kept, said, false_starts=False, twice=_HYPHEN_MEASURE.match)
+    return _Compared(said, kept, lost, Counter(_value_tokens(kept, false_starts=False)) & new)
 
 
 def strip_speaker_labels(text: str, names: Iterable[str]) -> str:

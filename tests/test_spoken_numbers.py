@@ -461,7 +461,7 @@ def test_pence_written_as_an_amount_in_another_currency_are_a_change() -> None:
     rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
         ("It was 50, 50 pence, $0.50.", "It was 50, $0.50, $0.50."): ([], ["50"], ["$0.5"]),
         ("It was 50, 50 cents, £0.50.", "It was 50, £0.50, £0.50."): ([], ["50"], ["£0.5"]),
-        ("It was £.50, 50.", "It was $0.50, 50."): ([], ["50"], ["$0.5"]),
+        ("It was £.50, 50.", "It was $0.50, 50."): (["£0.5"], [], ["$0.5"]),
         # The pence are the second £0.50, so the second $0.50 is the one added.
         (
             "It was 50, fifty pence, £0.50 and $0.50.",
@@ -486,8 +486,8 @@ def test_pence_written_as_an_amount_in_another_currency_are_a_change() -> None:
 def test_an_amount_with_one_decimal_digit_is_no_number_of_cents() -> None:
     rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
         ("They were $0.05, $.5, 5 cents.", "They were $0.05, $0.05, 5 cents."): (
+            ["$0.5"],
             [],
-            ["5"],
             ["$0.05"],
         ),
         ("They were $0.50, $ .5.", "They were $ .5, 5."): ([], ["$0.5"], ["5"]),
@@ -538,6 +538,91 @@ def test_a_number_added_beside_cents_and_pence_written_as_amounts_still_drifts()
     said = "It was 50, fifty cents, $0.50, then 50, fifty pence, £0.50."
     assert not verify_numbers(said, "It was 50, $0.50, $0.50, then 50, £0.50, £0.50.").drifted
     assert verify_numbers(said, "It was 50, $0.50, $0.50, then 50, 50, £0.50, £0.50.").drifted
+
+
+def test_opposite_rewritings_of_cents_in_two_turns_are_no_change() -> None:
+    said = "It was 50, fifty cents, $0.50.\n\nIt was 50, €0.50, €0.50."
+    kept = "It was 50, $0.50, $0.50.\n\nIt was 50, fifty cents, €0.50."
+    assert not verify_numbers(said, kept).drifted
+    assert not verify_numbers(f"We sold six, six. {said}", f"We sold six. {kept}").drifted
+    # So is a rewriting beside cents that both texts have.
+    cents = "It was 50, fifty cents, $0.50. It was fifty cents."
+    assert not verify_numbers(cents, cents.replace("50, fifty cents", "50, $0.50")).drifted
+    # So is one after a turn that is gone, with a new paragraph.
+    said_later, kept_first = (
+        "Um.\n\nIt was 50, fifty cents, $0.50. Yes.",
+        "It was 50, $0.50, $0.50.",
+    )
+    assert not verify_numbers(said_later, f"{kept_first}\n\nYes.").drifted
+    # A second dollar amount said as euros is a change.
+    diff = verify_numbers(said, kept.replace("cents, €0.50", "cents, $0.50"))
+    assert (diff.missing, diff.reduced, diff.added) == (["€0.5"], [], ["$0.5"])
+
+
+def test_a_currency_changed_beside_cents_written_as_an_amount_is_reported() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        (
+            "I paid ten cents.\n\nThe rates were $.50, $.50, £.50.",
+            "I paid $.10.\n\nThe rates were $.50, £.50, £.50.",
+        ): ([], ["$0.5"], ["£0.5"]),
+        # Also beside a restated number that cleanup merged.
+        (
+            "I paid ten cents for 7, no, 7. The rates were $.50, $.50, £.50.",
+            "I paid $.10 for 7. The rates were $.50, £.50, £.50 and £.50.",
+        ): ([], ["7", "$0.5"], ["50", "£0.5"]),
+        # Cents that both texts have do not hide it.
+        (
+            "It was fifty cents, $0.50, $0.50, €0.50.",
+            "It was fifty cents, $0.50, €0.50, €0.50.",
+        ): ([], ["$0.5"], ["€0.5"]),
+        # Nor in a paragraph of their own.
+        (
+            "It was $0.50, $0.50, €0.50, fifty cents.",
+            "It was $0.50, €0.50, €0.50.\n\nFifty cents.",
+        ): ([], ["$0.5"], ["€0.5"]),
+        # Nor does an hour, which is no form of an amount.
+        ("It was 10, £0.10, £0.10, £0.10.", "It was 10, ten pence, £0.10 and 10 a.m."): (
+            [],
+            ["£0.1"],
+            ["10"],
+        ),
+        # The pound amount is only written in words.
+        (
+            "It was fifty cents, $0.50, $0.50 and 50, £0.50, £0.50.",
+            "It was fifty cents, $0.50, 7 and 50, fifty pence, £0.50.",
+        ): ([], ["$0.5"], ["7"]),
+        # A number that is listed as a bare one is not listed again as an amount.
+        ("It was ten cents and twenty cents.", "It was $.10, $.20, $.50, $.25 and 7."): (
+            [],
+            [],
+            ["50", "25", "7"],
+        ),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+@pytest.mark.parametrize(
+    ("number", "words", "digits", "other"),
+    [
+        ("5", "five euros", "€5", "£5"),
+        ("5", "five pounds", "£5", "€5"),
+        ("150", "150 cents", "$1.50", "$0.15"),
+        ("150", "150 pence", "£1.50", "$1.50"),
+        ("2.5", "2.5 cents", "$0.025", "$0.25"),
+        ("10", "ten o'clock", "10:00", "$10"),
+        ("10", "10 a.m.", "10:00", "10%"),
+    ],
+)
+def test_a_unit_in_words_written_in_digits_beside_a_repeat_is_no_change(
+    number: str, words: str, digits: str, other: str
+) -> None:
+    said = f"It was {number}, {words}, {digits} and {other}."
+    assert not verify_numbers(said, f"It was {number}, {digits}, {digits} and {other}.").drifted
+    assert verify_numbers(said, f"It was {number}, {digits} and {other}, {other}.").drifted
+    assert (
+        'The same goes for "five euros" and "€5", and for "ten o\'clock" and "10:00".'
+    ) in " ".join(_README.read_text(encoding="utf-8").split())
 
 
 @pytest.mark.parametrize(
