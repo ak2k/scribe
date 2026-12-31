@@ -319,3 +319,37 @@ def test_a_name_is_tried_again_once_the_name_before_it_is_beside_the_word_both_h
     }
 
     assert found == {name: ([("AT&T", "AT")], [("AT", "AT&T")]) for name in cases}
+
+
+def test_a_name_missed_takes_no_word_from_the_name_that_has_it_as_its_part() -> None:
+    late = _said("we use")
+    cases = {
+        # The first name is missed, and the words of the other side are at the times of the last
+        # three words of this one, so "at" is "at" however the names and the part are written.
+        "name in lower case": ("we use at&t at AT&T today", "at AT today"),
+        "part in lower case": ("we use AT&T at AT&T today", "at at today"),
+        "part with a capital": ("we use AT&T at AT&T today", "at At today"),
+        "name of single letters": ("we use q&a a Q&A today", "a A today"),
+    }
+
+    found = {
+        name: [
+            (spot.transcript, spot.reference)
+            for spot in (
+                *find_spots(_said(said), [*late, *_said(heard, 3.0)]),
+                *find_spots([*late, *_said(heard, 3.0)], _said(said)),
+            )
+        ]
+        for name, (said, heard) in cases.items()
+    }
+
+    second, part = range(4, 5), range(3, 4)
+    assert found == {name: [(second, part), (part, second)] for name in cases}
+    # A name with no part beside it still gets one, though it is written as another word.
+    said, heard = _said("she was at AT&T today"), _said("she at at today")
+    assert _spots(said, heard) == [("AT&T", "at")]
+    assert _spots(heard, said) == [("at", "AT&T")]
+    # Two names beside one "AT" are both asked about, so neither takes the "at".
+    said, heard = _said("AT at AT"), _said("at AT&T AT&T", 2.0)
+    assert _spots(said, heard) == [("AT", "AT&T AT&T")]
+    assert _spots(heard, said) == [("AT&T AT&T", "AT")]

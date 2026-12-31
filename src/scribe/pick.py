@@ -26,7 +26,7 @@ import random
 import re
 import unicodedata
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import pairwise, product
 from typing import TYPE_CHECKING, Literal, Protocol
 
 import anyio
@@ -48,7 +48,7 @@ from scribe.vote import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from structlog.stdlib import BoundLogger
 
@@ -753,11 +753,10 @@ class _Alignment:
         for _ in range(2):
             # One repair can free the part of a name tried before it. Each pairs words nearer the
             # start of these steps, so the tries end.
-            before, again = None, False
+            before = None
             while aligned != before:
                 before = aligned
-                aligned = aligned._faced(said, heard, again=again)._faced(heard, said, again=again)
-                again = True
+                aligned = aligned._faced(said, heard)._faced(heard, said)
             aligned = _Alignment.over(
                 aligned.matched[::-1],
                 aligned.transcript_tokens[::-1],
@@ -767,54 +766,68 @@ class _Alignment:
             )
         return aligned
 
-    def _faced(self, mine: Sequence[Word], theirs: Sequence[Word], *, again: bool) -> _Alignment:
-        """Do so for each run of the transcript alone, from the run before it; swap the sides.
+    def _faced(self, mine: Sequence[Word], theirs: Sequence[Word]) -> _Alignment:
+        """Do so for each run of the transcript alone; swap the sides.
 
-        Tried `again`, a part one name has goes to another only where one more name then has one.
+        The words matched since the last run with a word of the reference pair with as many of the
+        reference's, the first of them in that run, and the rest lie beside this run instead.
         """
         matched = self.matched[:]
         side, other = self.transcript[:], self.reference[:]
         said, heard = self.transcript_tokens[:], self.reference_tokens[:]
         my_names, their_names = _name_tokens(mine), _name_tokens(theirs)
-        # From the last run to the first: a step added moves no run still to be handled.
-        for (bound, first), (low, high) in reversed(list(pairwise(self.runs()))):
-            if any(word is not None for word in other[low:high]):
+        runs, moved = self.runs(), len(matched)
+        # From the last run to the first: a step added moves no run still to be handled. A run
+        # with steps a repair changed waits for the next try.
+        for nth, (low, high) in reversed(list(enumerate(runs))):
+            if high > moved or any(word is not None for word in other[low:high]):
                 continue
-            # The words between, steps [first, low), would pair instead with as many of the other
-            # side's, the first of them in the run before, and leave the rest beside this run.
-            own, between = matched[first:low], low - first
+            bound, first = next(
+                (
+                    run
+                    for run in reversed(runs[:nth])
+                    if any(word is not None for word in other[slice(*run)])
+                ),
+                (low, low),
+            )
+            held = [at for at in range(first, low) if matched[at] is not None]
+            own, pairs, between = _at(matched, held), _at(side, held), len(held)
             there = [at for at in range(bound, low) if other[at] is not None]
+            tokens = _at(heard, there)
             for index in reversed(range(len(there) - between)):
-                pairs = there[index : index + between]
-                if [heard[at] for at in pairs] != own:
+                if tokens[index : index + between] != own:
                     continue
-                partners, left = [other[at] for at in pairs], there[index + between :]
-                words, tokens = [other[at] for at in left], [heard[at] for at in left]
+                taken, left = there[index : index + between], there[index + between :]
+                partners, words = _at(other, taken), _at(other, left)
                 if (
-                    _holds(my_names, side[low:high], _said(theirs, words, tokens))
-                    or _holds(their_names, words, _said(mine, side[low:high], said[low:high]))
-                ) and all(
+                    (
+                        _holds(my_names, side[low:high], _said(theirs, words, _at(heard, left)))
+                        or _holds(their_names, words, _said(mine, side[low:high], said[low:high]))
+                    )
                     # No farther apart than the aligner pairs two words.
-                    abs(mine[one].start - theirs[two].start) <= BAND_S
-                    for one, two in zip(side[first:low], partners, strict=True)
-                    if one is not None and two is not None
+                    and all(
+                        abs(mine[one].start - theirs[two].start) <= BAND_S
+                        for one, two in zip(pairs, partners, strict=True)
+                        if one is not None and two is not None
+                    )
+                    # The words stay as the aligner paired them where no name gains by it.
+                    and _beside(
+                        mine,
+                        theirs,
+                        (side[bound:first], other[bound : taken[0]]),
+                        (side[low:high], words),
+                    )
+                    > _beside(mine, theirs, (side[bound:first], other[bound:first]))
                 ):
-                    start = pairs[0]
-                    # No name gives up the part beside it for a word that is a part of none.
-                    run = side[bound:first]
-                    kept = _beside(mine, theirs, (run, other[bound:start]), (side[low:high], words))
-                    held = _beside(mine, theirs, (run, other[bound:first]))
-                    if kept < held or (again and kept == held > 0):
-                        continue
-                    # This side's words from `start` then stand alone, before the words between.
-                    alone = [at for at in range(start, first) if side[at] is not None]
-                    order = [*alone, *range(first, low)]
-                    gap, rest = [None] * len(alone), [None] * len(left)
-                    matched[start:low] = [*gap, *own, *rest]
-                    side[start:low] = [*(side[at] for at in order), *rest]
-                    said[start:low] = [*(said[at] for at in order), *rest]
-                    other[start:low] = [*gap, *partners, *words]
-                    heard[start:low] = [*gap, *own, *tokens]
+                    start = moved = taken[0]
+                    # This side's words before the ones matched then stand alone.
+                    order = [at for at in range(start, low) if side[at] is not None]
+                    paired = dict(zip(held, taken, strict=True))
+                    ours = [*order, *(None for _ in left)]
+                    others = [*(paired.get(at) for at in order), *left]
+                    matched[start:low] = _at(matched, ours)
+                    side[start:low], said[start:low] = _at(side, ours), _at(said, ours)
+                    other[start:low], heard[start:low] = _at(other, others), _at(heard, others)
                     break
         return _Alignment.over(matched, heard, said, other, side)
 
@@ -879,29 +892,56 @@ def _beside(
     mine: Sequence[Word],
     theirs: Sequence[Word],
     *runs: tuple[Sequence[int | None], Sequence[int | None]],
-) -> int:
-    """Count the names on either side of `runs` that have a part of their own on the other.
+) -> tuple[int, int]:
+    """Count the names on either side of `runs` beside a part of theirs on the other.
 
-    A part is written as in the name: "AT" is a part of "AT&T", and "at" is another word.
+    First those with a part of their own, written as in the name, then those beside a part in any
+    case: "AT" is a part of "AT&T", and "at" may be another word.
     """
-    pairs: set[tuple[int, int]] = set()
+    parts = set[tuple[int, int]]()
+    names, used = set[tuple[str, int]](), set[tuple[str, int]]()
     for side, other in runs:
-        said = {at: set(_WRITTEN.findall(mine[at].text)) for at in side if at is not None}
-        heard = {at: set(_WRITTEN.findall(theirs[at].text)) for at in other if at is not None}
-        pairs.update(
-            (one, two)
-            for one in said
-            for two in heard
-            if said[one] & heard[two]
-            and (_AMPERSAND.search(mine[one].text) or _AMPERSAND.search(theirs[two].text))
-        )
-    # The most pairs in the order said that share no word: the longest rising run of `two`,
+        said = {at: _written(mine[at]) for at in side if at is not None}
+        heard = {at: _written(theirs[at]) for at in other if at is not None}
+        near = set[tuple[tuple[str, int], tuple[str, int]]]()
+        for (one, my), (two, their) in product(said.items(), heard.items()):
+            if (my.name or their.name) and my.tokens & their.tokens:
+                parts.add((one, two))
+            if my.lower & their.lower:
+                if my.name:
+                    near.add((("mine", one), ("theirs", two)))
+                if their.name:
+                    near.add((("theirs", two), ("mine", one)))
+        # A word with tokens in two runs is a part in one of them.
+        names |= {name for name, part in near if part not in used}
+        used |= {part for _, part in near}
+    # The most parts in the order said that share no word: the longest rising run of `two`,
     # which takes one pair at most of each `one`, as those come in falling order.
     chain: list[int] = []
-    for _, two in sorted(pairs, key=lambda pair: (pair[0], -pair[1])):
+    for _, two in sorted(parts, key=lambda pair: (pair[0], -pair[1])):
         at = bisect.bisect_left(chain, two)
         chain[at : at + 1] = [two]
-    return len(chain)
+    return len(chain), len(names)
+
+
+@dataclass(frozen=True)
+class _Written:
+    """A word's tokens as written, the same in lower case, and whether it is a name."""
+
+    tokens: set[str]
+    lower: set[str]
+    name: bool
+
+
+def _written(word: Word) -> _Written:
+    tokens = set[str](_WRITTEN.findall(word.text))
+    name = _AMPERSAND.search(word.text) is not None
+    return _Written(tokens, {token.lower() for token in tokens}, name)
+
+
+def _at[T](steps: Sequence[T | None], order: Iterable[int | None]) -> list[T | None]:
+    """Return what `steps` holds at each step of `order`, None at a None."""
+    return [None if at is None else steps[at] for at in order]
 
 
 def _said(
