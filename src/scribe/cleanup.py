@@ -42,6 +42,7 @@ from scribe.spoken_numbers import (
     WRITTEN_DAY,
     digitize,
     ends_in_quantifier,
+    part_counted_halves,
 )
 
 if TYPE_CHECKING:
@@ -1075,6 +1076,7 @@ def verify_numbers(
         reduced; two in and none out reports two missing.
 
     """
+    before = part_counted_halves(before, after)
     # "$.50" stands for ".50 dollars", and also for "fifty cents", whose number is a
     # 50 with no unit: of the two readings the one that differs less was meant.
     zeroed = [_NO_ZERO.sub(r"\g<1>0", text) for text in (before, after)]

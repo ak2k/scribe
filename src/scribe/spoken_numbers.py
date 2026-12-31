@@ -318,7 +318,8 @@ _AND_A_HALF = re.compile(
 )
 _AND = rf"(?i:and)(?:{_JOIN.pattern})"
 _BARE_HALF_PERCENT = rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of)"
-_AND_HALF_PERCENT = rf"{_AND}(?:(?i:a)(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
+_AND_HALF_REST = rf"(?:(?i:a)(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
+_AND_HALF_PERCENT = rf"{_AND}{_AND_HALF_REST}"
 # What may stand between a count and the "and" of its half. Cleanup adds and drops a comma
 # there, and parts a long turn with a line break. A half after a period or a pause is an
 # amount of its own, and so is "a half percent" after a line break with no comma. After a line
@@ -335,6 +336,12 @@ _TO_HALF = re.compile(
 _UNREAD_TO_HALF = re.compile(
     rf"{_TO_HALF.pattern}|\s*+(?:{_HYPHEN.pattern}\s*+)?(?!And)(?={_AND_HALF_PERCENT})"
 )
+# A half percent in words that opens a line, at its "and".
+_OPENING_HALF = re.compile(
+    rf"(?m)^{_BLANK}*+(?P<and>(?i:and))(?=(?:{_JOIN.pattern}){_AND_HALF_REST})"
+)
+# A half percent in words after "and", wherever it stands, but no "and half of them".
+_COUNTED_HALF = re.compile(rf"{_AND_HALF_PERCENT}(?<!(?i:of))")
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
 # that opens with "and", since the count may be cut off there. The end of a price or of a longer
 # number is no count: a mark ties it to the digits before it ("12/24"), as a second hyphen does
@@ -1098,3 +1105,39 @@ def digitize(text: str) -> str:
         lambda match: match[0] if match["count"] is None else f"{match['count']}.5",
         "".join(pieces),
     )
+
+
+def _opening_halves(text: str) -> tuple[int, int]:
+    """The line-opening halves `digitize` reads as 0.5, and the halves it leaves anywhere."""
+    digits = digitize(text)
+    read = len(_OPENING_HALF.findall(text)) - len(_OPENING_HALF.findall(digits))
+    return read, len(_COUNTED_HALF.findall(digits))
+
+
+def part_counted_halves(before: str, after: str) -> str:
+    """`before`, with the counts parted from their halves where `after` parted them.
+
+    A period or a capital that cleanup adds makes a line's opening "and half percent" 0.5,
+    though no word changed. Where `after` has more openings read as 0.5 than `before`, and
+    fewer left to a count, write "And" for the "and" of openings that `before` leaves to one.
+    An opening added beside an untouched one stays a difference.
+
+    Args:
+        before: Text as spoken.
+        after: Text as cleaned.
+
+    Returns:
+        The text to compare in place of `before`.
+
+    """
+    read, left = _opening_halves(before)
+    read_after, left_after = _opening_halves(after)
+    surplus = min(read_after - read, left - left_after)
+    for half in _OPENING_HALF.finditer(before):
+        if surplus <= 0:
+            break
+        parted = f"{before[: half.start('and')]}And{before[half.end('and') :]}"
+        # No change where the half is read already, or where it opens the whole text.
+        if _opening_halves(parted)[0] > read:
+            before, read, surplus = parted, read + 1, surplus - 1
+    return before
