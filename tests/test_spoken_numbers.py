@@ -610,6 +610,15 @@ def test_negative_cents_written_as_an_amount_beside_a_repeat_are_no_change() -> 
     assert (diff.missing, diff.reduced, diff.added) == ([], [], ["$0.5"])
 
 
+@pytest.mark.parametrize("gap", [", uh, ", " um, uh ", " c- ", "-", ", you know, "])
+def test_what_cleanup_drops_before_cents_does_not_make_them_a_change(gap: str) -> None:
+    said = f"We sold six, six. It was 50, fifty{gap}cents, $0.50."
+    assert not verify_numbers(said, "We sold six. It was 50, $0.50, $0.50.").drifted
+    # The cents of another turn are none of this number.
+    said = said.replace(gap, f"{gap.rstrip()}\n\n")
+    assert verify_numbers(said, "We sold six. It was 50, $0.50.\n\ncents, $0.50.").drifted
+
+
 @pytest.mark.parametrize(
     ("number", "words", "digits", "other"),
     [

@@ -354,9 +354,10 @@ _BARE_POINT = re.compile(
 )
 # The blank, if any, between a currency symbol and the point of an amount with no zero.
 _NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
-# The unit in words of an amount of money or an hour.
+# The unit in words of an amount of money or an hour, across all that cleanup can drop before it.
 _UNIT_IN_WORDS = (
-    rf"{_SCALE_JOIN}?"
+    rf"(?:{_SCALE_GAP}|[,\u2010\u2011-]|{_FILLER}\b"
+    r"|(?P<cut>[^\W\d_]++)[-\u2010\u2011][ \t,]*+(?=(?P=cut))){0,20}+"
     r"(?:(?P<cent>cents?\b|¢)|(?P<pence>pence\b)|(?P<euro>euros?\b)|(?P<pound>pounds?\b)"
     r"|(?P<dollar>(?:dollar|buck)s?\b)|(?P<clock>o['\u2019]clock\b|[ap]\.?m\b))"
 )
