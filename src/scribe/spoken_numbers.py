@@ -297,6 +297,9 @@ _DAY = re.compile(
     rf"{_MONTH_DAY}(?:{_BLANK}|{_HYPHEN.pattern}|[,/])+",
     re.ASCII | re.IGNORECASE,
 )
+# What stands for "a" before "half": "one and one half" is "one and a half".
+_HALF_ARTICLES = ("a", "one")
+_HALF_ARTICLE = rf"(?i:{'|'.join(_HALF_ARTICLES)})"
 # A written number leaves a bare "hundred" after it what its spoken form leaves
 # it, so "1.5 hundred" and "one point five hundred" compare equal; cleanup's
 # amount fold then reads "2 hundred" as 200, as "two hundred" digitizes. "and a half"
@@ -304,18 +307,18 @@ _DAY = re.compile(
 _WRITTEN_BEFORE_HUNDRED = re.compile(
     rf"(?:(?<![\d.,])\d+|\d\.\d+){_BLANK}+(?=(?i:hundred)(?![A-Za-z]))"
     rf"|(?<![^\W_])(?<![.,:])\d{{1,3}}(?:{_JOIN.pattern})"
-    rf"(?=(?i:and)(?:{_JOIN.pattern})(?i:a)(?:{_JOIN.pattern})(?i:half)"
+    rf"(?=(?i:and)(?:{_JOIN.pattern}){_HALF_ARTICLE}(?:{_JOIN.pattern})(?i:half)"
     rf"(?:{_DASHLESS_JOIN.pattern})(?i:hundred)(?![A-Za-z]))"
 )
 # One to three digits, so a number under 1,000, then "and a half". Matched on the
 # rewritten text, so the spoken and the written number read the same.
 _AND_A_HALF = re.compile(
     rf"(?<![^\W_])(?<![.,:])(\d{{1,3}})(?:{_JOIN.pattern})(?i:and)"
-    rf"(?:{_JOIN.pattern})(?i:a)(?:{_JOIN.pattern})(?i:half)(?![^\W\d_])"
+    rf"(?:{_JOIN.pattern}){_HALF_ARTICLE}(?:{_JOIN.pattern})(?i:half)(?![^\W\d_])"
 )
 _AND = rf"(?i:and)(?:{_JOIN.pattern})"
 _BARE_HALF_PERCENT = rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of)"
-_AND_HALF_PERCENT = rf"{_AND}(?:(?i:a)(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
+_AND_HALF_PERCENT = rf"{_AND}(?:{_HALF_ARTICLE}(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
 # What may stand between a count and the "and" of its half. Cleanup adds and drops a comma
 # there, and parts a long turn with a line break. A half after a period or a pause is an
 # amount of its own, and so is "a half percent" after a line break with no comma. After a line
@@ -540,12 +543,15 @@ def _is_half_of_count(
     found: list[tuple[int, int, str]],
     dates: set[int],
 ) -> bool:
-    """Whether "and" or "and a" ties the "half" at `index` to a count below 1,000.
+    """Whether "and", "and a" or "and one" ties the "half" at `index` to a count below 1,000.
 
     `last_end` is 0 where a count comes before the chain. The day of a date is no count.
     """
     lead = [word.text for word in words[max(index - 2, 0) : index]]
-    if lead[-1:] != ["and"] and lead != ["and", "a"]:
+    if lead[-1:] != ["and"] and not (lead[:1] == ["and"] and lead[-1] in _HALF_ARTICLES):
+        return False
+    if found and found[-1][1] == words[index - 1].end:
+        # The "one" of "two hundred and one half percent" went into the 201.
         return False
     end = index - 1 if lead[-1] == "and" else index - 2
     if words[end].start in dates:
@@ -785,7 +791,11 @@ def _is_bare_hundred(
 
 
 def _before_and_a_half(words: list[_Word], index: int) -> bool:
-    return (_at(words, index), _at(words, index + 1), _at(words, index + 2)) == ("and", "a", "half")
+    return (
+        _at(words, index) == "and"
+        and _at(words, index + 1) in _HALF_ARTICLES
+        and _at(words, index + 2) == "half"
+    )
 
 
 def _folds_half(
@@ -899,8 +909,11 @@ def _replacements(
             continue
         split = _count_before_worth(text, words, index, parsed[1], day_before)
         value, value_end = split or parsed
-        if words[index].text in _ARTICLES and value_end == index + 1:
-            # A lone article ("a point one") is prose, not a 1 for a decimal.
+        # The "one" of "and one half" is the article of its half.
+        half_one = index > 0 and words[index].text == "one" and _before_and_a_half(words, index - 1)
+        if (words[index].text in _ARTICLES or half_one) and value_end == index + 1:
+            # A lone article ("a point one") is prose, not a 1 for a decimal. Passed over,
+            # it leaves a half sight of the count before it.
             index += 1
             continue
         fraction, end = _decimal(words, value_end)
@@ -946,7 +959,8 @@ def digitize(text: str) -> str:
     "minus 0.5 percent"). A dash between "half" and the percent word leaves both as
     they are.
     A number of one to three digits, spoken or written, directly before "and a
-    half" is that number and a half ("two and a half" becomes "2.5").
+    half" is that number and a half ("two and a half" becomes "2.5"). "one half" reads
+    there as "a half" does ("two and one half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
     "trillion" are a decimal below one ("point five percent" becomes "0.5
     percent"), unless a determiner such as "a", "the" or "this" comes right
