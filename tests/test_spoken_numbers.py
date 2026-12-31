@@ -11,6 +11,8 @@ from scribe.schema import Turn
 from scribe.spoken_numbers import digitize
 from tests.cleanup_fakes import FakeBackend
 
+_README = Path(__file__).resolve().parent.parent / "README.md"
+
 _ONES = [
     "",
     "one",
@@ -353,6 +355,36 @@ def test_a_spoken_time_rewritten_in_digits_is_the_same_time() -> None:
 )
 def test_a_stuttered_repeat_is_one_number(before: str, after: str, expected: NumberDiff) -> None:
     assert verify_numbers(before, after) == expected
+
+
+def test_a_number_changed_to_the_value_beside_it_is_reported() -> None:
+    said = "The rates were 0.5%, 1.5%, 1.5%, and 2%."
+    spelled = "The rates were 0.5%, 1.5%, one and a half percent, and 2%."
+    changed = "The rates were 0.5%, 0.5%, 1.5%, and 2%."
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        (said, changed): ([], ["1.5%"], ["0.5%"]),
+        (spelled, changed): ([], ["1.5%"], ["0.5%"]),
+        (said, "The rates were 0.5%, 1.5%, 2%, and 2%."): ([], ["1.5%"], ["2%"]),
+        # Each copy over what was said is listed.
+        (said, "The rates were 0.5%, 0.5%, 0.5%, and 2%."): (["1.5%"], [], ["0.5%", "0.5%"]),
+        # A stutter removed elsewhere leaves fewer numbers, and the new copy is still added.
+        (f"six, six. {said}", f"six. {changed}"): ([], [], ["0.5%"]),
+        # A stutter that cleanup removes is still no difference.
+        ("six, six, six", "six"): ([], [], []),
+        (said, "The rates were 0.5%, 1.5%, and 2%."): ([], [], []),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+def test_readme_says_a_number_changed_beside_a_repeat_is_listed() -> None:
+    text = " ".join(_README.read_text(encoding="utf-8").split())
+
+    assert (
+        "A number that the cleaned text has more often than the input, each repeat counted, "
+        "is listed as added. Where both texts have equally many numbers, no stutter is taken "
+        "as removed, and a number that the cleaned text has less often is listed too."
+    ) in text
 
 
 @pytest.mark.parametrize(
