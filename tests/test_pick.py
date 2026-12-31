@@ -163,6 +163,30 @@ def test_an_all_capital_short_form_beside_a_spot_is_not_written_out() -> None:
     assert found == cases
 
 
+def test_a_short_form_repeated_across_a_spots_edge_is_no_spot() -> None:
+    cases = [
+        ("Dr. doctor Kim", "Dr. Kim Kim", 0),
+        ("Mr. mister Kim", "Mr. Kim Kim", 0),
+        ("us versus vs. them", "us us vs. them", 0),
+        ("Dr.-Kim doctor Kim every day", "Dr.-Kim everyday", 0),
+        # Nor is one said twice beside another title, with the second copy in capitals.
+        ("Mr. MR. doctor Kim", "Mr. Dr. Kim", 0),
+        # In capitals or with a point in it on either side, the matched one is not written out.
+        ("the DR. doctor every day", "the Dr. everyday", 1),
+        ("use vs versus every day", "use VS everyday", 1),
+        ("every day mister Mr.", "everyday M.R.", 1),
+        ("VS-Code versus Code every day", "VS-Code everyday", 1),
+        ("the S&DR doctor every day", "the S and Dr. everyday", 1),
+    ]
+    found: list[tuple[str, str, int]] = []
+    for said, heard, _ in cases:
+        one, other = (_said("so", *text.split(), "now", "today") for text in (said, heard))
+        spots = find_spots(one, other)
+        assert len(find_spots(other, one)) == len(spots)
+        found.append((said, heard, len(spots)))
+    assert found == cases
+
+
 def test_the_docs_name_the_short_forms_that_make_no_spot() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     assert (
