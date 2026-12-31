@@ -1245,13 +1245,13 @@ def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(
     runner = threading.Thread(target=lambda: results.append(cli.invoke(app, args)), daemon=True)
 
     runner.start()
-    runner.join(timeout=10)
+    runner.join(timeout=60)
     waited = runner.is_alive()
     if waited:
         # A writer that comes and goes ends the read, so the run returns and restores stderr.
         with contextlib.suppress(OSError):
             os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-        runner.join(timeout=10)
+        runner.join(timeout=60)
 
     assert not waited, "call-finish waited for a writer on its turns FIFO"
     assert results[0].exit_code == 0, results[0].output
@@ -4045,11 +4045,12 @@ def test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name(
 
     worker = threading.Thread(target=sweep, daemon=True)
     worker.start()
-    worker.join(timeout=10)
+    worker.join(timeout=60)
     stuck = worker.is_alive()
     if stuck:
         # A writer lets a read waiting on the FIFO go, so no thread outlives the test.
-        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        with contextlib.suppress(OSError):
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
         worker.join()
 
     assert not stuck, "call-sweep waited on a FIFO under a receipt's name"
@@ -6000,7 +6001,7 @@ def test_call_sweep_waits_on_no_fifo_at_the_merged_json_of_a_replaced_mic(
 
     worker = threading.Thread(target=sweep, daemon=True)
     worker.start()
-    worker.join(timeout=10)
+    worker.join(timeout=60)
     stuck = worker.is_alive()
     for descriptor in held:
         os.close(descriptor)

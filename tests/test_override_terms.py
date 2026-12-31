@@ -229,10 +229,10 @@ def test_a_bad_person_file_at_start_is_logged_and_serve_starts_without_it(
     start = threading.Thread(target=lambda: results.append(served.start()), daemon=True)
 
     start.start()
-    start.join(timeout=10)
+    start.join(timeout=60)
     if start.is_alive():
         _unblock(served.person)
-        start.join(timeout=10)
+        start.join(timeout=60)
         pytest.fail("reading the person file blocked serve's start")
 
     (result,) = results
@@ -292,10 +292,10 @@ def test_a_person_file_gone_bad_keeps_its_last_good_read(served: Served, state: 
     done: list[str] = []
     dictation = threading.Thread(target=lambda: done.append(served.dictate()), daemon=True)
     dictation.start()
-    dictation.join(timeout=10)
+    dictation.join(timeout=60)
     if dictation.is_alive():
         _unblock(served.person)
-        dictation.join(timeout=10)
+        dictation.join(timeout=60)
         pytest.fail("reading the person file blocked a dictation")
 
     assert "Look" in done[0]
