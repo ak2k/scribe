@@ -551,7 +551,14 @@ def alike(
         _alike(*sides)
         or _alike(*(_in_digits(side) for side in sides))
         or _alike(*([_AMPERSAND.sub(" and ", text) for text in side] for side in sides))
-        or _alike(*([_SHORT_FORM.sub(_long_form, text) for text in side] for side in sides))
+        or _alike(
+            # Not in `before` and `after`: matched tokens are in lower case, so a "vs" there can be
+            # the "VS" of "VS Code", and written out it would fold a "versus" said beside it.
+            [_SHORT_FORM.sub(_long_form, text) for text in first],
+            [_SHORT_FORM.sub(_long_form, text) for text in second],
+            before,
+            after,
+        )
     )
 
 

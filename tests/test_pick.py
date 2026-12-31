@@ -143,6 +143,26 @@ def test_a_title_or_versus_written_short_is_no_spot() -> None:
     assert found == cases
 
 
+def test_an_all_capital_short_form_beside_a_spot_is_not_written_out() -> None:
+    cases = [
+        # The matched "VS" is not the "versus" said next to it, so that word is no repeat.
+        ("use VS versus JetBrains", "use VS Jet Brains", 1),
+        ("every day versus VS", "everyday VS", 1),
+        ("the DR doctor every day", "the DR everyday", 1),
+        ("the MR mister every day", "the MR everyday", 1),
+        # Beside a matched short form, one in a reading is still written out.
+        ("the Dr. Dr. Kim", "the Dr. doctor Kim", 0),
+        ("VS vs. Code", "VS versus Code", 0),
+    ]
+    found: list[tuple[str, str, int]] = []
+    for said, heard, _ in cases:
+        one, other = (_said("so", *text.split(), "now", "today") for text in (said, heard))
+        spots = find_spots(one, other)
+        assert len(find_spots(other, one)) == len(spots)
+        found.append((said, heard, len(spots)))
+    assert found == cases
+
+
 def test_the_docs_name_the_short_forms_that_make_no_spot() -> None:
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     assert (
