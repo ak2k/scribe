@@ -61,6 +61,17 @@ ROWS: list[tuple[Sides, list[Sides]]] = [
             (("doctor.",), ("Drew",), ("Mr.",), ("sat",)),
         ],
     ),
+    # Digits come first, then "&", then the short forms, each rewriting the sides as written.
+    (
+        (("first", "AT&T", "Dr."), ("hat",), ("Mr.",), ("sat",)),
+        [
+            (("first", "AT&T", "Dr."), ("hat",), ("Mr.",), ("sat",)),
+            (("1st", "AT&T", "Dr."), ("hat",), ("Mr.",), ("sat",)),
+            (("first", "AT and T", "Dr."), ("hat",), ("Mr.",), ("sat",)),
+            (("first", "AT&T", "doctor."), ("hat",), ("mister.",), ("sat",)),
+            (("first", "AT&T", "doctor."), ("hat",), ("Mr.",), ("sat",)),
+        ],
+    ),
 ]
 
 
