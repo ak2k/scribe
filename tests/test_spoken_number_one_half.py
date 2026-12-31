@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from scribe.cleanup import verify_numbers
@@ -113,3 +114,21 @@ def test_a_one_before_and_one_half_counts_only_where_the_half_folds_into_it() ->
     assert digitize("minus one and one half percent") == "minus 1.5 percent"
     # A half that runs on into another letter is a longer word.
     assert digitize("this one and one half\u00e9") == "this one and one half\u00e9"
+
+
+def test_a_long_text_is_read_in_linear_time() -> None:
+    def seconds(text: str) -> float:
+        took: list[float] = []
+        for _ in range(3):
+            # The thread's own time, which a busy host does not add to.
+            started = time.thread_time()
+            digitize(text)
+            took.append(time.thread_time() - started)
+        return min(took)
+
+    # A copy, for each number, of the numbers before it takes several times the parts.
+    numbers = "two apples "
+    assert seconds(numbers * 30_000) < 2.5 * 30 * seconds(numbers * 1_000)
+    # A copy, for each half, of the text before it takes over ten times the parts.
+    word, halves = "x" * 1_000_000, " two and one half percent." * 1_000
+    assert seconds(word + halves) < 5 * (seconds(word) + seconds(halves))

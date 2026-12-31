@@ -824,15 +824,16 @@ def _folds_half(
     if not found or found[-1][1] != words[last_end - 1].end:
         return False
     start, end, digits = found[-1]
-    # With the character after the "half", which can make it a longer word.
-    rewritten = text[:start] + digits + text[end : words[index - 1].end + 1]
-    return _AND_A_HALF.match(rewritten, start) is not None
+    # With the one character `_AND_A_HALF` looks at on either side.
+    before = text[max(start - 1, 0) : start]
+    rewritten = before + digits + text[end : words[index - 1].end + 1]
+    return _AND_A_HALF.match(rewritten, len(before)) is not None
 
 
 def _takes_and_half(
-    text: str, words: list[_Word], end: int, found: list[tuple[int, int, str]], dates: set[int]
+    text: str, words: list[_Word], end: int, read: tuple[int, int, str], dates: set[int]
 ) -> bool:
-    """Whether "and a half" or "and one half" follows the number that ends `found` at `end`.
+    """Whether "and a half" or "and one half" follows `read`, the number that ends at `end`.
 
     "and one half" does only where the half folds into that number: the "half" of "one half
     a million", or of a percent after the day of a date, is part of another amount.
@@ -841,9 +842,9 @@ def _takes_and_half(
         return _before_and_a_half(words, end)
     half = end + 2
     return (
-        _folds_half(text, words, half + 1, end, found, after_number=False)
+        _folds_half(text, words, half + 1, end, [read], after_number=False)
         and _half_of_scale(words, half) is None
-        and _half_percent(text, words, half, end, found, dates) is None
+        and _half_percent(text, words, half, end, [read], dates) is None
     )
 
 
@@ -948,7 +949,7 @@ def _replacements(
         # may be a tenth ("the breaking point one dollar").
         signed = index > 0 and words[index - 1].text in _SIGNS
         read = (words[index].start, words[value_end - 1].end, str(value))
-        halved = _takes_and_half(text, words, value_end, [*found, read], dates)
+        halved = _takes_and_half(text, words, value_end, read, dates)
         counted = fraction or signed or halved
         lone_one = value == 1 and value_end == index + 1 and not counted
         if lone_one and _is_one_unit(text, words, value_end):
