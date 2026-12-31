@@ -742,6 +742,27 @@ def test_the_verbs_march_and_may_leave_a_count_its_half_percent() -> None:
     assert found == cases
 
 
+def test_the_end_of_a_written_date_or_price_is_no_count_of_a_half_percent() -> None:
+    dates = ("12/24", "12/24/25", "12-24-25", "2025-12-24", "2025\u20111\u20115")
+    amounts = ("$1\u202f250", "$1 250", "\u20ac 1\u00a0250\u00a0500", "1\u202f250", "1'250")
+    forms = ("half percent", "a half percent", "half a percent", "half of a percent", "0.5%")
+    found = [
+        (lead, said, cleaned, diff.missing, diff.added)
+        for lead in (*dates, *amounts)
+        for said in forms
+        for cleaned in forms
+        for diff in [verify_numbers(f"up {lead} and {said}", f"up {lead} and {cleaned}")]
+        if diff.drifted
+    ]
+    assert found == []
+    # The end of a range, or a number after another one, is a count.
+    for count in ("10-20", "10\u201320", "2025 5", "10 250"):
+        text = f"up {count} and half percent"
+        assert digitize(text) == text
+    assert digitize("up 2-3 and a half percent") == "up 2-3.5 percent"
+    assert digitize("up 10 250 and a half percent") == "up 10 250.5 percent"
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),

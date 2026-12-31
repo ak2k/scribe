@@ -324,10 +324,15 @@ _TO_HALF = re.compile(
     rf"|\s*+(?:{_HYPHEN.pattern}\s*+)?(?={_AND}{_BARE_HALF_PERCENT})"
 )
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
-# that opens with "and", since the count may be cut off there.
+# that opens with "and", since the count may be cut off there. The end of a price or of a longer
+# number is no count: a mark ties it to the digits before it ("12/24"), as a second hyphen does
+# in a date, or a blank that is no plain space groups it with them ("1\u202f250").
 _WRITTEN_BEFORE_HALF = re.compile(
     rf"\A[\W_]*(?={_AND_HALF_PERCENT})"
-    rf"|(?<![^\W_])(?<![.,:])\d{{1,3}}(?:{_TO_HALF.pattern})"
+    rf"|(?P<price>[$€£]\s*+\d{{1,3}}(?:{_BLANK}\d{{3}})*+)(?:{_TO_HALF.pattern})"
+    rf"|(?<![^\W_])(?<![.,:])(?<!\d[^\w\s\-\u2010-\u2014])(?<!\d[^\S \t\n])"
+    rf"(?<!\d{_HYPHEN.pattern}\d{_HYPHEN.pattern})(?<!\d{_HYPHEN.pattern}\d\d{_HYPHEN.pattern})"
+    rf"\d{{1,3}}(?:{_TO_HALF.pattern})"
 )
 # Only "on" or a weekday before the month tells its day from a count: "by May two and half
 # percent of loans" and "prices march two and half percent" hold a count.
@@ -912,8 +917,8 @@ def digitize(text: str) -> str:
     "half a percent", "half of a percent" and "half percent", with "percent" or
     "per cent", are 0.5 ("half a percent" becomes "0.5 percent"), but with no
     article after it a "half" that follows "and" or "and a" is left to its count.
-    Its count is a quantifier, a dozen or a number below 1,000, no price or day of a
-    month, right before that "and" or a comma before it, or was cut off where the
+    Its count is a quantifier, a dozen or a number below 1,000, no price and no part
+    of a date, right before that "and" or a comma before it, or was cut off where the
     "and" opens the text. A number after a month is its day only where "on" or a weekday
     comes before the month. A line break may also part the count from an "and"
     with no article after it. With no count it is 0.5 ("one percent and half
@@ -1001,7 +1006,7 @@ def digitize(text: str) -> str:
     cursor = 0
     written = {match.end() for match in _WRITTEN_BEFORE_HUNDRED.finditer(text)}
     for match in _WRITTEN_BEFORE_HALF.finditer(text):
-        if not _is_price(text, match.start()):
+        if match["price"] is None:
             written.add(match.end())
     days = _days(text)
     dates = {match.end() for match in _DATE_BEFORE_HALF.finditer(text)}
