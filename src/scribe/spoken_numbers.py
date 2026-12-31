@@ -286,12 +286,15 @@ _BILL = re.compile(
     rf"(?:{_JOIN.pattern})(?:bills|coins)(?![A-Za-z])",
     re.ASCII | re.IGNORECASE,
 )
+_MONTH_DAY = (
+    rf"(?<![A-Za-z])(?:{'|'.join(sorted(_MONTHS))})(?:{_JOIN.pattern})"
+    rf"(?P<day>\d{{1,2}}|(?:(?:{'|'.join(_TENS)})(?:{_JOIN.pattern}))?(?:{'|'.join(_UNITS)})"
+    rf"|{'|'.join(_TENS | _TEENS)})"
+)
 # A day after its month name, with the gap across which cleanup takes a repeat of it
 # for a stutter.
 _DAY = re.compile(
-    rf"(?<![A-Za-z])(?:{'|'.join(sorted(_MONTHS))})(?:{_JOIN.pattern})"
-    rf"(?P<day>\d{{1,2}}|(?:(?:{'|'.join(_TENS)})(?:{_JOIN.pattern}))?(?:{'|'.join(_UNITS)})"
-    rf"|{'|'.join(_TENS | _TEENS)})(?:{_BLANK}|{_HYPHEN.pattern}|[,/])+",
+    rf"{_MONTH_DAY}(?:{_BLANK}|{_HYPHEN.pattern}|[,/])+",
     re.ASCII | re.IGNORECASE,
 )
 # A written number leaves a bare "hundred" after it what its spoken form leaves
@@ -310,18 +313,25 @@ _AND_A_HALF = re.compile(
     rf"(?<![^\W_])(?<![.,:])(\d{{1,3}})(?:{_JOIN.pattern})(?i:and)"
     rf"(?:{_JOIN.pattern})(?i:a)(?:{_JOIN.pattern})(?i:half)(?![^\W\d_])"
 )
-_AND_HALF_PERCENT = (
-    rf"(?i:and)(?:{_JOIN.pattern})(?:(?i:a)(?:{_JOIN.pattern}))?"
-    rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of)"
+_AND = rf"(?i:and)(?:{_JOIN.pattern})"
+_BARE_HALF_PERCENT = rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of)"
+_AND_HALF_PERCENT = rf"{_AND}(?:(?i:a)(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
+# What may stand between a count and the "and" of its half. Cleanup adds and drops a comma
+# there. Before a bare "half" it can also be a pause or a line break, with the period of a
+# turn that ends there: cleanup parts a long turn with one. "A half percent" after such a
+# break opens a sentence of its own.
+_TO_HALF = re.compile(
+    rf"(?:{_JOIN.pattern}|,\s*+)(?={_AND_HALF_PERCENT})"
+    rf"|(?:(?:{_BLANK}|[-,;:\u2013\u2014\u2026]|\.{{2,}})++"
+    rf"|(?:[^\S\n]|[-{PUNCTUATION}])*+\n[-\s{PUNCTUATION}]*+)(?={_AND}{_BARE_HALF_PERCENT})"
 )
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
 # that opens with "and", since the count may be cut off there. "$5" counts no percents.
 _WRITTEN_BEFORE_HALF = re.compile(
-    rf"(?:\A[\W_]*|(?<![^\W_])(?<![.,:$€£])(?<![$€£]{_BLANK})\d{{1,3}}"
-    rf"(?:{_JOIN.pattern}|,{_BLANK}*))(?={_AND_HALF_PERCENT})"
+    rf"\A[\W_]*(?={_AND_HALF_PERCENT})"
+    rf"|(?<![^\W_])(?<![.,:$€£])(?<![$€£]{_BLANK})\d{{1,3}}(?:{_TO_HALF.pattern})"
 )
-# Cleanup adds and drops a comma there, so it does not part the "half" from its count.
-_COMMA_BEFORE_HALF = re.compile(rf",{_BLANK}*(?={_AND_HALF_PERCENT})")
+_DATE_BEFORE_HALF = re.compile(rf"(?i:{_MONTH_DAY})(?:{_TO_HALF.pattern})")
 
 
 @dataclass(frozen=True)
@@ -501,7 +511,7 @@ def _is_half_of_count(
     index: int,
     last_end: int,
     found: list[tuple[int, int, str]],
-    days: dict[int, int],
+    dates: set[int],
 ) -> bool:
     """Whether "and" or "and a" ties the "half" at `index` to a count below 1,000.
 
@@ -511,7 +521,7 @@ def _is_half_of_count(
     if lead[-1:] != ["and"] and lead != ["and", "a"]:
         return False
     end = index - 1 if lead[-1] == "and" else index - 2
-    if words[end].start in days:
+    if words[end].start in dates:
         return False
     return last_end == 0 if end == 0 else _ends_in_count(words, end, found)
 
@@ -521,7 +531,7 @@ def _half_percent(
     index: int,
     last_end: int,
     found: list[tuple[int, int, str]],
-    days: dict[int, int],
+    dates: set[int],
 ) -> tuple[str, int] | None:
     """Read the "half a" of "half a percent" at `index` as "0.5"; the percent word stays.
 
@@ -537,7 +547,7 @@ def _half_percent(
     bare = _at(words, end) not in _ARTICLES
     if not bare:
         end += 1
-    if (bare or half > index) and _is_half_of_count(words, half, last_end, found, days):
+    if (bare or half > index) and _is_half_of_count(words, half, last_end, found, dates):
         return None
     if _at(words, end) != "percent" and (_at(words, end), _at(words, end + 1)) != ("per", "cent"):
         return None
@@ -809,7 +819,7 @@ def ends_in_quantifier(text: str) -> bool:
 
 
 def _replacements(
-    text: str, words: list[_Word], days: dict[int, int], *, after_number: bool
+    text: str, words: list[_Word], days: dict[int, int], dates: set[int], *, after_number: bool
 ) -> list[tuple[int, int, str]]:
     found: list[tuple[int, int, str]] = []
     index = 0
@@ -826,7 +836,7 @@ def _replacements(
         amount = (
             _basis_points(words, index)
             or _half_of_scale(words, index)
-            or _half_percent(words, index, last_end, found, days)
+            or _half_percent(words, index, last_end, found, dates)
             or _bare_decimal(text, words, index)
         )
         if amount is not None:
@@ -884,10 +894,11 @@ def digitize(text: str) -> str:
     article after it a "half" that follows "and" or "and a" is left to its count.
     Its count is a quantifier, a dozen or a number below 1,000, no price or day of a
     month, right before that "and" or a comma before it, or was cut off where the
-    "and" opens the text. With no count it is 0.5 ("one percent and half percent"
-    becomes "1 percent and 0.5 percent"). An article before a "half" that is 0.5 goes
-    with it, unless such a count comes first ("minus a half percent" becomes "minus
-    0.5 percent").
+    "and" opens the text. A pause or a line break may also part the count from an
+    "and" with no article after it. With no count it is 0.5 ("one percent and half
+    percent" becomes "1 percent and 0.5 percent"). An article before a "half" that is
+    0.5 goes with it, unless such a count comes first ("minus a half percent" becomes
+    "minus 0.5 percent").
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
@@ -969,14 +980,15 @@ def digitize(text: str) -> str:
     before = (_WRITTEN_BEFORE_HUNDRED, _WRITTEN_BEFORE_HALF)
     written = {match.end() for pattern in before for match in pattern.finditer(text)}
     days = _days(text)
+    dates = {match.end() for match in _DATE_BEFORE_HALF.finditer(text)}
     for chain in _chains(text):
         after_number = chain[0].start in written
-        found = _replacements(text, chain, days, after_number=after_number)
+        found = _replacements(text, chain, days, dates, after_number=after_number)
         for start, end, digits in found:
             pieces.extend([text[cursor:start], digits])
             cursor = end
-        comma = _COMMA_BEFORE_HALF.match(text, chain[-1].end)
-        if comma is not None and _ends_in_count(chain, len(chain), found):
-            written.add(comma.end())
+        gap = _TO_HALF.match(text, chain[-1].end)
+        if gap is not None and _ends_in_count(chain, len(chain), found):
+            written.add(gap.end())
     pieces.append(text[cursor:])
     return _AND_A_HALF.sub(r"\1.5", "".join(pieces))

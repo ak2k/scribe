@@ -6,9 +6,10 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from scribe.cleanup import NumberDiff, chunk_turns, verify_numbers
+from scribe.cleanup import CleanupRequest, NumberDiff, chunk_turns, clean, verify_numbers
 from scribe.schema import Turn
 from scribe.spoken_numbers import digitize
+from tests.cleanup_fakes import FakeBackend
 
 _ONES = [
     "",
@@ -582,6 +583,51 @@ def test_a_half_percent_stays_with_its_count_across_a_comma() -> None:
     assert found == cases
     # Only the half of a percent reaches over the comma.
     assert digitize("two, and a half hundred") == "2, and a half 100"
+
+
+def test_a_long_turn_cut_before_and_half_percent_reads_as_it_did_whole() -> None:
+    found: list[tuple[str, list[str], list[str]]] = []
+    for said in (
+        "The rate rose by one and half percent",
+        "The rate rose by, say, two and half percent",
+        "The rate rose by about 2 and half percent",
+        "The rate rose a couple and half percent",
+        "The rate rose by one, and half percent",
+        "The rate rose by one, and a half percent",
+        "The bill of May 5 and half percent",
+        "He has thoughts on inflation and half percent",
+    ):
+        for size in range(3, len(said.split())):
+            turn = Turn(speaker="A", start=0, end=1, text=said)
+            result = clean(CleanupRequest(turns=[turn]), FakeBackend(), max_words=size)
+            assert result.chunks > 1
+            diff = verify_numbers(said, "\n\n".join(text for _, text in result.kept))
+            if diff.drifted:
+                found.append((said, diff.missing, diff.added))
+    assert found == []
+
+
+def test_a_break_before_and_half_percent_is_read_with_the_count_before_it() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        # A turn's last period, a pause and a line break come and go in cleanup.
+        ("up two\n\nand half percent", "Up two.\n\nAnd half percent.", [], []),
+        ("up two\nand half percent", "up two and half percent", [], []),
+        ("up 2 - and half percent", "up 2 \u2014 and half percent", [], []),
+        ("up two... and half percent", "up two and half percent", [], []),
+        # With no count before the break the half is an amount.
+        ("on inflation\n\nand half percent", "On inflation.\n\nAnd 0.5%.", [], []),
+        ("up 2%\n\nand half percent", "Up 2%.\n\nAnd 0.5%.", [], []),
+        ("up one percent\n\nand half percent", "Up 1%.\n\nAnd 0.5%.", [], []),
+        # So it is where a new sentence says "a half percent".
+        ("We hired two. And half percent", "We hired two. And 0.5%", [], []),
+        ("We hired two.\n\nAnd a half percent", "We hired two.\n\nAnd a 0.5%", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
 
 
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
