@@ -26,7 +26,7 @@ import random
 import re
 import unicodedata
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import pairwise, product
 from typing import TYPE_CHECKING, Literal, Protocol
 
 import anyio
@@ -48,7 +48,7 @@ from scribe.vote import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from structlog.stdlib import BoundLogger
 
@@ -143,6 +143,7 @@ _AMPERSAND = re.compile(r"(?<=\w)&(?=\w)")
 # other words ("VS Code"), and "dr" reads only as "doctor".
 _SHORT_FORM = re.compile(r"\b(?:[Mm]r|[Dd]r|[Vv]s)\b")
 _LONG_FORMS = {"mr": "mister", "dr": "doctor", "vs": "versus"}
+_WRITTEN = re.compile(r"\w+")
 
 
 @dataclass(frozen=True)
@@ -637,8 +638,9 @@ class _Alignment:
 
     # The transcript token a matched step consumes; None on any other step.
     matched: list[str | None]
-    # The token every step consumes, the transcript's where it consumes one of each side.
-    tokens: list[str]
+    # The token each step consumes of each side; None where it consumes none of that side.
+    transcript_tokens: list[str | None]
+    reference_tokens: list[str | None]
     transcript: list[int | None]
     reference: list[int | None]
     # Each word's steps, [first, last + 1), on each side.
@@ -654,26 +656,31 @@ class _Alignment:
         said_tokens = iter([token for word in transcript for token in norm_tokens(word.text)])
         heard_tokens = iter([token for word in reference for token in norm_tokens(word.text)])
         matched: list[str | None] = []
-        tokens: list[str] = []
+        mine: list[str | None] = []
+        theirs: list[str | None] = []
         for kind, said, heard in steps:
-            consumed = [] if said is None else [next(said_tokens)]
-            consumed += [] if heard is None else [next(heard_tokens)]
-            tokens.append(consumed[0])
-            matched.append(consumed[0] if kind == "match" else None)
+            mine.append(None if said is None else next(said_tokens))
+            theirs.append(None if heard is None else next(heard_tokens))
+            matched.append(mine[-1] if kind == "match" else None)
         return cls.over(
-            matched, tokens, [word for _, word, _ in steps], [word for _, _, word in steps]
+            matched,
+            mine,
+            theirs,
+            [word for _, word, _ in steps],
+            [word for _, _, word in steps],
         )
 
     @classmethod
     def over(
         cls,
         matched: list[str | None],
-        tokens: list[str],
+        transcript_tokens: list[str | None],
+        reference_tokens: list[str | None],
         transcript: list[int | None],
         reference: list[int | None],
     ) -> _Alignment:
         said, heard = _extents(transcript), _extents(reference)
-        return cls(matched, tokens, transcript, reference, said, heard)
+        return cls(matched, transcript_tokens, reference_tokens, transcript, reference, said, heard)
 
     def held(self, side: Sequence[int | None]) -> set[int]:
         """Return the words of `side`, one of this alignment's lists, that a matched step takes."""
@@ -732,7 +739,8 @@ class _Alignment:
         `said` and `heard` are the words as read, each "&" as written. Where both have it, the
         name is one token, as to the spots around it.
         """
-        matched, tokens = self.matched[:], self.tokens[:]
+        matched = self.matched[:]
+        mine, theirs = self.transcript_tokens[:], self.reference_tokens[:]
         transcript, reference = self.transcript[:], self.reference[:]
         for name in sorted(_names(said) & self.transcript_extents.keys(), reverse=True):
             start, stop = self.transcript_extents[name]
@@ -741,10 +749,10 @@ class _Alignment:
                 continue
             own = norm_tokens(said[name].text)
             if None not in self.matched[start:stop] and own == norm_tokens(heard[other].text):
-                matched[start:stop] = tokens[start:stop] = own
+                matched[start:stop] = mine[start:stop] = theirs[start:stop] = own
                 transcript[start:stop] = [name] * len(own)
                 reference[start:stop] = [other] * len(own)
-        return _Alignment.over(matched, tokens, transcript, reference)
+        return _Alignment.over(matched, mine, theirs, transcript, reference)
 
     def facing(self, said: Sequence[Word], heard: Sequence[Word]) -> _Alignment:
         """Pair words anew where that brings a name beside the part of it the other side has.
@@ -757,59 +765,93 @@ class _Alignment:
         # The second round, on the steps reversed, looks past the words after a run as the first
         # does past those before it, and turns the steps back.
         for _ in range(2):
-            aligned = aligned._faced(said, heard)._faced(heard, said)
+            # One repair can free the part of another name. Each pairs words nearer the start of
+            # these steps, so the tries end.
+            before = None
+            while aligned != before:
+                before = aligned
+                aligned = aligned._faced(said, heard)._faced(heard, said)
             aligned = _Alignment.over(
                 aligned.matched[::-1],
-                aligned.tokens[::-1],
+                aligned.transcript_tokens[::-1],
+                aligned.reference_tokens[::-1],
                 aligned.transcript[::-1],
                 aligned.reference[::-1],
             )
         return aligned
 
     def _faced(self, mine: Sequence[Word], theirs: Sequence[Word]) -> _Alignment:
-        """Do so for each run of the transcript alone, from the run before it; swap the sides."""
-        matched, side, other = self.matched[:], self.transcript[:], self.reference
-        my_names, their_names = _name_tokens(mine), _name_tokens(theirs)
-        for (_, first), (low, high) in pairwise(self.runs()):
-            if any(word is not None for word in other[low:high]):
-                continue
-            start = first
-            while start and matched[start - 1] is None and side[start - 1] is None:
-                start -= 1
-                # The words between, steps [first, low), would pair with [start, part) instead.
-                part = low - (first - start)
-                over, left = slice(low, high), slice(part, low)
-                if (
-                    self.tokens[start:part] == self.tokens[first:low]
-                    and (
-                        _holds(my_names, side[over], self._said(theirs, other, left))
-                        or _holds(their_names, other[left], self._said(mine, side, over))
-                    )
-                    # No farther apart than the aligner pairs two words.
-                    and all(
-                        abs(mine[one].start - theirs[two].start) <= BAND_S
-                        for one, two in zip(side[first:low], other[start:part], strict=True)
-                        if one is not None and two is not None
-                    )
-                ):
-                    alone = [None] * (first - start)
-                    matched[start:low] = matched[first:low] + alone
-                    side[start:low] = side[first:low] + alone
-                    break
-        return _Alignment.over(matched, self.tokens, other, side)
+        """Do so from each run with words of the reference; swap the sides.
 
-    def _said(
-        self, words: Sequence[Word], side: Sequence[int | None], steps: slice
-    ) -> list[tuple[str, float]]:
-        """Return the tokens `side` has in `steps`, each with the start of its word in `words`."""
-        said = [
-            (word, token)
-            for word, token in zip(side[steps], self.tokens[steps], strict=True)
-            if word is not None
-        ]
-        # In the order said on reversed steps too, so that "you know" reads as a filler.
-        said.sort(key=lambda each: each[0])
-        return [(token, words[word].start) for word, token in said]
+        The words matched between it and a later run of the transcript alone, before the next such
+        run, pair with as many of the reference's from inside it. The rest then lie beside the
+        later run.
+        """
+        matched = self.matched[:]
+        side, other = self.transcript[:], self.reference[:]
+        said, heard = self.transcript_tokens[:], self.reference_tokens[:]
+        my_names, their_names = _name_tokens(mine), _name_tokens(theirs)
+        alone: list[tuple[int, int]] = []
+        # From the last run to the first: a step added moves no run still to be handled.
+        for bound, first in reversed(self.runs()):
+            if all(word is None for word in other[bound:first]):
+                alone.append((bound, first))
+                continue
+            if not alone:
+                continue
+            run = side[bound:first]
+            before = best = _beside(mine, theirs, (run, other[bound:first]))
+            chosen: tuple[int, list[int], list[int], list[int]] | None = None
+            for low, high in alone:
+                held = [at for at in range(first, low) if matched[at] is not None]
+                own, between = _at(matched, held), len(held)
+                there = [at for at in range(bound, low) if other[at] is not None]
+                tokens = _at(heard, there)
+                for index in reversed(range(len(there) - between)):
+                    if tokens[index : index + between] != own:
+                        continue
+                    taken, left = there[index : index + between], there[index + between :]
+                    words = _at(other, left)
+                    if not (
+                        _holds(my_names, side[low:high], _said(theirs, words, _at(heard, left)))
+                        or _holds(their_names, words, _said(mine, side[low:high], said[low:high]))
+                    ):
+                        continue
+                    pairs, partners = _at(side, held), _at(other, taken)
+                    # No farther apart than the aligner pairs two words.
+                    if any(
+                        abs(mine[one].start - theirs[two].start) > BAND_S
+                        for one, two in zip(pairs, partners, strict=True)
+                        if one is not None and two is not None
+                    ):
+                        continue
+                    spots, parts = _beside(
+                        mine, theirs, (run, other[bound : taken[0]]), (side[low:high], words)
+                    )
+                    # A word matched as written weighs as much as a part beside its name, so that
+                    # neither is given up for the other. Of starts that fit as well, the nearest.
+                    fit = (
+                        spots,
+                        parts
+                        + _as_written(mine, theirs, pairs, partners)
+                        - _as_written(mine, theirs, pairs, _at(other, held)),
+                    )
+                    if parts >= before[1] and fit > best:
+                        best, chosen = fit, (low, held, taken, left)
+            alone = []
+            if chosen is None:
+                continue
+            low, held, taken, left = chosen
+            start = taken[0]
+            # This side's words before the ones matched then stand alone.
+            order = [at for at in range(start, low) if side[at] is not None]
+            partner = dict(zip(held, taken, strict=True))
+            ours = [*order, *(None for _ in left)]
+            others = [*(partner.get(at) for at in order), *left]
+            matched[start:low] = _at(matched, ours)
+            side[start:low], said[start:low] = _at(side, ours), _at(said, ours)
+            other[start:low], heard[start:low] = _at(other, others), _at(heard, others)
+        return _Alignment.over(matched, heard, said, other, side)
 
     def spans(self) -> list[tuple[int, int]]:
         """Return the step ranges of the spots, before any is judged a difference in form."""
@@ -908,6 +950,87 @@ def _holds(
         and (len(kept) < UNHEARD_WORDS or name.issuperset(token for token, _ in kept))
         for at, name in (names[word] for word in side if word in names)
     )
+
+
+def _beside(
+    mine: Sequence[Word],
+    theirs: Sequence[Word],
+    *runs: tuple[Sequence[int | None], Sequence[int | None]],
+) -> tuple[int, int]:
+    """Count the `runs` with a name beside a part of it, and the names with a part of their own.
+
+    Any case will do for the first. For the second the part is written as in the name: "AT" is a
+    part of "AT&T", and "at" may be another word.
+    """
+    spots, parts = 0, set[tuple[int, int]]()
+    used = set[int]()
+    for side, other in runs:
+        said = {at: _written(mine[at]) for at in side if at is not None}
+        heard = {at: _written(theirs[at]) for at in other if at is not None}
+        near = {
+            (one, two)
+            for (one, my), (two, their) in product(said.items(), heard.items())
+            if (my.name or their.name) and not my.lower.isdisjoint(their.lower)
+        }
+        parts |= {(one, two) for one, two in near if said[one].tokens & heard[two].tokens}
+        # Two runs with tokens of one word are one spot.
+        spots += any(two not in used for _, two in near)
+        used |= {two for _, two in near}
+    # The most parts in the order said that share no word: the longest rising run of `two`,
+    # which takes one pair at most of each `one`, as those come in falling order.
+    chain: list[int] = []
+    for _, two in sorted(parts, key=lambda pair: (pair[0], -pair[1])):
+        at = bisect.bisect_left(chain, two)
+        chain[at : at + 1] = [two]
+    return spots, len(chain)
+
+
+@dataclass(frozen=True)
+class _Written:
+    """A word's tokens as written, the same in lower case, and whether it is a name."""
+
+    tokens: set[str]
+    lower: set[str]
+    name: bool
+
+
+def _written(word: Word) -> _Written:
+    tokens = set[str](_WRITTEN.findall(word.text))
+    name = _AMPERSAND.search(word.text) is not None
+    return _Written(tokens, {token.lower() for token in tokens}, name)
+
+
+def _as_written(
+    mine: Sequence[Word],
+    theirs: Sequence[Word],
+    side: Sequence[int | None],
+    other: Sequence[int | None],
+) -> int:
+    """Count the steps that pair two words written the same."""
+    return sum(
+        _written(mine[one]) == _written(theirs[two])
+        for one, two in zip(side, other, strict=True)
+        if one is not None and two is not None
+    )
+
+
+def _at[T](steps: Sequence[T | None], order: Iterable[int | None]) -> list[T | None]:
+    """Return what `steps` holds at each step of `order`, None at a None."""
+    return [None if at is None else steps[at] for at in order]
+
+
+def _said(
+    words: Sequence[Word], side: Sequence[int | None], tokens: Sequence[str | None]
+) -> list[tuple[str, float]]:
+    """Return the tokens of the steps in `side`, each with the start of its word in `words`."""
+    said = [
+        (word, token)
+        for word, token in zip(side, tokens, strict=True)
+        if word is not None and token is not None
+    ]
+    # In the order said on reversed steps too, so that "you know" reads as a filler.
+    said.sort(key=lambda each: each[0])
+    return [(token, words[word].start) for word, token in said]
 
 
 def _words(side: Sequence[int | None]) -> range:

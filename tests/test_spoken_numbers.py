@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from scribe.cleanup import NumberDiff, chunk_turns, verify_numbers
+from scribe.cleanup import CleanupRequest, NumberDiff, chunk_turns, clean, verify_numbers
 from scribe.schema import Turn
 from scribe.spoken_numbers import digitize
+from tests.cleanup_fakes import FakeBackend
 
 _ONES = [
     "",
@@ -435,6 +438,375 @@ def test_half_a_million_is_checked_as_half_of_it() -> None:
         '("half a million" becomes "500000").'
     )
     assert sentence in doc
+
+
+def test_half_a_percent_is_checked_as_half_of_one() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("up half a percent", "up 0.5%", [], []),
+        ("up half a per cent", "up 0.5%", [], []),
+        ("up half a percent", "up .5 percent", [], []),
+        ("up half a percent", "up half a percent", [], []),
+        ("up half a percent", "up 5%", ["0.5%"], ["5%"]),
+        ("up half a percent", "up", ["0.5%"], []),
+        # The same amount in other words is still the same amount.
+        ("up a half percent", "up 0.5%", [], []),
+        ("up half a percent", "up half percent", [], []),
+        ("up half a percent", "up half of a percent", [], []),
+        # A count and a half, and a longer word, stay as they are.
+        ("up one and a half percent", "up 1.5%", [], []),
+        ("up one and half percent", "up one and half percent", [], []),
+        ("half a percentage point", "half a percentage point", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+
+
+def test_the_half_percent_rule_has_its_limits_and_is_written_down() -> None:
+    # A bare "half" after "and" is left to its count, also where "and" opens the text.
+    assert digitize("up one and half percent") == "up one and half percent"
+    assert digitize("and half percent") == "and half percent"
+    # "of" is read only before an article, and an article ends the tie to "and".
+    assert digitize("up half of percent") == "up half of percent"
+    assert digitize("up one percent and half a percent") == "up 1 percent and 0.5 percent"
+
+    doc = " ".join((digitize.__doc__ or "").split())
+    sentence = (
+        '"half a percent", "half of a percent" and "half percent", with "percent" or '
+        '"per cent", are 0.5 ("half a percent" becomes "0.5 percent"), but with no '
+        'article after it a "half" that follows "and" or "and a" is left to its count.'
+    )
+    assert sentence in doc
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    assert (
+        'The number check reads "half a percent", "half of a percent" and "half percent" '
+        '("per cent" too) as 0.5 percent, so "0.5%" written for one is no difference.'
+    ) in " ".join(readme.read_text(encoding="utf-8").split())
+
+
+def test_a_half_percent_after_and_with_no_count_reads_the_same_in_every_form() -> None:
+    forms = ("half percent", "a half percent", "half a percent", "half of a percent", "0.5%")
+    leads = [
+        ("one percent and", "1% and"),
+        ("one percent and", "one percent, and"),
+        ("inflation and", "inflation, and"),
+        ("a fee of five dollars and", "a fee of $5 and"),
+        ("two percent in twenty twenty five and", "2% in 2025 and"),
+        ("two percent on May fifth and", "2% on May 5 and"),
+    ]
+    found = [
+        (f"{before} {said}", f"{after} {cleaned}", diff.missing, diff.added)
+        for spoken, written in leads
+        for before, after in ((spoken, spoken), (spoken, written), (written, spoken))
+        for said in forms
+        for cleaned in forms
+        for diff in [verify_numbers(f"{before} {said}", f"{after} {cleaned}")]
+        if diff.missing or diff.added
+    ]
+    assert found == []
+    # A count right before "and" keeps its half, spoken or written.
+    for count in ("one", "two", "2", "twenty five", "25", "a couple"):
+        assert "0.5" not in digitize(f"up {count} and half percent"), count
+        assert "0.5" not in digitize(f"up {count} and a half percent"), count
+
+
+def test_an_article_before_half_percent_is_part_of_the_amount() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("minus half a percent", "minus a half percent", [], []),
+        ("minus a half percent", "-0.5%", [], []),
+        ("negative a half per cent", "-0.5%", [], []),
+        ("minus a half percent", "0.5%", ["-0.5%"], ["0.5%"]),
+        # A repeat of the amount is one value, whatever the form.
+        ("up half a percent, half a percent", "up half a percent, a half percent", [], []),
+        ("up one and a half percent", "up 1.5%", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+
+
+def test_the_readme_says_which_half_percent_is_left_to_its_number() -> None:
+    diff = verify_numbers("up one and half percent", "up one and 0.5%")
+    assert (diff.missing, diff.added) == ([], ["0.5%"])
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    assert (
+        'so "0.5%" written for one is no difference. A "half percent" after a number and "and", '
+        'as in "one and half percent", belongs to that number and is not read.'
+    ) in " ".join(readme.read_text(encoding="utf-8").split())
+
+
+def test_half_a_percentage_point_is_not_read_as_half_a_percent() -> None:
+    for text in ("up half a percentage point", "up half percentage points"):
+        assert digitize(text) == text
+
+
+def test_which_half_percent_is_left_to_a_count() -> None:
+    cases = {
+        # An opening mark or blank does not hide that the count may be cut off.
+        "\n... and half percent": "\n... and half percent",
+        # A decimal, a price or a number from 1,000 up has no half after it.
+        "up one point five and half percent": "up 1.5 and 0.5 percent",
+        "up 1.5 and half percent": "up 1.5 and 0.5 percent",
+        "a fee of $ 5 and half percent": "a fee of $ 5 and 0.5 percent",
+        "1,000 and half percent": "1,000 and 0.5 percent",
+        # An article after "half" makes it 0.5 also beside a count.
+        "two and half a percent": "2 and 0.5 percent",
+        "two and a half a percent": "2 and a 0.5 percent",
+        "2 and a half of a percent": "2 and a 0.5 percent",
+    }
+    assert {text: digitize(text) for text in cases} == cases
+
+
+def test_a_half_percent_stays_with_its_count_across_a_comma() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("up one, and a half percent", "up 0.5%", [], ["0.5%"]),
+        ("up a dozen and a half percent", "up 0.5%", [], ["0.5%"]),
+        ("up two, and half percent", "up two and half percent", [], []),
+        ("up 2 and half percent", "up 2, and half percent", [], []),
+        ("up a couple, and half percent", "up a couple and half percent", [], []),
+        # A day, a year or a percentage before the comma is no count.
+        ("on May five, and half percent", "on May 5, and half a percent", [], []),
+        ("in twenty twenty five, and half percent", "in 2025, and half a percent", [], []),
+        ("up one percent, and half percent", "up 1%, and half a percent", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+    # Only the half of a percent reaches over the comma.
+    assert digitize("two, and a half hundred") == "2, and a half 100"
+
+
+def test_a_long_turn_cut_before_and_half_percent_reads_as_it_did_whole() -> None:
+    found: list[tuple[str, list[str], list[str]]] = []
+    for said in (
+        "The rate rose by one and half percent",
+        "The rate rose by, say, two and half percent",
+        "The rate rose by about 2 and half percent",
+        "The rate rose a couple and half percent",
+        "The rate rose by one, and half percent",
+        "The rate rose by one, and a half percent",
+        "The rate rose by two - and half percent",
+        "The bill of May 5 and half percent",
+        "He has thoughts on inflation and half percent",
+    ):
+        for size in range(3, len(said.split())):
+            turn = Turn(speaker="A", start=0, end=1, text=said)
+            result = clean(CleanupRequest(turns=[turn]), FakeBackend(), max_words=size)
+            assert result.chunks > 1
+            diff = verify_numbers(said, "\n\n".join(text for _, text in result.kept))
+            if diff.drifted:
+                found.append((said, diff.missing, diff.added))
+    assert found == []
+
+
+def test_a_break_before_and_half_percent_is_read_with_the_count_before_it() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("up two\n\nand half percent", "up two and half percent", [], []),
+        ("up 2\nand half percent", "up two and half percent", [], []),
+        # With no count before the break the half is an amount.
+        ("on inflation\n\nand half percent", "On inflation.\n\nAnd 0.5%.", [], []),
+        ("up 2%\n\nand half percent", "Up 2%.\n\nAnd 0.5%.", [], []),
+        ("up one percent\n\nand half percent", "Up 1%.\n\nAnd 0.5%.", [], []),
+        ("We hired two\n\nand a half percent", "We hired two.\n\nAnd a 0.5%", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+
+
+def test_a_half_percent_after_a_sentence_or_a_pause_is_an_amount() -> None:
+    forms = ("half percent", "a half percent", "half a percent", "0.5%")
+    found = [
+        (f"{count}{gap}And {said}", cleaned, diff.missing, diff.added)
+        for count in ("two", "2", "a couple")
+        for gap in (". ", ".\n\n", "?\n\n", " \u2014 ", "... ", "; ")
+        for said in forms
+        for cleaned in forms
+        for diff in [verify_numbers(f"{count}{gap}And {said}", f"{count}{gap}And {cleaned}")]
+        if diff.drifted
+    ]
+    assert found == []
+
+
+def test_a_price_is_no_count_of_a_half_percent_whatever_blanks_it_holds() -> None:
+    blanks = ("", " ", "  ", "\t ", "\u00a0 ", " " * 9)
+    fees = [f"{sign}{gap}5" for sign in "$\u20ac\u00a3" for gap in blanks]
+    fees += [f"${gap}five" for gap in blanks[1:]]
+    found = [
+        (fee, form, diff.missing, diff.added)
+        for fee in fees
+        for form in ("half percent", "a half percent", "half a percent", "0.5%")
+        for diff in [verify_numbers(f"A fee of {fee} and {form}", f"A fee of {fee} and 0.5%")]
+        if diff.drifted
+    ]
+    assert found == []
+    # So a lost percentage is reported beside each of them.
+    for fee in fees:
+        assert verify_numbers(f"A fee of {fee} and half percent", f"A fee of {fee}").missing == [
+            "0.5%"
+        ], fee
+    assert digitize("a fee of $  one and half percent") == "a fee of $  one and 0.5 percent"
+
+
+def test_a_number_and_a_half_percent_after_a_month_is_one_amount() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("In May one and a half percent of loans", "In May, 1.5% of loans", [], []),
+        ("In May one and a half percent", "In May 1 and 0.5%", ["1.5%"], ["1", "0.5%"]),
+        ("By May 2 and a half percent of loans", "By May, 2.5% of loans", [], []),
+        ("Prices march two and a half percent", "Prices march 2.5%", [], []),
+        # With no "on" the number is no day, so its bare half stays with it too.
+        ("In May two and half percent", "In May, two and half percent", [], []),
+        ("in early May 2 and half percent", "In early May, 2 and half percent", [], []),
+        # An ordinal is a day, and so is a number after "on".
+        ("on May five and a half percent", "on May 5 and 0.5%", [], []),
+        ("since May fifth and half percent", "since May 5 and 0.5%", [], []),
+        ("since May fifth, and a half percent", "since May 5, and 0.5%", [], []),
+        ("on May five\n\nand half percent", "on May 5.\n\nAnd 0.5%", [], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+    for lead in ("in", "during", "early", "mid", "late", "last", "this", "next"):
+        assert digitize(f"{lead} May 2 and half percent") == f"{lead} May 2 and half percent"
+
+
+def test_a_dash_between_half_and_percent_parts_the_two() -> None:
+    first = "That was the first half"
+    pairs = [
+        (f"{first} - percent changes come next.", f"{first}. Percent changes come next."),
+        (f"{first} -percent changes come next.", f"{first}. Percent changes come next."),
+        (f"{first} - per cent changes come next.", f"{first}. Per cent changes come next."),
+        (f"{first} - a percent change comes next.", f"{first}. A percent change comes next."),
+        ("They took half of a - percent signs aside", "They took half of a, percent signs aside"),
+        ("They gave half per - cent coins only", "They gave half per, cent coins only"),
+    ]
+    found = [
+        (before, diff.missing, diff.added)
+        for before, after in pairs
+        for diff in [verify_numbers(before, after)]
+        if diff.drifted
+    ]
+    assert found == []
+    # An unspaced hyphen joins them.
+    for said in ("half-percent", "half-a-percent", "half a per-cent", "half  of  a  percent"):
+        assert verify_numbers(f"a {said} rise", "a 0.5% rise").drifted is False, said
+
+
+def test_a_number_after_a_month_is_a_day_only_after_on_or_a_weekday() -> None:
+    rest = "and half percent of loans were overdue"
+    found = [
+        (f"{lead} {count}", diff.missing, diff.added)
+        for lead in ("By May", "Since May", "Until May", "As of May", "May", "In May")
+        for count in ("one", "two", "2", "twenty five")
+        for diff in [verify_numbers(f"{lead} {count} {rest}", f"{lead}, {count} {rest}")]
+        if diff.drifted
+    ]
+    assert found == []
+    # So "0.5%" written for a count and its half is reported.
+    for lead in ("By May", "Since May", "May"):
+        diff = verify_numbers(f"{lead} one {rest}", f"{lead} 0.5% of loans were overdue")
+        assert (diff.missing, diff.added) == ([], ["0.5%"]), lead
+    # The half after a day is an amount of its own.
+    for day in ("on May five", "on May 5", "On Friday, May 5", "since monday may five"):
+        for form in ("half percent", "a half percent", "half a percent"):
+            assert not verify_numbers(f"{day} and {form}", f"{day} and 0.5%").drifted, (day, form)
+
+
+def test_the_verbs_march_and_may_leave_a_count_its_half_percent() -> None:
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        ("Prices march two and half percent", "Prices march 2 and half percent", [], []),
+        ("Prices march two and half percent", "Prices march 2 and 0.5%", [], ["0.5%"]),
+        ("Results may one and half percent", "Results may one and 0.5%", [], ["0.5%"]),
+        ("Results may one and half percent", "Results may 0.5%", [], ["0.5%"]),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+
+
+def test_the_end_of_a_written_date_or_price_is_no_count_of_a_half_percent() -> None:
+    dates = ("12/24", "12/24/25", "12-24-25", "2025-12-24", "2025\u20111\u20115")
+    amounts = ("$1\u202f250", "$1 250", "\u20ac 1\u00a0250\u00a0500", "1\u202f250", "1'250")
+    forms = ("half percent", "a half percent", "half a percent", "half of a percent", "0.5%")
+    found = [
+        (lead, said, cleaned, diff.missing, diff.added)
+        for lead in (*dates, *amounts)
+        for said in forms
+        for cleaned in forms
+        for diff in [verify_numbers(f"up {lead} and {said}", f"up {lead} and {cleaned}")]
+        if diff.drifted
+    ]
+    assert found == []
+    # The end of a range, or a number after another one, is a count.
+    for count in ("10-20", "10\u201320", "2025 5", "10 250"):
+        text = f"up {count} and half percent"
+        assert digitize(text) == text
+    assert digitize("up 2-3 and a half percent") == "up 2-3.5 percent"
+    assert digitize("up 10 250 and a half percent") == "up 10 250.5 percent"
+
+
+def test_a_new_turn_that_opens_with_and_has_a_half_percent_of_its_own() -> None:
+    forms = ("half percent", "a half percent", "half a percent", "half of a percent", "0.5%")
+    found: list[tuple[str, str, str, list[str], list[str]]] = []
+    for last in ("We hired two", "We hired 2", "We hired a couple", "We hired two,"):
+        for said in forms:
+            turns = [
+                Turn(speaker="A", start=0, end=1, text=last),
+                Turn(speaker="B", start=1, end=2, text=f"And {said} of payroll goes to training"),
+            ]
+            for cleaned in forms:
+                backend = FakeBackend(
+                    mutate=lambda reply, said=said, cleaned=cleaned: reply.replace(
+                        f"And {said} of", f"And {cleaned} of"
+                    )
+                )
+                kept = clean(CleanupRequest(turns=turns), backend).kept
+                assert f"And {cleaned} of payroll" in kept[1][1]
+                diff = verify_numbers(
+                    "\n\n".join(turn.text for turn in turns), "\n\n".join(text for _, text in kept)
+                )
+                if diff.drifted:
+                    found.append((last, said, cleaned, diff.missing, diff.added))
+    assert found == []
+
+
+def test_a_long_turn_cut_after_a_dozen_or_a_quantifier_reads_as_it_did_whole() -> None:
+    turns = [
+        f"The rate rose by {count} {half}"
+        for count in ("a dozen", "a dozen -", "a couple", "a few", "several", "a couple hundred")
+        for half in ("and a half percent", "and a half per cent", "and half percent")
+    ]
+    turns += ["THE RATE ROSE BY A DOZEN AND A HALF PERCENT", "IT ROSE BY TWO AND HALF PERCENT"]
+    found: list[tuple[str, list[str], list[str]]] = []
+    for said in turns:
+        for size in range(3, len(said.split())):
+            turn = Turn(speaker="A", start=0, end=1, text=said)
+            result = clean(CleanupRequest(turns=[turn]), FakeBackend(), max_words=size)
+            assert result.chunks > 1
+            diff = verify_numbers(said, "\n\n".join(text for _, text in result.kept))
+            if diff.drifted:
+                found.append((said, diff.missing, diff.added))
+    assert found == []
+    # "one and a half percent" is read whole, so its half is an amount after the break.
+    assert digitize("We hired one\n\nand a half percent") == "We hired one\n\nand 0.5 percent"
 
 
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:

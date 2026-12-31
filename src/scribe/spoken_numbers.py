@@ -286,12 +286,15 @@ _BILL = re.compile(
     rf"(?:{_JOIN.pattern})(?:bills|coins)(?![A-Za-z])",
     re.ASCII | re.IGNORECASE,
 )
+_MONTH_DAY = (
+    rf"(?<![A-Za-z])(?:{'|'.join(sorted(_MONTHS))})(?:{_JOIN.pattern})"
+    rf"(?P<day>\d{{1,2}}|(?:(?:{'|'.join(_TENS)})(?:{_JOIN.pattern}))?(?:{'|'.join(_UNITS)})"
+    rf"|{'|'.join(_TENS | _TEENS)})"
+)
 # A day after its month name, with the gap across which cleanup takes a repeat of it
 # for a stutter.
 _DAY = re.compile(
-    rf"(?<![A-Za-z])(?:{'|'.join(sorted(_MONTHS))})(?:{_JOIN.pattern})"
-    rf"(?P<day>\d{{1,2}}|(?:(?:{'|'.join(_TENS)})(?:{_JOIN.pattern}))?(?:{'|'.join(_UNITS)})"
-    rf"|{'|'.join(_TENS | _TEENS)})(?:{_BLANK}|{_HYPHEN.pattern}|[,/])+",
+    rf"{_MONTH_DAY}(?:{_BLANK}|{_HYPHEN.pattern}|[,/])+",
     re.ASCII | re.IGNORECASE,
 )
 # A written number leaves a bare "hundred" after it what its spoken form leaves
@@ -309,6 +312,40 @@ _WRITTEN_BEFORE_HUNDRED = re.compile(
 _AND_A_HALF = re.compile(
     rf"(?<![^\W_])(?<![.,:])(\d{{1,3}})(?:{_JOIN.pattern})(?i:and)"
     rf"(?:{_JOIN.pattern})(?i:a)(?:{_JOIN.pattern})(?i:half)(?![^\W\d_])"
+)
+_AND = rf"(?i:and)(?:{_JOIN.pattern})"
+_BARE_HALF_PERCENT = rf"(?i:half)(?:{_JOIN.pattern})(?i:per|of)"
+_AND_HALF_PERCENT = rf"{_AND}(?:(?i:a)(?:{_JOIN.pattern}))?{_BARE_HALF_PERCENT}"
+# What may stand between a count and the "and" of its half. Cleanup adds and drops a comma
+# there, and parts a long turn with a line break. A half after a period or a pause is an
+# amount of its own, and so is "a half percent" after a line break with no comma. After a line
+# break "And" opens a sentence of the next turn, where "and" can go on with a cut one.
+_TO_HALF = re.compile(
+    rf"(?:{_JOIN.pattern}|,{_BLANK}*+)(?={_AND_HALF_PERCENT})"
+    rf"|,\s*+(?!And)(?={_AND_HALF_PERCENT})"
+    rf"|\s*+(?:{_HYPHEN.pattern}\s*+)?(?!And)(?={_AND}{_BARE_HALF_PERCENT})"
+)
+# After a dozen or a quantifier "and a half percent" is not read, so it is not read after a
+# line break there either.
+_UNREAD_TO_HALF = re.compile(
+    rf"{_TO_HALF.pattern}|\s*+(?:{_HYPHEN.pattern}\s*+)?(?!And)(?={_AND_HALF_PERCENT})"
+)
+# A written count that the "half" of "2 and half percent" belongs to, or the start of a text
+# that opens with "and", since the count may be cut off there. The end of a price or of a longer
+# number is no count: a mark ties it to the digits before it ("12/24"), as a second hyphen does
+# in a date, or a blank that is no plain space groups it with them ("1\u202f250").
+_WRITTEN_BEFORE_HALF = re.compile(
+    rf"\A[\W_]*(?={_AND_HALF_PERCENT})"
+    rf"|(?P<price>[$€£]\s*+\d{{1,3}}(?:{_BLANK}\d{{3}})*+)(?:{_TO_HALF.pattern})"
+    rf"|(?<![^\W_])(?<![.,:])(?<!\d[^\w\s\-\u2010-\u2014])(?<!\d[^\S \t\n])"
+    rf"(?<!\d{_HYPHEN.pattern}\d{_HYPHEN.pattern})(?<!\d{_HYPHEN.pattern}\d\d{_HYPHEN.pattern})"
+    rf"\d{{1,3}}(?:{_TO_HALF.pattern})"
+)
+# Only "on" or a weekday before the month tells its day from a count: "by May two and half
+# percent of loans" and "prices march two and half percent" hold a count.
+_DATE_BEFORE_HALF = re.compile(
+    rf"(?i:(?<![a-z])(?:on|(?:mon|tues|wednes|thurs|fri|satur|sun)day,?)(?:{_JOIN.pattern})"
+    rf"{_MONTH_DAY})(?:{_TO_HALF.pattern})"
 )
 
 
@@ -472,6 +509,92 @@ def _half_of_scale(words: list[_Word], index: int) -> tuple[str, int] | None:
         return None
     scale = _SCALES.get(_at(words, index + 2))
     return None if scale is None else (str(scale // 2), index + 3)
+
+
+def _is_price(text: str, start: int) -> bool:
+    """Whether a currency sign stands before the number at `start`, across any blanks."""
+    while start > 0 and text[start - 1].isspace():
+        start -= 1
+    return start > 0 and text[start - 1] in "$€£"
+
+
+def _ends_in_count(
+    text: str, words: list[_Word], end: int, found: list[tuple[int, int, str]]
+) -> bool:
+    """Whether the word before `end` ends a count below 1,000 or a quantifier, and no price."""
+    last = words[end - 1]
+    if found and found[-1][1] == last.end:
+        start, _, digits = found[-1]
+        counts = digits.isdecimal() and int(digits) < _SCALES["thousand"]
+        return counts and not _is_price(text, start)
+    # `found` leaves out a lone "one" and a "hundred" after a quantifier.
+    counts = last.text in _QUANTIFIERS | _SIZES | {"dozen"}
+    return counts and not _is_price(text, last.start)
+
+
+def _is_half_of_count(
+    text: str,
+    words: list[_Word],
+    index: int,
+    last_end: int,
+    found: list[tuple[int, int, str]],
+    dates: set[int],
+) -> bool:
+    """Whether "and" or "and a" ties the "half" at `index` to a count below 1,000.
+
+    `last_end` is 0 where a count comes before the chain. The day of a date is no count.
+    """
+    lead = [word.text for word in words[max(index - 2, 0) : index]]
+    if lead[-1:] != ["and"] and lead != ["and", "a"]:
+        return False
+    end = index - 1 if lead[-1] == "and" else index - 2
+    if words[end].start in dates:
+        return False
+    return last_end == 0 if end == 0 else _ends_in_count(text, words, end, found)
+
+
+def _next_half(text: str, words: list[_Word], found: list[tuple[int, int, str]]) -> int | None:
+    """Where the "and" stands that ties a "half percent" after `words` to their last count."""
+    if not _ends_in_count(text, words, len(words), found):
+        return None
+    last = words[-1]
+    # "one and a half percent" is read, as 1.5, though a lone "one" is not in `found`.
+    read = last.text == "one" or (bool(found) and found[-1][1] == last.end)
+    gap = (_TO_HALF if read else _UNREAD_TO_HALF).match(text, last.end)
+    return None if gap is None else gap.end()
+
+
+def _half_percent(
+    text: str,
+    words: list[_Word],
+    index: int,
+    last_end: int,
+    found: list[tuple[int, int, str]],
+    dates: set[int],
+) -> tuple[str, int] | None:
+    """Read the "half a" of "half a percent" at `index` as "0.5"; the percent word stays.
+
+    An article before "half" goes with it: left in the text, it would part a "minus" from
+    the number.
+    """
+    half = index + 1 if _at(words, index) in _ARTICLES else index
+    if _at(words, half) != "half":
+        return None
+    end = half + 1
+    if _at(words, end) == "of" and _at(words, end + 1) in _ARTICLES:
+        end += 1
+    bare = _at(words, end) not in _ARTICLES
+    if not bare:
+        end += 1
+    if (bare or half > index) and _is_half_of_count(text, words, half, last_end, found, dates):
+        return None
+    last = end if _at(words, end) == "percent" else end + 1
+    if last > end and (_at(words, end), _at(words, last)) != ("per", "cent"):
+        return None
+    # A dash parts them: "the first half - percent changes come next".
+    if not all(_is_dashless(text, words, joined) for joined in range(half + 1, last + 1)):
+        return None
+    return "0.5", end
 
 
 def _bare_decimal(text: str, words: list[_Word], index: int) -> tuple[str, int] | None:
@@ -739,7 +862,7 @@ def ends_in_quantifier(text: str) -> bool:
 
 
 def _replacements(
-    text: str, words: list[_Word], days: dict[int, int], *, after_number: bool
+    text: str, words: list[_Word], days: dict[int, int], dates: set[int], *, after_number: bool
 ) -> list[tuple[int, int, str]]:
     found: list[tuple[int, int, str]] = []
     index = 0
@@ -756,6 +879,7 @@ def _replacements(
         amount = (
             _basis_points(words, index)
             or _half_of_scale(words, index)
+            or _half_percent(text, words, index, last_end, found, dates)
             or _bare_decimal(text, words, index)
         )
         if amount is not None:
@@ -808,6 +932,19 @@ def digitize(text: str) -> str:
     token), and a year spoken in halves ("twenty twenty-six" becomes "2026").
     "half a" or "half an" before a scale word is half of that scale ("half a
     million" becomes "500000").
+    "half a percent", "half of a percent" and "half percent", with "percent" or
+    "per cent", are 0.5 ("half a percent" becomes "0.5 percent"), but with no
+    article after it a "half" that follows "and" or "and a" is left to its count.
+    Its count is a quantifier, a dozen or a number below 1,000, no price and no part
+    of a date, right before that "and" or a comma before it, or was cut off where the
+    "and" opens the text. A number after a month is its day only where "on" or a weekday
+    comes before the month. A line break may also part the count from an "and" with no
+    article after it, or a quantifier or a dozen from any "and", but an "And" after a
+    line break opens a sentence of its own. With no count it is 0.5 ("one percent and
+    half percent" becomes "1 percent and 0.5 percent"). An article before a "half" that
+    is 0.5 goes with it, unless such a count comes first ("minus a half percent" becomes
+    "minus 0.5 percent"). A dash between "half" and the percent word leaves both as
+    they are.
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
@@ -887,11 +1024,19 @@ def digitize(text: str) -> str:
     pieces: list[str] = []
     cursor = 0
     written = {match.end() for match in _WRITTEN_BEFORE_HUNDRED.finditer(text)}
+    for match in _WRITTEN_BEFORE_HALF.finditer(text):
+        if match["price"] is None:
+            written.add(match.end())
     days = _days(text)
+    dates = {match.end() for match in _DATE_BEFORE_HALF.finditer(text)}
     for chain in _chains(text):
         after_number = chain[0].start in written
-        for start, end, digits in _replacements(text, chain, days, after_number=after_number):
+        found = _replacements(text, chain, days, dates, after_number=after_number)
+        for start, end, digits in found:
             pieces.extend([text[cursor:start], digits])
             cursor = end
+        half = _next_half(text, chain, found)
+        if half is not None:
+            written.add(half)
     pieces.append(text[cursor:])
     return _AND_A_HALF.sub(r"\1.5", "".join(pieces))

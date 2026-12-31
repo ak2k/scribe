@@ -185,3 +185,224 @@ def test_a_filler_of_two_words_counts_for_nothing_after_the_part_of_a_name_eithe
 
     assert _spots(said, heard) == [("AT&T", "AT you know")]
     assert _spots(heard, said) == [("AT you know", "AT&T")]
+
+
+def test_a_name_heard_in_part_is_the_spot_where_the_other_side_misses_a_word_near_it() -> None:
+    cases = {
+        # The "at" both sides have pairs with "AT", and "was" with the other "at".
+        "word before": (_said("she was at AT&T today"), _said("she at AT today")),
+        "two words before": (_said("she was really at AT&T today"), _said("she at AT today")),
+        "word after, late": (_said("AT&T at the home"), _said("AT at home", 1.0)),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard) in cases.items()
+    }
+
+    assert found == {name: ([("AT&T", "AT")], [("AT", "AT&T")]) for name in cases}
+    # Each name is tried, though a step added for one moves the steps after it.
+    said = _said("she was at AT&T today and he was at AT&T too")
+    heard = _said("she at AT today and he at AT too")
+    assert _spots(said, heard) == [("AT&T", "AT"), ("AT&T", "AT")]
+    assert _spots(heard, said) == [("AT", "AT&T"), ("AT", "AT&T")]
+    # A name both sides write is one token again on both sides before words are paired anew.
+    said, heard = _said("AT R&D at AT&T R&D"), _said("R&D at AT R&D")
+    assert _spots(said, heard) == [("AT&T", "AT")]
+    assert _spots(heard, said) == [("AT", "AT&T")]
+    # The reference's tokens move with its words, for the tries that follow.
+    said, heard = _said("R&D AT&T at AT&T"), _said("sales R&D AT at", 1.0)
+    assert _spots(said, heard) == [("AT&T", "AT")]
+    assert _spots(heard, said) == [("AT", "AT&T")]
+
+
+def test_a_name_said_twice_stays_beside_the_part_of_it_written_as_in_the_name() -> None:
+    cases = {
+        # Each "at" is the word both sides heard. Only the "AT" is a part of the name.
+        "first name missed": (
+            _said("we use AT&T at AT&T today"),
+            [*_said("we use"), *_said("at AT today", 3.0)],
+        ),
+        "first name missed, no word before": (_said("AT&T at AT&T today"), _said("at AT today", 1)),
+        "first name heard": (
+            _said("we AT&T AT&T at AT&T we"),
+            [*_said("we AT&T"), *_said("at AT we", 3.0)],
+        ),
+        "word before missed, late": (_said("AT&T AT&T today", 2.0), _said("at AT&T AT today")),
+        "written apart after": (_said("AT&T AT&T today"), _said("AT AT&T AT and T today")),
+        # The "at" of the other side is beside the second name until the words are paired anew.
+        "second name missed": (_said("AT&T at AT&T"), _said("AT at", 1.0)),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard) in cases.items()
+    }
+
+    assert found == {name: ([("AT&T", "AT")], [("AT", "AT&T")]) for name in cases}
+    # One "AT" is the part of one name only, so two names in a run need two of them.
+    said, heard = _said("AT&T AT&T at AT&T"), _said("AT AT at")
+    assert _spots(said, heard) == [("AT&T AT&T", "AT AT")]
+    assert _spots(heard, said) == [("AT AT", "AT&T AT&T")]
+    # Of two names in a run, one may go to another part where the other keeps its own.
+    said, heard = _said("at AT&T AT AT AT&T AT&T"), _said("at AT AT AT AT", 1.0)
+    assert _spots(said, heard) == [("AT&T", "AT"), ("AT&T AT&T", "AT")]
+    assert _spots(heard, said) == [("AT", "AT&T"), ("AT", "AT&T AT&T")]
+
+
+def test_a_word_counts_as_the_part_of_one_name_and_a_name_as_having_one_part() -> None:
+    cases = {
+        # "T-Mobile" is two tokens and one word, so the second name needs the "AT".
+        "a word of two tokens": (
+            _said("AT&T AT&T at AT&T"),
+            _said("T-Mobile AT at"),
+            ("AT&T AT&T", "T-Mobile AT"),
+        ),
+        "a name in two parts": (
+            _said("Sales&Marketing AT&T AT&T at AT&T", 1.0),
+            _said("Sales Marketing AT AT at"),
+            ("Sales&Marketing AT&T AT&T", "Sales Marketing AT AT"),
+        ),
+        # Its "AT" and its "R" lie on either side of the "at", and are one word all the same.
+        "a word around the word both heard": (
+            _said("AT&T at AT&T at"),
+            _said("AT-at-R at", 3.0),
+            ("at AT&T", "AT-at-R"),
+        ),
+        # The first "AT" is no second part of the last name.
+        "each name with its part": (
+            _said("AT&T at AT&T"),
+            [*_said("AT"), *_said("AT at", 2.0)],
+            ("AT&T at AT&T", "AT AT at"),
+        ),
+        "a name on each side": (
+            _said("AT AT AT AT&T"),
+            _said("AT AT&T AT", 1.0),
+            ("AT AT&T", "AT&T AT"),
+        ),
+        # An "at" is no part of an "at": only a name has parts.
+        "the same word on both sides": (
+            [*_said("at R&D", 1.0), *_said("at", 4.0)],
+            [*_said("the at", 1.0), *_said("at r", 5.0)],
+            ("R&D at", "r"),
+        ),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard, _) in cases.items()
+    }
+
+    assert found == {
+        name: ([(whole, part)], [(part, whole)]) for name, (_, _, (whole, part)) in cases.items()
+    }
+
+
+def test_a_name_is_tried_again_once_the_name_before_it_is_beside_the_word_both_heard() -> None:
+    cases = {
+        # The first repair leaves an "at" beside the first name, and the "AT" to the last.
+        "name said twice": (_said("she was at AT&T at AT&T today"), _said("she at at AT today")),
+        "name said three times": (
+            _said("she was at AT&T at AT&T at AT&T today"),
+            _said("she at at at AT today"),
+        ),
+        "word after missed, late": (
+            _said("AT&T at AT&T at the office"),
+            _said("AT at at office", 2.0),
+        ),
+        # A name that has its part keeps it: another name with no part is no better place.
+        "each name as good": (
+            _said("AT&T AT&T at AT&T at AT&T"),
+            [*_said("AT&T AT"), *_said("AT AT", 3.0, 2.0)],
+        ),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard) in cases.items()
+    }
+
+    assert found == {name: ([("AT&T", "AT")], [("AT", "AT&T")]) for name in cases}
+
+
+def test_a_name_missed_takes_no_word_from_the_name_that_has_it_as_its_part() -> None:
+    late = _said("we use")
+    cases = {
+        # The first name is missed, and the words of the other side are at the times of the last
+        # three words of this one, so "at" is "at" however the names and the part are written.
+        "name in lower case": ("we use at&t at AT&T today", "at AT today"),
+        "part in lower case": ("we use AT&T at AT&T today", "at at today"),
+        "part with a capital": ("we use AT&T at AT&T today", "at At today"),
+        "name of single letters": ("we use q&a a Q&A today", "a A today"),
+    }
+
+    found = {
+        name: [
+            (spot.transcript, spot.reference)
+            for spot in (
+                *find_spots(_said(said), [*late, *_said(heard, 3.0)]),
+                *find_spots([*late, *_said(heard, 3.0)], _said(said)),
+            )
+        ]
+        for name, (said, heard) in cases.items()
+    }
+
+    second, part = range(4, 5), range(3, 4)
+    assert found == {name: [(second, part), (part, second)] for name in cases}
+    # A name with no part beside it still gets one, though it is written as another word.
+    said, heard = _said("she was at AT&T today"), _said("she at at today")
+    assert _spots(said, heard) == [("AT&T", "at")]
+    assert _spots(heard, said) == [("at", "AT&T")]
+    # Two names beside one "AT" are both asked about, so neither takes the "at".
+    said, heard = _said("AT at AT"), _said("at AT&T AT&T", 2.0)
+    assert _spots(said, heard) == [("AT", "AT&T AT&T")]
+    assert _spots(heard, said) == [("AT&T AT&T", "AT")]
+
+
+def test_a_part_said_twice_is_the_spot_without_the_word_both_heard_after_it() -> None:
+    cases = {
+        # Either "AT" or "at" can be the word both heard; only the "at" is written as it is.
+        "a second late": (_said("AT&T at the home"), _said("AT AT at home", 1.0), "AT AT"),
+        "two seconds late": (_said("AT&T at the home"), _said("AT AT at home", 2.0), "AT AT"),
+        # An "AT" both sides heard is no part of the name before it.
+        "the part heard too": (_said("AT&T AT"), _said("at AT at", 1.0), "at"),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard, _) in cases.items()
+    }
+
+    assert found == {
+        name: ([("AT&T", part)], [(part, "AT&T")]) for name, (_, _, part) in cases.items()
+    }
+
+
+def test_a_part_stays_with_the_name_it_is_beside_where_another_name_is_no_better_place() -> None:
+    cases = {
+        # The first name could have the "at" after it, and the last one would lose the "AT".
+        "a name farther off": (
+            _said("at AT&T at the AT&T at"),
+            [*_said("at at", 1.0, 2.0), *_said("AT at", 5.0)],
+            ("the AT&T", "AT"),
+        ),
+        # The "AT" after the first name was heard on both sides.
+        "the part heard too": (
+            _said("the at&t AT AT&T at"),
+            [*_said("the At AT"), *_said("AT", 4.0)],
+            ("at&t", "At"),
+        ),
+        # Two names beside one "AT" are one spot, as the first name with its own is.
+        "two names in a run": (
+            _said("we AT&T at AT&T AT&T we"),
+            [*_said("we AT AT"), *_said("we", 5.0)],
+            ("AT&T", "AT"),
+        ),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard, _) in cases.items()
+    }
+
+    assert found == {
+        name: ([(whole, part)], [(part, whole)]) for name, (_, _, (whole, part)) in cases.items()
+    }
+    # Where both names have a part each, one repair makes room for the other.
+    said, heard = _said("at AT&T at AT&T", 1.0), _said("at AT at AT")
+    assert _spots(said, heard) == [("AT&T at AT&T", "AT at AT")]
+    assert _spots(heard, said) == [("AT at AT", "AT&T at AT&T")]
