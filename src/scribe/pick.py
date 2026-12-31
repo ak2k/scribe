@@ -48,7 +48,7 @@ from scribe.vote import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 
     from structlog.stdlib import BoundLogger
 
@@ -541,24 +541,39 @@ def alike(
     first: Sequence[str], second: Sequence[str], before: Sequence[str], after: Sequence[str]
 ) -> bool:
     """Whether two readings between the same matched tokens say the same, as spots compare them."""
+    compared: set[tuple[tuple[str, ...], ...]] = set()
+    for form in _written_forms(first, second, before, after):
+        # A form no rule rewrote equals one already compared, and `_alike` answers it the same.
+        texts = tuple(tuple(side) for side in form)
+        if texts in compared:
+            continue
+        compared.add(texts)
+        if _alike(*form):
+            return True
+    return False
+
+
+def _written_forms(
+    first: Sequence[str], second: Sequence[str], before: Sequence[str], after: Sequence[str]
+) -> Iterator[tuple[Sequence[str], Sequence[str], Sequence[str], Sequence[str]]]:
+    """Yield the four sides in each form `alike` compares, each built only when reached."""
+    sides = (first, second, before, after)
+    yield sides
     # A count stays a word before an ordinal in words ("two twelfth") and is read as a number before
     # one in digits ("2 12th"), so readings are also compared with every ordinal in digits, as one
     # token the number reader joins to no time or year ("two twenty first" reads as "2:20 first").
+    yield _in_digits(first), _in_digits(second), _in_digits(before), _in_digits(after)
     # One engine writes "AT&T" where the other writes "AT and T", and the "&" gives no token, so
     # readings are also compared with each "&" inside a word as " and ". Only as a further
     # comparison: rewritten in all of them, "AT&T" against "AT T" would be a spot.
-    sides = (first, second, before, after)
+    one, other, left, right = ([_AMPERSAND.sub(" and ", text) for text in side] for side in sides)
+    yield one, other, left, right
     one, other, left, right = (
         [_SHORT_FORM.sub(_long_form, text) for text in side] for side in sides
     )
-    return (
-        _alike(*sides)
-        or _alike(*(_in_digits(side) for side in sides))
-        or _alike(*([_AMPERSAND.sub(" and ", text) for text in side] for side in sides))
-        or _alike(one, other, left, right)
-        # As matched, a "Dr." beside the readings still folds a "DR" they start or end with.
-        or _alike(one, other, before, after)
-    )
+    yield one, other, left, right
+    # As matched, a "Dr." beside the readings still folds a "DR" they start or end with.
+    yield one, other, before, after
 
 
 def _long_form(short: re.Match[str]) -> str:
