@@ -139,6 +139,10 @@ _OH = re.compile(r"(?<![a-z])oh(?![a-z])")
 _WORD_APART = "\x1f"
 # An "&" inside a word ("AT&T"), not one that stands alone or ends a word.
 _AMPERSAND = re.compile(r"(?<=\w)&(?=\w)")
+# A title or "versus" written short, with or without its point. All in capitals the letters are
+# other words ("VS Code"), and "dr" reads only as "doctor".
+_SHORT_FORM = re.compile(r"\b(?:[Mm]r|[Dd]r|[Vv]s)\b")
+_LONG_FORMS = {"mr": "mister", "dr": "doctor", "vs": "versus"}
 
 
 @dataclass(frozen=True)
@@ -547,7 +551,12 @@ def alike(
         _alike(*sides)
         or _alike(*(_in_digits(side) for side in sides))
         or _alike(*([_AMPERSAND.sub(" and ", text) for text in side] for side in sides))
+        or _alike(*([_SHORT_FORM.sub(_long_form, text) for text in side] for side in sides))
     )
+
+
+def _long_form(short: re.Match[str]) -> str:
+    return _LONG_FORMS[short[0].lower()]
 
 
 def _alike(
@@ -1011,8 +1020,9 @@ def find_spots(transcript: Sequence[Word], reference: Sequence[Word]) -> list[Sp
         matched tokens on each side, are left out: equal, or words written apart
         on the other side (never split off as "a", "an" or "the"), or an acronym
         against its letters said one at a time ("LLM", "L L M"), or an "&" inside
-        a word against "and" ("AT&T", "AT and T"). So is a spot where either side
-        holds only fillers other than "like".
+        a word against "and" ("AT&T", "AT and T"), or "Mr", "Dr" or "vs", not all
+        in capitals, against "mister", "doctor" or "versus". So is a spot where
+        either side holds only fillers other than "like".
 
     """
     return list(spot_contexts(transcript, reference))
