@@ -325,6 +325,11 @@ _TO_HALF = re.compile(
     rf"|,\s*+(?!And)(?={_AND_HALF_PERCENT})"
     rf"|\s*+(?:{_HYPHEN.pattern}\s*+)?(?!And)(?={_AND}{_BARE_HALF_PERCENT})"
 )
+# After a dozen or a quantifier "and a half percent" is not read, so it is not read after a
+# line break there either.
+_UNREAD_TO_HALF = re.compile(
+    rf"{_TO_HALF.pattern}|\s*+(?:{_HYPHEN.pattern}\s*+)?(?!And)(?={_AND_HALF_PERCENT})"
+)
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
 # that opens with "and", since the count may be cut off there. The end of a price or of a longer
 # number is no count: a mark ties it to the digits before it ("12/24"), as a second hyphen does
@@ -546,6 +551,17 @@ def _is_half_of_count(
     if words[end].start in dates:
         return False
     return last_end == 0 if end == 0 else _ends_in_count(text, words, end, found)
+
+
+def _next_half(text: str, words: list[_Word], found: list[tuple[int, int, str]]) -> int | None:
+    """Where the "and" stands that ties a "half percent" after `words` to their last count."""
+    if not _ends_in_count(text, words, len(words), found):
+        return None
+    last = words[-1]
+    # "one and a half percent" is read, as 1.5, though a lone "one" is not in `found`.
+    read = last.text == "one" or (bool(found) and found[-1][1] == last.end)
+    gap = (_TO_HALF if read else _UNREAD_TO_HALF).match(text, last.end)
+    return None if gap is None else gap.end()
 
 
 def _half_percent(
@@ -923,11 +939,12 @@ def digitize(text: str) -> str:
     of a date, right before that "and" or a comma before it, or was cut off where the
     "and" opens the text. A number after a month is its day only where "on" or a weekday
     comes before the month. A line break may also part the count from an "and" with no
-    article after it, but an "And" after a line break opens a sentence of its own.
-    With no count it is 0.5 ("one percent and half percent" becomes "1 percent and 0.5
-    percent"). An article before a "half" that is 0.5 goes with it, unless such a count
-    comes first ("minus a half percent" becomes "minus 0.5 percent"). A dash between
-    "half" and the percent word leaves both as they are.
+    article after it, or a quantifier or a dozen from any "and", but an "And" after a
+    line break opens a sentence of its own. With no count it is 0.5 ("one percent and
+    half percent" becomes "1 percent and 0.5 percent"). An article before a "half" that
+    is 0.5 goes with it, unless such a count comes first ("minus a half percent" becomes
+    "minus 0.5 percent"). A dash between "half" and the percent word leaves both as
+    they are.
     A number of one to three digits, spoken or written, directly before "and a
     half" is that number and a half ("two and a half" becomes "2.5").
     "point" and its digit words right before "percent", "million", "billion" or
@@ -1018,8 +1035,8 @@ def digitize(text: str) -> str:
         for start, end, digits in found:
             pieces.extend([text[cursor:start], digits])
             cursor = end
-        gap = _TO_HALF.match(text, chain[-1].end)
-        if gap is not None and _ends_in_count(text, chain, len(chain), found):
-            written.add(gap.end())
+        half = _next_half(text, chain, found)
+        if half is not None:
+            written.add(half)
     pieces.append(text[cursor:])
     return _AND_A_HALF.sub(r"\1.5", "".join(pieces))

@@ -788,6 +788,21 @@ def test_a_new_turn_that_opens_with_and_has_a_half_percent_of_its_own() -> None:
     assert found == []
 
 
+def test_a_long_turn_cut_after_a_dozen_or_a_quantifier_reads_as_it_did_whole() -> None:
+    found: list[tuple[str, list[str], list[str]]] = []
+    for count in ("a dozen", "a couple", "a few", "several", "a couple hundred", "A DOZEN"):
+        for half in ("and a half percent", "and a half per cent", "and half percent"):
+            said = f"The rate rose by {count} {half if count.islower() else half.upper()}"
+            for size in range(3, len(said.split())):
+                turn = Turn(speaker="A", start=0, end=1, text=said)
+                result = clean(CleanupRequest(turns=[turn]), FakeBackend(), max_words=size)
+                assert result.chunks > 1
+                diff = verify_numbers(said, "\n\n".join(text for _, text in result.kept))
+                if diff.drifted:
+                    found.append((said, diff.missing, diff.added))
+    assert found == []
+
+
 def test_a_number_and_a_half_is_checked_with_its_half() -> None:
     rows: list[tuple[str, str, list[str], list[str]]] = [
         ("in two and a half years", "in two years", ["2.5"], ["2"]),
