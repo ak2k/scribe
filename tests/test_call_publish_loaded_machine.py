@@ -172,12 +172,25 @@ FIFO_TESTS: dict[str, Check] = {
 }
 
 
-def left_running(name: str, directory: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
-    """Whether the FIFO test `name` fails on its own message and leaves its run going."""
+def read_fifo_twice(directory: Path) -> None:
+    """Read the FIFO under `directory` as a command that takes it for a file does."""
+    (fifo,) = (path for path in directory.rglob("*") if path.is_fifo())
+    fifo.read_bytes()
+    fifo.read_bytes()
+
+
+def left_running(
+    name: str, directory: Path, monkeypatch: pytest.MonkeyPatch, *, reads: bool = False
+) -> bool:
+    """Whether the FIFO test `name` fails on its own message and leaves its run going.
+
+    With `reads`, the run waits on the FIFO in place of the command.
+    """
     threads: list[SlowThread] = []
 
     def thread(*, target: Callable[[], object], daemon: bool) -> SlowThread:
-        threads.append(SlowThread(target=target, daemon=daemon))
+        run = partial(read_fifo_twice, directory) if reads else target
+        threads.append(SlowThread(target=run, daemon=daemon))
         return threads[-1]
 
     directory.mkdir()
@@ -197,3 +210,11 @@ def test_a_run_over_its_limit_has_ended_when_its_fifo_test_fails(
     monkeypatch.setitem(globals(), "RUN_SECONDS", 90)
 
     assert [n for n in FIFO_TESTS if left_running(n, tmp_path / n, monkeypatch)] == []
+
+
+def test_a_call_sweep_run_that_reads_its_receipt_fifo_twice_ends_with_the_sweep_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(globals(), "HANG_SECONDS", 1)
+
+    assert not left_running("call-sweep receipt", tmp_path / "run", monkeypatch, reads=True)
