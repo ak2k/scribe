@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 _UNITS = {
     "zero": 0,
@@ -336,14 +337,10 @@ _TO_HALF = re.compile(
 _UNREAD_TO_HALF = re.compile(
     rf"{_TO_HALF.pattern}|\s*+(?:{_HYPHEN.pattern}\s*+)?(?!And)(?={_AND_HALF_PERCENT})"
 )
-# A half percent in words that opens a line, at its "and".
-_OPENING_HALF = re.compile(
-    rf"(?m)^{_BLANK}*+(?P<and>(?i:and))(?=(?:{_JOIN.pattern}){_AND_HALF_REST})"
-)
-# A half percent in words after "and", wherever it stands, but no "and half of them".
-_COUNTED_HALF = re.compile(rf"{_AND_HALF_PERCENT}(?<!(?i:of))")
-# Any half in words: cleanup can leave a counted one in a form `_COUNTED_HALF` does not take.
-_HALF_WORD = re.compile(r"(?i)\bhalf\b|\u00bd")
+# The "and" of a half percent in words that opens a line.
+_OPENING_HALF = re.compile(rf"^{_BLANK}*+(?i:and)(?=(?:{_JOIN.pattern}){_AND_HALF_REST})")
+# A word or a number, to compare what comes before a half in two texts.
+_WORD_OR_NUMBER = re.compile(r"\d+(?:\.\d+)?|[^\W\d_]+")
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
 # that opens with "and", since the count may be cut off there. The end of a price or of a longer
 # number is no count: a mark ties it to the digits before it ("12/24"), as a second hyphen does
@@ -1109,21 +1106,33 @@ def digitize(text: str) -> str:
     )
 
 
-def _opening_halves(text: str) -> tuple[int, int, int]:
-    """The line-opening halves `digitize` reads as 0.5, then the counted and all it leaves."""
-    digits = digitize(text)
-    read = len(_OPENING_HALF.findall(text)) - len(_OPENING_HALF.findall(digits))
-    return read, len(_COUNTED_HALF.findall(digits)), len(_HALF_WORD.findall(digits))
+def _opening_halves(text: str) -> tuple[list[str], dict[int, int], set[int]]:
+    """The words of `digitize(text)`, and how many of them come before each opening half percent.
+
+    First, by its line, for each half that `digitize` leaves in words. Then for those it
+    reads as 0.5.
+    """
+    words: list[str] = []
+    left: dict[int, int] = {}
+    read: set[int] = set()
+    # `digitize` changes nothing across a line break, so the lines of the two pair up.
+    lines = zip(text.split("\n"), digitize(text).split("\n"), strict=True)
+    for at, (line, digits) in enumerate(lines):
+        if _OPENING_HALF.match(digits):
+            left[at] = len(words)
+        elif _OPENING_HALF.match(line):
+            read.add(len(words))
+        words += _WORD_OR_NUMBER.findall(digits.lower())
+    return words, left, read
 
 
 def part_counted_halves(before: str, after: str) -> str:
     """`before`, with the counts parted from their halves where `after` parted them.
 
     A period or a capital that cleanup adds makes a line's opening "and half percent" 0.5,
-    though no word changed. Where `after` has more openings read as 0.5 than `before`, fewer
-    halves left to a count and fewer left in words at all, write "And" for the "and" of openings
-    that `before` leaves to a count. An opening added beside a counted half that cleanup kept,
-    in whatever words, stays a difference.
+    though no word changed. Where `after` has such an opening right after the same count, in
+    the same place among the words of the two texts, write "And" for the "and" in `before`.
+    Any other half percent of `after` is not the counted one, so it stays a difference.
 
     Args:
         before: Text as spoken.
@@ -1133,14 +1142,27 @@ def part_counted_halves(before: str, after: str) -> str:
         The text to compare in place of `before`.
 
     """
-    read, counted, words = _opening_halves(before)
-    read_after, counted_after, words_after = _opening_halves(after)
-    surplus = min(read_after - read, counted - counted_after, words - words_after)
-    for half in _OPENING_HALF.finditer(before):
-        if surplus <= 0:
-            break
-        parted = f"{before[: half.start('and')]}And{before[half.end('and') :]}"
-        # No change where the half is read already, or where it opens the whole text.
-        if _opening_halves(parted)[0] > read:
-            before, read, surplus = parted, read + 1, surplus - 1
-    return before
+    said, left, _ = _opening_halves(before)
+    kept, _, read = _opening_halves(after)
+    if not (left and read):
+        return before
+    places = {
+        block.a + offset: block.b + offset
+        for block in SequenceMatcher(None, said, kept, autojunk=False).get_matching_blocks()
+        for offset in range(block.size)
+    }
+    parted: list[int] = []
+    for at, end in left.items():
+        # The last word up to the count that `after` has: of a stutter it can keep the first.
+        last = next((places[word] for word in reversed(range(end)) if word in places), -1)
+        if last + 1 in read and kept[last] == said[end - 1]:
+            parted.append(at)
+    # An opening right after a word that cleanup added was not said. Where `after` has lost
+    # another 0.5, the check would take the one for the other, so leave it one to list.
+    unsaid = read - {place + 1 for place in places.values()}
+    if unsaid and kept.count("0.5") - said.count("0.5") <= len(parted):
+        return before
+    lines = before.split("\n")
+    for at in parted:
+        lines[at] = _OPENING_HALF.sub("And", lines[at])
+    return "\n".join(lines)
