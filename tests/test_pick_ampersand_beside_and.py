@@ -371,3 +371,38 @@ def test_a_part_said_twice_is_the_spot_without_the_word_both_heard_after_it() ->
     assert found == {
         name: ([("AT&T", part)], [(part, "AT&T")]) for name, (_, _, part) in cases.items()
     }
+
+
+def test_a_part_stays_with_the_name_it_is_beside_where_another_name_is_no_better_place() -> None:
+    cases = {
+        # The first name could have the "at" after it, and the last one would lose the "AT".
+        "a name farther off": (
+            _said("at AT&T at the AT&T at"),
+            [*_said("at at", 1.0, 2.0), *_said("AT at", 5.0)],
+            ("the AT&T", "AT"),
+        ),
+        # The "AT" after the first name was heard on both sides.
+        "the part heard too": (
+            _said("the at&t AT AT&T at"),
+            [*_said("the At AT"), *_said("AT", 4.0)],
+            ("at&t", "At"),
+        ),
+        # Two names beside one "AT" are one spot, as the first name with its own is.
+        "two names in a run": (
+            _said("we AT&T at AT&T AT&T we"),
+            [*_said("we AT AT"), *_said("we", 5.0)],
+            ("AT&T", "AT"),
+        ),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard, _) in cases.items()
+    }
+
+    assert found == {
+        name: ([(whole, part)], [(part, whole)]) for name, (_, _, (whole, part)) in cases.items()
+    }
+    # Where both names have a part each, one repair makes room for the other.
+    said, heard = _said("at AT&T at AT&T", 1.0), _said("at AT at AT")
+    assert _spots(said, heard) == [("AT&T at AT&T", "AT at AT")]
+    assert _spots(heard, said) == [("AT at AT", "AT&T at AT&T")]
