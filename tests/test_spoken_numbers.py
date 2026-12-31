@@ -409,6 +409,37 @@ def test_readme_says_a_false_start_is_not_listed_as_lost() -> None:
     assert (diff.missing, diff.reduced, diff.added) == ([], [], ["86400"])
 
 
+def test_cents_written_as_an_amount_beside_a_repeat_are_no_change() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("It was 50, fifty cents, $.50.", "It was 50, $.50, $.50."): ([], [], []),
+        ("It was 50, $0.50, $0.50.", "It was 50, fifty cents, $0.50."): ([], [], []),
+        ("It was 50, fifty pence, £.50.", "It was 50, £.50, £.50."): ([], [], []),
+        ("Its 50, fifty-cent, $.50 and 7, no, 7.", "Its 50, $.50, $.50 and 7."): ([], ["7"], []),
+        # A 50 of something else is no number of cents, so a change of one is listed.
+        ("50, 50, 50, $0.50, $0.50", "50, 50, fifty cents, fifty cents, $0.50"): (
+            [],
+            ["$0.5"],
+            ["50"],
+        ),
+        ("It was $0.50, $0.50, $.50.", "It was $0.50, 50, fifty cents."): ([], ["$0.5"], ["50"]),
+        ("It was 50, 50, fifty cents, $.50.", "It was 50, $.50, $.50, $.50."): (
+            [],
+            ["50"],
+            ["$0.5"],
+        ),
+        ("It was 50, 50, $.50.", "It was 50, $.50, $.50."): ([], ["50"], ["$0.5"]),
+        ("150, 150 cents, $0.15", "150, $0.15, $0.15"): ([], ["150"], ["$0.15"]),
+        # Read as bare numbers, these only merge a restated 50.
+        ("fifty cents, fifty cents and $0.50", "$0.50, $.50"): ([], ["50"], []),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+    assert (
+        'These two rules do not count "fifty cents" written as "$0.50", or the reverse, '
+        "as a change."
+    ) in " ".join(_README.read_text(encoding="utf-8").split())
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [

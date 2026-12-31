@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass
 from decimal import Context, Decimal
 from functools import lru_cache, partial
-from itertools import pairwise
+from itertools import pairwise, product
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -353,6 +353,8 @@ _BARE_POINT = re.compile(
 )
 # The blank, if any, between a currency symbol and the point of an amount with no zero.
 _NO_ZERO = re.compile(r"(?<=[$€£])( ?)(?=\.\d)")
+# What follows a number of cents below a hundred, which can be written as "$0.50".
+_CENTS = re.compile(rf"(?<!\d\d\d){_SCALE_JOIN}?(?:cents?\b|pence\b|¢)", re.IGNORECASE)
 _MULTIPLIERS = {
     "hundred": 100,
     "k": 1_000,
@@ -1562,6 +1564,29 @@ def _join_sizes(kept: str, said: str) -> str:
     return "".join(chars)
 
 
+def _pair_cents(said: str, kept: str, fewer: Counter[str], more: Counter[str]) -> None:
+    """Take each "50 cents" of one text that is a "$0.50" in the other out of both counts.
+
+    A 50 of something else that one text has more often is a change, and pairs with none.
+    """
+    cents: set[str] = set()
+    others: Counter[str] = Counter()
+    for text, step in ((said, 1), (kept, -1)):
+        for number in _numbers(text):
+            # A "$.50" with no zero is read as a 50, which is one of cents too.
+            if _CENTS.match(text, number.end) or text.endswith(".", 0, number.start):
+                cents.add(number.value)
+            else:
+                others[number.value] += step
+    for value, sign in product(cents, "$€£"):
+        amount = _normalize(f"{sign}0.{value:0>2}")
+        for ours, theirs in ((fewer, more), (more, fewer)):
+            paired = min(ours[value], theirs[amount]) - abs(others[value])
+            if paired > 0:
+                ours[value] -= paired
+                theirs[amount] -= paired
+
+
 def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> tuple[int, NumberDiff]:
     """How many entries the two texts differ by with each repeat counted once, and the diff.
 
@@ -1595,13 +1620,16 @@ def _number_diff(before: str, after: str, *, glossary: Sequence[_Entry]) -> tupl
     )
     # A repeat counted once hides a value changed to the one beside it. Cleanup writes no
     # stutter, so each copy it has over what was said is new. Where both texts have as many
-    # numbers, it removed none either, so each copy it has fewer is lost.
+    # numbers, it removed none either, so each copy it has fewer is lost. Cents written as
+    # an amount, or an amount as cents, are neither.
     said_each, kept_each = (
         Counter(number.value for number in _numbers(text)) for text in (said, kept)
     )
+    fewer, more = said_each - kept_each, kept_each - said_each
+    _pair_cents(said, kept, fewer, more)
     if said_each.total() == kept_each.total():
-        lost |= said_each - kept_each
-    surplus = new | (kept_each - said_each)
+        lost |= fewer
+    surplus = new | more
     return entries, NumberDiff(
         missing=[token for token in spoken.elements() if token in lost and token not in written],
         reduced=[token for token in spoken if token in lost and token in written],
