@@ -371,6 +371,8 @@ _FORMS = {
     "dollar": ("${0}",),
     "clock": ("{0}:00",),
 }
+# `digitize` leaves a "one" or an "a" before most of these units in words.
+_ONE_UNIT = re.compile(rf"\b(?:one|an?)(?={_UNIT_IN_WORDS})", re.IGNORECASE)
 _NO_UNIT = re.compile(r"(?P<minus>-?)(?P<digits>\d+(?:\.\d+)?)")
 _MULTIPLIERS = {
     "hundred": 100,
@@ -1653,7 +1655,7 @@ def _changed_copies(said: str, kept: str) -> tuple[Counter[str], Counter[str]]:
         Counter(number.value for number in _numbers(text)) for text in (said, kept)
     )
     fewer, more = said_each - kept_each, kept_each - said_each
-    texts = said, kept
+    texts = [_ONE_UNIT.sub("1", text) for text in (said, kept)]
     breaks = [[found.start() for found in _PARAGRAPH_BREAK.finditer(text)] for text in texts]
     by_turn = len(breaks[0]) == len(breaks[1])
     turns: dict[int, tuple[_Counted, _Counted]] = {}

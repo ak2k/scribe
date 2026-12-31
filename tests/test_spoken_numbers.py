@@ -619,6 +619,24 @@ def test_what_cleanup_drops_before_cents_does_not_make_them_a_change(gap: str) -
     assert verify_numbers(said, "We sold six. It was 50, $0.50.\n\ncents, $0.50.").drifted
 
 
+def test_one_cent_written_as_an_amount_beside_a_repeat_is_no_change() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("Six, six. It was one cent, $0.01.", "Six. It was $0.01, $0.01."): ([], [], []),
+        ("Six, six. It was a cent, $0.01.", "Six. It was $0.01, $0.01."): ([], [], []),
+        ("Six, six. It was 1, 1 cent.", "Six. It was 1, one cent."): ([], [], []),
+        ("It was -1, negative one cent.", "It was -1, -1 cent."): ([], [], []),
+        # With no stutter removed, a rate changed to the one beside it is lost too.
+        (
+            "It was one cent, $0.01. The rates were 5%, 6%, 6%.",
+            "It was $0.01, $0.01. The rates were 5%, 5%, 6%.",
+        ): ([], ["6%"], ["5%"]),
+        # One cent stands for one amount.
+        ("It was one cent, $0.01.", "It was $0.01, $0.01, $0.01."): ([], [], ["$0.01"]),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
 @pytest.mark.parametrize(
     ("number", "words", "digits", "other"),
     [
@@ -629,6 +647,7 @@ def test_what_cleanup_drops_before_cents_does_not_make_them_a_change(gap: str) -
         ("2.5", "2.5 cents", "$0.025", "$0.25"),
         ("10", "ten o'clock", "10:00", "$10"),
         ("10", "10 a.m.", "10:00", "10%"),
+        ("2", "a dollar", "$1", "$2"),
     ],
 )
 def test_a_unit_in_words_written_in_digits_beside_a_repeat_is_no_change(
