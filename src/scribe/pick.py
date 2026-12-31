@@ -794,41 +794,47 @@ class _Alignment:
             own, pairs, between = _at(matched, held), _at(side, held), len(held)
             there = [at for at in range(bound, low) if other[at] is not None]
             tokens = _at(heard, there)
+            best, chosen = 0, None
             for index in reversed(range(len(there) - between)):
                 if tokens[index : index + between] != own:
                     continue
                 taken, left = there[index : index + between], there[index + between :]
                 partners, words = _at(other, taken), _at(other, left)
-                if (
-                    (
-                        _holds(my_names, side[low:high], _said(theirs, words, _at(heard, left)))
-                        or _holds(their_names, words, _said(mine, side[low:high], said[low:high]))
-                    )
-                    # No farther apart than the aligner pairs two words.
-                    and all(
-                        abs(mine[one].start - theirs[two].start) <= BAND_S
-                        for one, two in zip(pairs, partners, strict=True)
-                        if one is not None and two is not None
-                    )
-                    # The words stay as the aligner paired them where no name gains by it.
-                    and _beside(
-                        mine,
-                        theirs,
-                        (side[bound:first], other[bound : taken[0]]),
-                        (side[low:high], words),
-                    )
-                    > _beside(mine, theirs, (side[bound:first], other[bound:first]))
+                if not (
+                    _holds(my_names, side[low:high], _said(theirs, words, _at(heard, left)))
+                    or _holds(their_names, words, _said(mine, side[low:high], said[low:high]))
                 ):
-                    start = moved = taken[0]
-                    # This side's words before the ones matched then stand alone.
-                    order = [at for at in range(start, low) if side[at] is not None]
-                    paired = dict(zip(held, taken, strict=True))
-                    ours = [*order, *(None for _ in left)]
-                    others = [*(paired.get(at) for at in order), *left]
-                    matched[start:low] = _at(matched, ours)
-                    side[start:low], said[start:low] = _at(side, ours), _at(said, ours)
-                    other[start:low], heard[start:low] = _at(other, others), _at(heard, others)
-                    break
+                    continue
+                paired = [
+                    (mine[one], theirs[two])
+                    for one, two in zip(pairs, partners, strict=True)
+                    if one is not None and two is not None
+                ]
+                # No farther apart than the aligner pairs two words.
+                if any(abs(one.start - two.start) > BAND_S for one, two in paired):
+                    continue
+                run = side[bound:first]
+                after = _beside(
+                    mine, theirs, (run, other[bound : taken[0]]), (side[low:high], words)
+                )
+                # A start fits by the names it leaves beside a part and the words it matches as
+                # written; of two that fit as well, the nearer is taken.
+                fit = sum(after) + sum(_written(one) == _written(two) for one, two in paired)
+                # The words stay as the aligner paired them where no name gains by it.
+                if fit > best and after > _beside(mine, theirs, (run, other[bound:first])):
+                    best, chosen = fit, index
+            if chosen is None:
+                continue
+            taken, left = there[chosen : chosen + between], there[chosen + between :]
+            start = moved = taken[0]
+            # This side's words before the ones matched then stand alone.
+            order = [at for at in range(start, low) if side[at] is not None]
+            partner = dict(zip(held, taken, strict=True))
+            ours = [*order, *(None for _ in left)]
+            others = [*(partner.get(at) for at in order), *left]
+            matched[start:low] = _at(matched, ours)
+            side[start:low], said[start:low] = _at(side, ours), _at(said, ours)
+            other[start:low], heard[start:low] = _at(other, others), _at(heard, others)
         return _Alignment.over(matched, heard, said, other, side)
 
     def spans(self) -> list[tuple[int, int]]:

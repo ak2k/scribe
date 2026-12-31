@@ -353,3 +353,21 @@ def test_a_name_missed_takes_no_word_from_the_name_that_has_it_as_its_part() -> 
     said, heard = _said("AT at AT"), _said("at AT&T AT&T", 2.0)
     assert _spots(said, heard) == [("AT", "AT&T AT&T")]
     assert _spots(heard, said) == [("AT&T AT&T", "AT")]
+
+
+def test_a_part_said_twice_is_the_spot_without_the_word_both_heard_after_it() -> None:
+    cases = {
+        # Either "AT" or "at" can be the word both heard; only the "at" is written as it is.
+        "a second late": (_said("AT&T at the home"), _said("AT AT at home", 1.0), "AT AT"),
+        "two seconds late": (_said("AT&T at the home"), _said("AT AT at home", 2.0), "AT AT"),
+        # An "AT" both sides heard is no part of the name before it.
+        "the part heard too": (_said("AT&T AT"), _said("at AT at", 1.0), "at"),
+    }
+
+    found = {
+        name: (_spots(said, heard), _spots(heard, said)) for name, (said, heard, _) in cases.items()
+    }
+
+    assert found == {
+        name: ([("AT&T", part)], [(part, "AT&T")]) for name, (_, _, part) in cases.items()
+    }
