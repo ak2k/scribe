@@ -342,6 +342,8 @@ _OPENING_HALF = re.compile(
 )
 # A half percent in words after "and", wherever it stands, but no "and half of them".
 _COUNTED_HALF = re.compile(rf"{_AND_HALF_PERCENT}(?<!(?i:of))")
+# Any half in words: cleanup can leave a counted one in a form `_COUNTED_HALF` does not take.
+_HALF_WORD = re.compile(r"(?i)\bhalf\b|\u00bd")
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
 # that opens with "and", since the count may be cut off there. The end of a price or of a longer
 # number is no count: a mark ties it to the digits before it ("12/24"), as a second hyphen does
@@ -1107,20 +1109,21 @@ def digitize(text: str) -> str:
     )
 
 
-def _opening_halves(text: str) -> tuple[int, int]:
-    """The line-opening halves `digitize` reads as 0.5, and the halves it leaves anywhere."""
+def _opening_halves(text: str) -> tuple[int, int, int]:
+    """The line-opening halves `digitize` reads as 0.5, then the counted and all it leaves."""
     digits = digitize(text)
     read = len(_OPENING_HALF.findall(text)) - len(_OPENING_HALF.findall(digits))
-    return read, len(_COUNTED_HALF.findall(digits))
+    return read, len(_COUNTED_HALF.findall(digits)), len(_HALF_WORD.findall(digits))
 
 
 def part_counted_halves(before: str, after: str) -> str:
     """`before`, with the counts parted from their halves where `after` parted them.
 
     A period or a capital that cleanup adds makes a line's opening "and half percent" 0.5,
-    though no word changed. Where `after` has more openings read as 0.5 than `before`, and
-    fewer left to a count, write "And" for the "and" of openings that `before` leaves to one.
-    An opening added beside an untouched one stays a difference.
+    though no word changed. Where `after` has more openings read as 0.5 than `before`, fewer
+    halves left to a count and fewer left in words at all, write "And" for the "and" of openings
+    that `before` leaves to a count. An opening added beside a counted half that cleanup kept,
+    in whatever words, stays a difference.
 
     Args:
         before: Text as spoken.
@@ -1130,9 +1133,9 @@ def part_counted_halves(before: str, after: str) -> str:
         The text to compare in place of `before`.
 
     """
-    read, left = _opening_halves(before)
-    read_after, left_after = _opening_halves(after)
-    surplus = min(read_after - read, left - left_after)
+    read, counted, words = _opening_halves(before)
+    read_after, counted_after, words_after = _opening_halves(after)
+    surplus = min(read_after - read, counted - counted_after, words - words_after)
     for half in _OPENING_HALF.finditer(before):
         if surplus <= 0:
             break

@@ -670,6 +670,24 @@ def test_a_turn_that_opens_with_and_half_percent_can_get_a_period_or_a_capital()
     assert found == cases
 
 
+def test_an_unsaid_half_percent_is_added_however_cleanup_spells_the_counted_one() -> None:
+    said = "We hired two\n\nand half percent"
+    spellings = (
+        "and half",
+        "and half\npercent",
+        "and half \u2014 percent",
+        "and half of percent",
+        "and \u00bd percent",
+    )
+    cases = [(said, f"We hired two {half}.\n\nAnd half percent.") for half in spellings]
+    # A dropped "half of them" is not the counted half.
+    cases.append(
+        (f"{said}. Half of them stayed", "We hired two and half percent.\n\nAnd half percent.")
+    )
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
 def test_a_half_percent_after_a_sentence_or_a_pause_is_an_amount() -> None:
     forms = ("half percent", "a half percent", "half a percent", "0.5%")
     found = [
