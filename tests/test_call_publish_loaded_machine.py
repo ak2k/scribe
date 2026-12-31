@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import threading
 import time
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
@@ -137,3 +138,62 @@ def test_a_call_sweep_run_over_its_limit_fails_on_the_sweep_tests_assertion(
         raised = type(exc)
 
     assert raised is AssertionError
+
+
+type Check = Callable[[Path, pytest.MonkeyPatch], None]
+
+
+def person_file(check: Callable[[test_override_terms.Served, str], None]) -> Check:
+    """Give `check` a FIFO as the person file and what its `served` fixture makes."""
+    fixture = cast("Callable[..., object]", test_override_terms.served)
+    served = cast(
+        "Callable[[pytest.MonkeyPatch, Path], test_override_terms.Served]", inspect.unwrap(fixture)
+    )
+    return lambda path, patch: check(served(patch, path), "a FIFO")
+
+
+FIFO_TESTS: dict[str, Check] = {
+    "call-finish turns": (
+        test_call_publish.test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo
+    ),
+    "call-sweep receipt": (
+        test_call_publish.test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name
+    ),
+    "merged.json": partial(
+        test_call_publish.test_call_sweep_waits_on_no_fifo_at_the_merged_json_of_a_replaced_mic,
+        writer=False,
+    ),
+    "serve start": person_file(
+        test_override_terms.test_a_bad_person_file_at_start_is_logged_and_serve_starts_without_it
+    ),
+    "dictation": person_file(
+        test_override_terms.test_a_person_file_gone_bad_keeps_its_last_good_read
+    ),
+}
+
+
+def left_running(name: str, directory: Path, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """Whether the FIFO test `name` fails on its own message and leaves its run going."""
+    threads: list[SlowThread] = []
+
+    def thread(*, target: Callable[[], object], daemon: bool) -> SlowThread:
+        threads.append(SlowThread(target=target, daemon=daemon))
+        return threads[-1]
+
+    directory.mkdir()
+    with monkeypatch.context() as patch:
+        for module in (test_call_publish, test_override_terms):
+            patch.setattr(module, "threading", SimpleNamespace(Thread=thread))
+        patch.setenv("XDG_STATE_HOME", str(directory / "state"))
+        with pytest.raises((AssertionError, pytest.fail.Exception), match=r"waited|blocked"):
+            FIFO_TESTS[name](directory, patch)
+    return threads[0].is_alive()
+
+
+def test_a_run_over_its_limit_has_ended_when_its_fifo_test_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Over the first limit of 60 s, and within the 60 s the clean-up gives after it.
+    monkeypatch.setitem(globals(), "RUN_SECONDS", 90)
+
+    assert [n for n in FIFO_TESTS if left_running(n, tmp_path / n, monkeypatch)] == []
