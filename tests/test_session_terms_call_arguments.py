@@ -63,3 +63,16 @@ def test_a_key_called_with_arguments_of_punctuation_alone_gives_no_term() -> Non
     for arguments in ('"."', '""', "...", "*", "[]", "{}", "'?'"):
         assert extract_terms(f"{key}.d({arguments})") == [], arguments
         assert extract_terms(f"`run_hook({arguments})`, then") == ["run_hook"], arguments
+
+
+def test_a_file_name_with_a_parenthesis_is_no_call_where_it_is_cited_or_linked() -> None:
+    for text in (
+        "data_export(1).csv:12",
+        "(see data_export(v(1))_b.csv:12-20),",
+        "[download](report.v2(1).csv)",
+        "[download](report.v2(final).tar.gz)",
+    ):
+        assert extract_terms(text) == [], text
+    # No extension after the "(...)", or no line number and no link.
+    calls = 'read_tail("a).csv:12") read_tail(docs/a.md:12) hooks[k](read_tail.x(n)) get_row(0).val'
+    assert extract_terms(calls) == ["read_tail", "read_tail", "read_tail.x", "get_row"]
