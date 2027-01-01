@@ -916,8 +916,8 @@ def test_a_link_to_parakeets_transcript_at_the_lists_path_is_not_written_through
     assert [word.text for word in Transcript.load(kept).words] == [text for text, _, _ in HEARD]
 
 
-# A hang never returns, so the bound need only outlast an honest run, which takes
-# about a second alone and fifty times that on a machine loaded with other builds.
+# A hang never returns, so the bound need only outlast an honest run. The longest measured
+# is the unread FIFO's: about 14 s without coverage and 45 s under it, on 32 CPUs at load 100.
 HANG_SECONDS = 300
 
 
@@ -957,13 +957,13 @@ def test_a_fifo_at_the_lists_path_is_one_line_not_a_hang(
 def test_a_fifo_whose_reader_never_reads_is_one_line_not_a_hang(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Every third word heard otherwise: a list of some 120 kB, more than a pipe holds.
-    changed = {index: f"x{index}" for index in range(2, 4500, 3)}
+    # Every third word heard otherwise: a list of some 80 kB, more than a pipe holds.
+    changed = {index: f"x{index}" for index in range(2, 3000, 3)}
     _setup(
         monkeypatch,
-        said=[(word.text, word.start, word.end) for word in numbered(4500)],
-        heard=[(word.text, word.start, word.end) for word in numbered(4500, changed)],
-        duration=4500.0,
+        said=[(word.text, word.start, word.end) for word in numbered(3000)],
+        heard=[(word.text, word.start, word.end) for word in numbered(3000, changed)],
+        duration=3000.0,
     )
     _patch(monkeypatch)
     listed = tmp_path / "clip.disputes.md"
