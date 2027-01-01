@@ -75,11 +75,9 @@ _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
 # A call written with its arguments, such as "run_hook(payload": the name before the "(".
 # Matched at the start of a token only, so that it stays linear.
 _CALL = re.compile(r"([A-Za-z_](?:[A-Za-z0-9_.]*[A-Za-z0-9_])?)\((?=[^\s():])")
-# An escape, a string or one character. A string may end past the token, and a "'" after a
-# letter is an apostrophe, unless that letter is a string's prefix.
-_PART = re.compile(
-    r"""\\.|"(?:\\.|[^"\\])*"?|`(?:\\.|[^`\\])*`?|(?<!\w)[bfrtuBFRTU]{0,2}'(?:\\.|[^'\\])*'?|."""
-)
+# An escape, a word with its apostrophe, a quoted text that hides no bracket, or one character.
+# A "'" after a string's prefix, such as the r of r'a', is a quote and no apostrophe.
+_PART = re.compile(r"""\\.|(?![bfrtuBFRTU]{1,2}')\w+'?|(["'`])(?:(?!\1)[^()\[\]{}\\])*\1(?!\1)|.""")
 _DIGIT_LED = re.compile(r"[~$]?\d")
 # Abbreviations of ordinary prose, lower-cased, without their last point. A closed list:
 # a pattern for letters joined by points would refuse file names such as "a.c" or "x.h".
@@ -402,11 +400,16 @@ def _trim(raw: str) -> str:
 
 
 def _outside(token: str) -> str:
-    """Return `token` without what stands in its "(...)" and "[...]"."""
+    """Return `token` without what stands in its "(...)" and "[...]", or "" if a string does.
+
+    The string may hold a ")" that closes nothing, so what follows it may be an argument.
+    """
     kept: list[str] = []
     opened: list[str] = []
     for part in _PART.finditer(token):
         text = part.group()
+        if opened and text in {'"', "'", "`"}:
+            return ""
         if not opened:
             kept.append(text)
         if text in {"(", "["}:

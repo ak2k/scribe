@@ -91,3 +91,23 @@ def test_a_bracket_pair_in_the_arguments_of_a_call_starts_no_second_call() -> No
 def test_a_linked_file_with_any_extension_is_no_call() -> None:
     for extension in ("7z", "3mf", "tar.7z", "zip"):
         assert extract_terms(f"[download](archive.v2(1).{extension})") == [], extension
+
+
+def test_a_string_that_holds_quotes_keeps_the_arguments_unread() -> None:
+    for arguments in (
+        'r"""(src=")/images/icons.png""")',
+        'r"""a"b)/images/my_icon.png""")',
+        "'''a'b)/my_file.md''')",
+        'f"{folder.rstrip(")")}/notes.md")',
+        'f"{names[")"]}/notes.md")',
+        'f"{names["a"]})/notes.md")',
+        '"a","b)/notes.md")',
+    ):
+        assert extract_terms(f"re.compile({arguments}") == ["re.compile"], arguments
+    # A quoted text that can hide no ")" leaves the token a path.
+    for path in (
+        "my_docs('24-'25)/notes.md",
+        """my_docs("Bob's")/notes.md""",
+        "my_docs(r'a')/notes.md",
+    ):
+        assert extract_terms(path) == ["notes.md"], path
