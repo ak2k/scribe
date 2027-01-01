@@ -105,6 +105,8 @@ _OPAQUE = re.compile(r"[A-Za-z0-9_-]{20,}")
 # A key with no lower-case letter, such as an AWS temporary key id or a base32 TOTP secret.
 _CAPITALS_KEY = re.compile(r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z\d]{16,}")
 _JOINS = re.compile(r"[:@]")
+# Marks between a label and what follows it. "./", "../" and "~/" start a path, and stay.
+_LABEL_MARKS = re.compile(r"(?<=[:@])[.~+]+(?=[A-Za-z\d])")
 _BLOCK_HEADER = re.compile(
     r"# session (?P<id>\S+) ranked (?P<ranked>\S+) expires (?P<expires>\S+) (?P<about>\{.*\})"
 )
@@ -327,8 +329,9 @@ def _opaque(term: str) -> bool:
 def _credential_shaped(term: str) -> bool:
     if _KEY_PREFIX.search(term):
         return True
-    # A label or a host joined by ":" or "@" would hide the key beside it.
-    for part in _JOINS.split(term):
+    # A label or a host joined by ":" or "@" would hide the key beside it, as would a
+    # mark between the two.
+    for part in _JOINS.split(_LABEL_MARKS.sub("", term)):
         # Base64 key material holds "/" and "+", so a secret can pass for a path.
         joined = part.replace("/", "").replace("+", "")
         if _opaque(joined) or any(_opaque(segment) for segment in part.split("/")):
