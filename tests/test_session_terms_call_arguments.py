@@ -142,4 +142,4 @@ def test_the_text_of_a_link_that_names_its_file_is_no_call() -> None:
     assert extract_terms("[get_row(int)](docs/api.html#get_row(int))") == ["get_row"]
     # The key check still reads the name of a call whose arguments the trim takes.
     key = "aB3dE5g" + "H7jK9mN" + "1pQ3sT5"
-    assert extract_terms(f'[{key}.d(".")](docs/{key}.d.md)') == []
+    assert extract_terms(f'[{key}.d(".")](docs/{key}.d%20a.md)') == []
