@@ -63,10 +63,8 @@ _INTERACTIVE = "cli"
 _SPLIT = re.compile(r"[\s\u2013\u2014]+")
 # Also cuts at the "](" of a markdown link whose target holds a "." or "/" before any blank
 # or bracket, as a file does and code such as "rows[a_b](n)" does not. The lookahead stops
-# at a bracket, so the match stays linear. The group tells a link's target from other tokens.
-_LINK_SPLIT = re.compile(
-    _SPLIT.pattern + r"|(\]\()(?=[./]|[\w~<][^\s\u2013\u2014()\[\]{}<>./]*[./])"
-)
+# at a bracket, so the match stays linear.
+_LINK_SPLIT = re.compile(_SPLIT.pattern + r"|\]\((?=[./]|[\w~<][^\s\u2013\u2014()\[\]{}<>./]*[./])")
 _LEAD = "\"'`([{<*\u201c\u2018"
 _TRAIL = "\"'`)]}>*\u201d\u2019.,;:!?"
 # "xAI's" would otherwise sit beside "xAI" as a term of its own.
@@ -418,7 +416,7 @@ def _outside(token: str) -> str:
     return "".join(kept)
 
 
-def _called(raw: str, *, linked: bool) -> str:
+def _called(raw: str) -> str:
     """Return `raw` trimmed, or only its name if it is a call written with its arguments."""
     token = _trim(raw)
     # Not in `token`: the trim takes arguments of punctuation alone, such as (".").
@@ -427,24 +425,31 @@ def _called(raw: str, *, linked: bool) -> str:
         return token
     outside = _outside(token[call.end(1) :])
     # A "/" outside the "(...)" is a path's, as in "docs(old)/notes.md", which is no call.
-    # An extension after it is a file's only in a link or with a line number, as in
-    # "data(1).csv:12": "data(1).csv" alone may be a call and its attribute.
+    # An extension after it is a file's only with a line number, as in "data(1).csv:12":
+    # "data(1).csv" alone may be a call and its attribute.
     end = outside.rpartition("(")[2]
-    if "/" in outside or ((linked or _LINE_NUMBER.search(end)) and _EXTENSION.search(end)):
+    if "/" in outside or (_LINE_NUMBER.search(end) and _EXTENSION.search(end)):
         return token
     # "<key>.d" passes the credential test, which reads the name as a whole.
     return "" if _may_hold_key(call[1]) else call[1]
 
 
+def _tokens(text: str) -> Iterator[str]:
+    """Yield the tokens of `text`, trimmed, a call written with its arguments as its name."""
+    for word in _SPLIT.split(text):
+        first, *rest = _LINK_SPLIT.split(word)
+        yield _called(first)
+        # After a "](" stands a link's target or a part of a call's arguments, never a call.
+        yield from map(_trim, rest)
+
+
 def extract_terms(text: str) -> list[str]:
     """Return the identifier-shaped terms of `text`, in order, repeats included."""
     terms: list[str] = []
-    parts = _LINK_SPLIT.split(text)
-    for raw, link in zip(parts[::2], (None, *parts[1::2]), strict=True):
-        token = _called(raw, linked=link is not None)
+    for cited in _tokens(text):
+        token = cited
         if "://" in token or token.lower().startswith("www."):
             continue
-        cited = token
         bare, numbered = _LINE_NUMBER.subn("", token)
         if numbered and ("/" in bare or _EXTENSION.search(bare)):
             # What stood before the number now ends the token, and a "." there would hide a key.

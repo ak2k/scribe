@@ -74,5 +74,20 @@ def test_a_file_name_with_a_parenthesis_is_no_call_where_it_is_cited_or_linked()
     ):
         assert extract_terms(text) == [], text
     # No extension after the "(...)", or no line number and no link.
-    calls = 'read_tail("a).csv:12") read_tail(docs/a.md:12) hooks[k](read_tail.x(n)) get_row(0).val'
-    assert extract_terms(calls) == ["read_tail", "read_tail", "read_tail.x", "get_row"]
+    calls = 'read_tail("a).csv:12") read_tail(docs/a.md:12) get_row(0).val'
+    assert extract_terms(calls) == ["read_tail", "read_tail", "get_row"]
+
+
+def test_a_bracket_pair_in_the_arguments_of_a_call_starts_no_second_call() -> None:
+    # A "](" that cuts the token, with and without a blank in the string before it.
+    for pattern in ("[0-9](v1.0(beta)?)", "a [0-9](v1.0(beta)?)", "a v[0-9](v1.0(beta)?)"):
+        assert extract_terms(f're.compile(r"{pattern}")') == ["re.compile"], pattern
+    assert extract_terms("hooks[k](read_tail.x(n))") == []
+    # A link's text is still read as a call, and its target as a file.
+    linked = ["run_hook", "api.md", "docs/api.md"]
+    assert extract_terms("[run_hook(payload)](docs/api.md)") == linked
+
+
+def test_a_linked_file_with_any_extension_is_no_call() -> None:
+    for extension in ("7z", "3mf", "tar.7z", "zip"):
+        assert extract_terms(f"[download](archive.v2(1).{extension})") == [], extension
