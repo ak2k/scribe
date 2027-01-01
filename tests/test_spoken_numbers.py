@@ -804,6 +804,26 @@ def test_an_unsaid_half_percent_is_added_where_another_is_no_longer_an_amount() 
     assert found == [(before, after, ["0.5%"]) for before, after in cases]
 
 
+def test_a_half_percent_that_cleanup_parts_is_not_added_beside_one_that_it_keeps() -> None:
+    said = "We quoted two\n\nand half percent for deposits"
+    kept = [
+        ("And half of a percent for loans. ", "And half of a percent for loans. "),
+        ("Loan\n\nand half a percent. ", "Loans\n\nand a half percent. "),
+        ("It went up half a percent on it, uh, went up on loans. ", "It went up 0.5% on loans. "),
+        (
+            "Costs rose two, uh, costs rose two\n\nand half percent, costs of all kinds. ",
+            "Costs rose two.\n\nAnd half percent, costs. ",
+        ),
+        ("Half, uh, half a percent left at halftime. ", "Half a percent went at half-time. "),
+    ]
+    cases = [
+        (f"{before}{said}", f"{after}{parted} half percent for deposits")
+        for before, after in kept
+        for parted in ("We quoted two.\n\nand", "We quoted two\n\nAnd")
+    ]
+    assert [pair for pair in cases if verify_numbers(*pair).drifted] == []
+
+
 def test_a_dropped_half_percent_is_reduced_beside_one_that_cleanup_parts() -> None:
     said = "We quoted two\n\nand half percent for deposits. Loans fell"
     diff = verify_numbers(f"{said} half a percent.", said.replace("\n\nand", ".\n\nAnd"))
