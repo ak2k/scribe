@@ -423,8 +423,11 @@ def _outside(text: str) -> str:
     return "".join(kept)
 
 
-def _called(raw: str) -> str:
-    """Return `raw` trimmed, or only its name if it is a call written with its arguments."""
+def _called(raw: str, target: str) -> str:
+    """Return `raw` trimmed, or only its name if it is a call written with its arguments.
+
+    `target` is that of the link whose text `raw` ends, or "".
+    """
     token = _trim(raw)
     # Not `token`: the trim takes arguments of punctuation alone, such as ("."), and last quotes.
     shown = raw.lstrip(_LEAD)
@@ -438,6 +441,10 @@ def _called(raw: str) -> str:
     end = _trim(outside.rpartition("(")[2])
     if "/" in outside or (_LINE_NUMBER.search(end) and _EXTENSION.search(end)):
         return token
+    # So is a link's text that its target holds or, as with a "%28" there, only ends as.
+    path = target.partition("#")[0].rstrip(_TRAIL)
+    if ("(" in token and token in path) or ("." in end and path.endswith(end)):
+        return token
     # "<key>.d" passes the credential test, which reads the name as a whole.
     return "" if _may_hold_key(call[1]) else call[1]
 
@@ -446,7 +453,7 @@ def _tokens(text: str) -> Iterator[str]:
     """Yield the tokens of `text`, trimmed, a call written with its arguments as its name."""
     for word in _SPLIT.split(text):
         first, *rest = _LINK_SPLIT.split(word)
-        yield _called(first)
+        yield _called(first, rest[0] if rest else "")
         # After a "](" stands a link's target or a part of a call's arguments, never a call.
         yield from map(_trim, rest)
 

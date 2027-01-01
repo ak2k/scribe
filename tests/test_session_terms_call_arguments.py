@@ -127,3 +127,19 @@ def test_a_folder_named_after_an_owner_of_one_letter_leaves_the_token_a_path() -
     # A string: a later quote closes it, no "s" follows alone, or no letter stands before it.
     for argument in ("r's)/file.py'", "r'sa)/file.py b'", "'s)/file.py b'"):
         assert extract_terms(f"re.compile({argument})") == ["re.compile"], argument
+
+
+def test_the_text_of_a_link_that_names_its_file_is_no_call() -> None:
+    for link in (
+        "[report.v2(1).csv](report.v2(1).csv)",
+        "[`report.v2(1).csv`](docs/report.v2%281%29.csv)",
+        "[the report.v2(1).csv](<docs/report.v2(1).csv#top>)",
+        "[my_docs(old)](docs/my_docs(old)/)",
+    ):
+        assert extract_terms(link) == [], link
+    # The text is a call: the file is another, or only its anchor holds the text.
+    assert extract_terms("[get_row(0).val](docs/api.md)") == ["get_row", "api.md", "docs/api.md"]
+    assert extract_terms("[get_row(int)](docs/api.html#get_row(int))") == ["get_row"]
+    # The key check still reads the name of a call whose arguments the trim takes.
+    key = "aB3dE5g" + "H7jK9mN" + "1pQ3sT5"
+    assert extract_terms(f'[{key}.d(".")](docs/{key}.d.md)') == []
