@@ -146,13 +146,15 @@ def test_a_call_sweep_run_over_its_limit_fails_on_the_sweep_tests_assertion(
 type Check = Callable[[Path, pytest.MonkeyPatch], None]
 
 
-def person_file(check: Callable[[test_override_terms.Served, str], None]) -> Check:
-    """Give `check` a FIFO as the person file and what its `served` fixture makes."""
+def person_file(
+    check: Callable[[test_override_terms.Served, str], None], state: str = "a FIFO"
+) -> Check:
+    """Give `check` a person file in `state` and what its `served` fixture makes."""
     fixture = cast("Callable[..., object]", test_override_terms.served)
     served = cast(
         "Callable[[pytest.MonkeyPatch, Path], test_override_terms.Served]", inspect.unwrap(fixture)
     )
-    return lambda path, patch: check(served(patch, path), "a FIFO")
+    return lambda path, patch: check(served(patch, path), state)
 
 
 FIFO_TESTS: dict[str, Check] = {
@@ -192,9 +194,10 @@ def left_running(
     threads: list[SlowThread] = []
 
     def thread(*, target: Callable[[], object], daemon: bool) -> SlowThread:
-        (fifo,) = (path for path in directory.rglob("*") if path.is_fifo())
-        run = partial(read_twice, fifo) if reads else target
-        threads.append(SlowThread(target=run, daemon=daemon))
+        if reads:
+            (fifo,) = (path for path in directory.rglob("*") if path.is_fifo())
+            target = partial(read_twice, fifo)
+        threads.append(SlowThread(target=target, daemon=daemon))
         return threads[-1]
 
     directory.mkdir()
@@ -282,6 +285,31 @@ def test_a_fifo_test_that_cannot_move_its_fifo_ends_its_run_and_fails_on_its_own
     left: bool | OSError
     try:
         left = left_running(name, tmp_path / "run", monkeypatch, reads=True)
+    except OSError as exc:
+        left = exc
+
+    assert left is False
+
+
+@pytest.mark.parametrize("state", test_override_terms.PERSON_STATES)
+@pytest.mark.parametrize(
+    "check",
+    [
+        test_override_terms.test_a_bad_person_file_at_start_is_logged_and_serve_starts_without_it,
+        test_override_terms.test_a_person_file_gone_bad_keeps_its_last_good_read,
+    ],
+)
+def test_a_person_file_test_over_its_limit_ends_its_run_in_every_state_of_the_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    check: Callable[[test_override_terms.Served, str], None],
+    state: str,
+) -> None:
+    monkeypatch.setitem(FIFO_TESTS, "person file", person_file(check, state))
+    monkeypatch.setitem(globals(), "RUN_SECONDS", 125)
+    left: bool | OSError
+    try:
+        left = left_running("person file", tmp_path / "run", monkeypatch)
     except OSError as exc:
         left = exc
 
