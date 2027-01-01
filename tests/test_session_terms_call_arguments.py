@@ -38,3 +38,20 @@ def test_a_path_with_a_parenthesis_in_a_folder_name_is_no_call() -> None:
     assert extract_terms(text) == ["notes.md", "main.py"]
     # A "/" in the arguments, at any depth, leaves it a call.
     assert extract_terms("f_n(g(x)/my_var) run_me(x).load(docs/b.py)") == ["f_n", "run_me"]
+
+
+def test_a_parenthesis_that_closes_no_call_leaves_its_arguments_unread() -> None:
+    # In a string, whether the string ends in the token or not, in "[...]" or after a "\".
+    for arguments in (
+        r'r"[^)]/file_name")',
+        '"a)/notes.md")',
+        "'a)/notes.md b')",
+        "`a)/notes.md`)",
+        r'"\")/notes.md")',
+        r"/\)/my_file/b_c)",
+        "/[^)]+/my_file)",
+    ):
+        assert extract_terms(f"re.compile({arguments}") == ["re.compile"], arguments
+    # A path all the same: an apostrophe opens no string, and a closed one hides no "/".
+    for path in ("my_docs(Bob's)/notes.md", "`my_docs(old)-b`/notes.md", 'my_docs("a")/notes.md'):
+        assert extract_terms(path) == ["notes.md"], path

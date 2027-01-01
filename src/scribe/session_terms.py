@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from importlib import resources
-from itertools import accumulate, chain
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -75,6 +75,11 @@ _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
 # A call written with its arguments, such as "run_hook(payload": the name before the "(".
 # Matched at the start of a token only, so that it stays linear.
 _CALL = re.compile(r"([A-Za-z_](?:[A-Za-z0-9_.]*[A-Za-z0-9_])?)\((?=[^\s():])")
+# An escape, a string or one character. A string may end past the token, and a "'" after a
+# letter is an apostrophe, unless that letter is a string's prefix.
+_PART = re.compile(
+    r"""\\.|"(?:\\.|[^"\\])*"?|`(?:\\.|[^`\\])*`?|(?<!\w)[bfrtuBFRTU]{0,2}'(?:\\.|[^'\\])*'?|."""
+)
 _DIGIT_LED = re.compile(r"[~$]?\d")
 # Abbreviations of ordinary prose, lower-cased, without their last point. A closed list:
 # a pattern for letters joined by points would refuse file names such as "a.c" or "x.h".
@@ -396,12 +401,26 @@ def _trim(raw: str) -> str:
     return token.removesuffix("(")
 
 
+def _outside(token: str) -> str:
+    """Return `token` without what stands in its "(...)" and "[...]"."""
+    kept: list[str] = []
+    opened: list[str] = []
+    for part in _PART.finditer(token):
+        text = part.group()
+        if not opened:
+            kept.append(text)
+        if text in {"(", "["}:
+            opened.append(text)
+        elif opened and opened[-1] + text in {"()", "[]"}:
+            opened.pop()
+    return "".join(kept)
+
+
 def _called(token: str) -> str:
     """Return `token`, or only its name if it is a call written with its arguments."""
     call = _CALL.match(token)
-    depths = accumulate((char == "(") - (char == ")") for char in token)
     # A "/" outside the "(...)" is a path's, as in "docs(old)/notes.md", which is no call.
-    if call is None or any(c == "/" and d < 1 for c, d in zip(token, depths, strict=True)):
+    if call is None or "/" in _outside(token):
         return token
     # "<key>.d" passes the credential test, which reads the name as a whole.
     return "" if _may_hold_key(call[1]) else call[1]
