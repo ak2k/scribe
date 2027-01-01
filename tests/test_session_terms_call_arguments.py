@@ -119,3 +119,11 @@ def test_a_folder_named_after_a_short_year_leaves_the_token_a_path() -> None:
     # A string: a later quote closes it, or its prefix stands before it.
     for argument in ("'24)/notes.md'", "r'24)/notes.md b'"):
         assert extract_terms(f"re.compile({argument})") == ["re.compile"], argument
+
+
+def test_a_folder_named_after_an_owner_of_one_letter_leaves_the_token_a_path() -> None:
+    for owner in ("B's", "b's", "T's", "Fr's"):
+        assert extract_terms(f"my_docs({owner})/notes.md") == ["notes.md"], owner
+    # A string: a later quote closes it, no "s" follows alone, or no letter stands before it.
+    for argument in ("r's)/file.py'", "r'sa)/file.py b'", "'s)/file.py b'"):
+        assert extract_terms(f"re.compile({argument})") == ["re.compile"], argument
