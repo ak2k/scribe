@@ -77,10 +77,10 @@ _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
 _CALL = re.compile(r"([A-Za-z_](?:[A-Za-z0-9_.]*[A-Za-z0-9_])?)\((?=[^\s():])")
 # An escape, a word with its apostrophe, a quoted text that hides no bracket, a short year such
 # as '24 or the 's of B's that no later quote closes, or one character. Any other "'" after a
-# string's prefix, such as the r of r'a', is a quote and no apostrophe.
+# string's prefix, such as the r of r'a', is a quote, as is one with an f-string's "{" after it.
 _PART = re.compile(
     r"""\\.|(?![bfrtuBFRTU]{1,2}')\w+'?|(["'`])(?:(?!\1)[^()\[\]{}\\])*\1(?!\1)"""
-    r"""|(?:(?<!\w)'\d\ds?|(?<=\w)'s)(?!\w)(?![^']*'(?!\w))|."""
+    r"""|(?:(?<!\w)'\d\ds?|(?<=\w)'s)(?!\w)(?![^'{]*(?:\{|'(?!\w)))|."""
 )
 _DIGIT_LED = re.compile(r"[~$]?\d")
 # Abbreviations of ordinary prose, lower-cased, without their last point. A closed list:

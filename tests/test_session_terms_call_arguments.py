@@ -143,3 +143,10 @@ def test_the_text_of_a_link_that_names_its_file_is_no_call() -> None:
     # The key check still reads the name of a call whose arguments the trim takes.
     key = "aB3dE5g" + "H7jK9mN" + "1pQ3sT5"
     assert extract_terms(f'[{key}.d(".")](docs/{key}.d%20a.md)') == []
+
+
+def test_an_f_string_that_starts_as_a_year_or_an_owner_keeps_the_arguments_unread() -> None:
+    for start in ("s", "24", "s-x)", "24-x"):
+        for prefix in ("f", ""):
+            argument = f"{prefix}'{start}{{names['a']}})/my_file.md'"
+            assert extract_terms(f"re.compile({argument})") == ["re.compile"], argument
