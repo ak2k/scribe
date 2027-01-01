@@ -765,6 +765,45 @@ def test_an_unsaid_half_percent_is_added_near_the_counted_one() -> None:
     assert found == [(before, after, ["0.5%"]) for before, after in cases]
 
 
+def test_an_unsaid_half_percent_is_added_where_another_is_no_longer_an_amount() -> None:
+    said = "We quoted two\n\nand half percent for renewals\n\nand half percent for new accounts"
+    parted = "We quoted two.\n\nAnd half percent for renewals"
+    more = "Rates fell on loans. "
+    cases = [
+        (said, f"{parted}.\n\nAnd {lost} for new accounts.\n\nAnd {unsaid} for deposits.")
+        for lost in ("\u00bd percent", "half")
+        for unsaid in ("0.5%", "half percent", "half a percent")
+    ]
+    cases += [
+        (said, f"{parted} and \u00bd percent for new accounts, half a percent for deposits."),
+        # A half that cleanup drops is not the one that it adds past the next words.
+        *(
+            (
+                f"{said}. Loans fell half a percent {rest}",
+                f"{parted} and half percent for new accounts. Loans fell {rest}."
+                "\n\nAnd half percent for deposits.",
+            )
+            for rest in ("overall", "for renewals")
+        ),
+        (
+            f"{said}. {more * 20}Rates fell half a percent on loans. {more * 20}",
+            f"{parted} and half percent for new accounts. {more * 21}And half percent. {more * 19}",
+        ),
+        # The unsaid half stands where "half of them" or a respelled counted half was.
+        (
+            f"{said}. We lost ten, half of them old",
+            f"{parted} and \u00bd percent for new accounts. We lost ten.\n\nAnd half percent.",
+        ),
+        (
+            f"{said}. We lost ten\n\nand half percent, half of them old",
+            f"{parted} and \u00bd percent for new accounts. We lost ten and half."
+            "\n\nAnd half percent.",
+        ),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
 def test_a_dropped_half_percent_is_reduced_beside_one_that_cleanup_parts() -> None:
     said = "We quoted two\n\nand half percent for deposits. Loans fell"
     diff = verify_numbers(f"{said} half a percent.", said.replace("\n\nand", ".\n\nAnd"))
