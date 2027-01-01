@@ -72,6 +72,9 @@ _POSSESSIVE = re.compile(r"['\u2019]s$")
 # An identifier or path alphabet: code fragments, shell syntax, and the "=>" and
 # leading "#" a terms file reads as an alias or a comment all fall outside it.
 _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
+# A call written with its arguments, such as "run_hook(payload": the name before the "(".
+# Matched at the start of a token only, so that it stays linear.
+_CALL = re.compile(r"([A-Za-z_](?:[A-Za-z0-9_.]*[A-Za-z0-9_])?)\((?=[^\s():])")
 _DIGIT_LED = re.compile(r"[~$]?\d")
 # Abbreviations of ordinary prose, lower-cased, without their last point. A closed list:
 # a pattern for letters joined by points would refuse file names such as "a.c" or "x.h".
@@ -393,11 +396,20 @@ def _trim(raw: str) -> str:
     return token.removesuffix("(")
 
 
+def _called(token: str) -> str:
+    """Return `token`, or only its name if it is a call written with its arguments."""
+    call = _CALL.match(token)
+    if call is None:
+        return token
+    # "<key>.d" passes the credential test, which reads the name as a whole.
+    return "" if _may_hold_key(call[1]) else call[1]
+
+
 def extract_terms(text: str) -> list[str]:
     """Return the identifier-shaped terms of `text`, in order, repeats included."""
     terms: list[str] = []
     for raw in _LINK_SPLIT.split(text):
-        token = _trim(raw)
+        token = _called(_trim(raw))
         if "://" in token or token.lower().startswith("www."):
             continue
         cited = token
