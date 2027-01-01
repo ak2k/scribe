@@ -11,6 +11,8 @@ one of the four systems the flake builds.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from collections import defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
@@ -339,8 +341,15 @@ _UNREAD_TO_HALF = re.compile(
 )
 # The "and" of a half percent in words that opens a line.
 _OPENING_HALF = re.compile(rf"^{_BLANK}*+(?i:and)(?=(?:{_JOIN.pattern}){_AND_HALF_REST})")
-# A word or a number, to compare what comes before a half in two texts.
-_WORD_OR_NUMBER = re.compile(r"\d+(?:\.\d+)?|[^\W\d_]+")
+# The line breaks, halves, numbers and words of a text in lower case, to pair up the halves of
+# two texts. A half is any word that begins with "half" ("halftime" can become "half-time"), and
+# goes with its "and", its article and its percent, which cleanup can move, add or drop.
+_HALF_OR_WORD = re.compile(
+    r"\n|(?P<half>(?:\band\W+)?(?:\b(?:an?|one)\W+)?"
+    r"(?:(?P<amount>(?<![\d.,])0?\.50*(?=\W*(?:%|per\W?cent)))|\bhalf|\u00bd)"
+    r"(?P<percent>\W*(?:%|per\W?cent))?)"
+    r"|\d+(?:\.\d+)?|[^\W\d_]+"
+)
 # A written count that the "half" of "2 and half percent" belongs to, or the start of a text
 # that opens with "and", since the count may be cut off there. The end of a price or of a longer
 # number is no count: a mark ties it to the digits before it ("12/24"), as a second hyphen does
@@ -1106,24 +1115,47 @@ def digitize(text: str) -> str:
     )
 
 
-def _opening_halves(text: str) -> tuple[list[str], dict[int, int], set[int]]:
-    """The words of `digitize(text)`, and how many of them come before each opening half percent.
+@dataclass(frozen=True)
+class _Half:
+    """A half in a text, `place` words into it, and the line it opens as "and half percent"."""
 
-    First, by its line, for each half that `digitize` leaves in words. Then for those it
-    reads as 0.5.
+    place: int
+    percent: bool
+    amount: bool
+    opens: int | None
+
+    @property
+    def is_counted(self) -> bool:
+        return self.opens is not None and not self.amount
+
+    @property
+    def is_parted(self) -> bool:
+        return self.opens is not None and self.amount
+
+
+def _words_and_halves(text: str) -> tuple[list[str], list[_Half]]:
+    """The words of `digitize(text)`, with "half" for each half, and those halves.
+
+    Each word but "half" is there twice, the second time with a "+". So where the words of two
+    texts are paired up, one word outweighs a half that moved past it.
     """
+    openings = [_OPENING_HALF.match(line) is not None for line in text.split("\n")]
     words: list[str] = []
-    left: dict[int, int] = {}
-    read: set[int] = set()
-    # `digitize` changes nothing across a line break, so the lines of the two pair up.
-    lines = zip(text.split("\n"), digitize(text).split("\n"), strict=True)
-    for at, (line, digits) in enumerate(lines):
-        if _OPENING_HALF.match(digits):
-            left[at] = len(words)
-        elif _OPENING_HALF.match(line):
-            read.add(len(words))
-        words += _WORD_OR_NUMBER.findall(digits.lower())
-    return words, left, read
+    halves: list[_Half] = []
+    line, first = 0, True
+    # `digitize` keeps every line break, so a line has the same index in both texts.
+    for match in _HALF_OR_WORD.finditer(digitize(text).lower()):
+        if match["half"] is not None:
+            opens = line if first and openings[line] else None
+            percent, amount = match["percent"] is not None, match["amount"] is not None
+            halves.append(_Half(len(words), percent, amount, opens))
+        line += match[0].count("\n")
+        first = match[0] == "\n"
+        if match["half"] is not None:
+            words.append("half")
+        elif not first:
+            words += [match[0], f"{match[0]}+"]
+    return words, halves
 
 
 def part_counted_halves(before: str, after: str) -> str:
@@ -1132,7 +1164,10 @@ def part_counted_halves(before: str, after: str) -> str:
     A period or a capital that cleanup adds makes a line's opening "and half percent" 0.5,
     though no word changed. Where `after` has such an opening right after the same count, in
     the same place among the words of the two texts, write "And" for the "and" in `before`.
-    Any other half percent of `after` is not the counted one, so it stays a difference.
+
+    A half that `after` has beyond those of `before` in the same place was not said. The check
+    compares values, so a 0.5 lost elsewhere can hide it. Then part only as many counts as
+    leave one added 0.5 for each half that was not said.
 
     Args:
         before: Text as spoken.
@@ -1142,26 +1177,41 @@ def part_counted_halves(before: str, after: str) -> str:
         The text to compare in place of `before`.
 
     """
-    said, left, _ = _opening_halves(before)
-    kept, _, read = _opening_halves(after)
-    if not (left and read):
+    said, spoken = _words_and_halves(before)
+    kept, cleaned = _words_and_halves(after)
+    if not (any(h.is_counted for h in spoken) and any(h.is_parted for h in cleaned)):
         return before
-    places = {
-        block.a + offset: block.b + offset
+    shared = [
+        (block.a + offset, block.b + offset)
         for block in SequenceMatcher(None, said, kept, autojunk=False).get_matching_blocks()
         for offset in range(block.size)
-    }
+        if said[block.a + offset] != "half"
+    ]
+    # A place is the gap between two words that the texts share, by how many come before it.
+    places: defaultdict[int, tuple[list[_Half], list[_Half]]] = defaultdict(lambda: ([], []))
+    ends = [[pair[side] + 1 for pair in shared] for side in (0, 1)]
+    for side, halves in enumerate((spoken, cleaned)):
+        for half in halves:
+            places[bisect_right(ends[side], half.place)][side].append(half)
     parted: list[int] = []
-    for at, end in left.items():
-        # The last word up to the count that `after` has: of a stutter it can keep the first.
-        last = next((places[word] for word in reversed(range(end)) if word in places), -1)
-        if last + 1 in read and kept[last] == said[end - 1]:
-            parted.append(at)
-    # An opening right after a word that cleanup added was not said. Where `after` has lost
-    # another 0.5, the check would take the one for the other, so leave it one to list.
-    unsaid = read - {place + 1 for place in places.values()}
-    if unsaid and kept.count("0.5") - said.count("0.5") <= len(parted):
-        return before
+    amounts = unsaid = 0
+    for place, (ours, theirs) in places.items():
+        line = None
+        # Only the first half of a place can come right after the word before that place.
+        half = theirs[0] if place and theirs else None
+        if half is not None and half.is_parted and half.place == ends[1][place - 1]:
+            count = kept[half.place - 1]
+            same = [h.opens for h in ours if h.is_counted and said[h.place - 1] == count]
+            line = same[0] if same else None
+        more = sum(half.amount for half in theirs) - sum(half.amount for half in ours)
+        percents = sum(half.percent for half in theirs) - sum(half.percent for half in ours)
+        amounts += more
+        if line is not None:
+            parted.append(line)
+            more -= 1
+        unsaid += max(0, len(theirs) - len(ours), percents, more)
+    if unsaid:
+        parted = parted[: max(0, amounts - unsaid)]
     lines = before.split("\n")
     for at in parted:
         lines[at] = _OPENING_HALF.sub("And", lines[at])

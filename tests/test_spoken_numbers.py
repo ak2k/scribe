@@ -745,6 +745,32 @@ def test_a_half_in_digits_is_added_beside_a_half_percent_that_cleanup_moves_to_a
     assert found == [(before, after, ["0.5%"]) for before, after in cases]
 
 
+def test_an_unsaid_half_percent_is_added_near_the_counted_one() -> None:
+    said = "We quoted two\n\nand half percent for renewals"
+    cases = [
+        (said, f"We quoted two.\n\nAnd half percent for a few{rest} for renewals")
+        for rest in ("\n\nand half percent", " and half percent", "\n\nand half", " \u00bd percent")
+    ]
+    cases += [
+        (
+            f"{said}, a few, half of them new",
+            "We quoted two.\n\nAnd half percent for renewals, a few\n\nand half percent of new.",
+        ),
+        # A half after a period in the same line is an amount of its own.
+        (f"{said}, a few\n\nand half percent", f"{said}, a few. Half a percent."),
+        # The same count stands before the unsaid half, but cleanup added it too.
+        ("We hired a few\n\nand half percent", "We hired a few, a few.\n\nAnd half percent."),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
+def test_a_dropped_half_percent_is_reduced_beside_one_that_cleanup_parts() -> None:
+    said = "We quoted two\n\nand half percent for deposits. Loans fell"
+    diff = verify_numbers(f"{said} half a percent.", said.replace("\n\nand", ".\n\nAnd"))
+    assert (diff.missing, diff.reduced, diff.added) == ([], ["0.5%"], [])
+
+
 def test_a_half_percent_after_a_sentence_or_a_pause_is_an_amount() -> None:
     forms = ("half percent", "a half percent", "half a percent", "0.5%")
     found = [
