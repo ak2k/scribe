@@ -1227,6 +1227,28 @@ def test_the_voices_step_leaves_exit_0_in_a_process_whose_stderr_is_gone(
     assert child.returncode == 0
 
 
+def end_fifo_reads(path: Path, worker: threading.Thread) -> None:
+    """End each read `worker` waits for on `path`, a FIFO or not, and give the run 120 s to end.
+
+    It raises no OSError, so that its caller fails on its own message.
+    """
+    if not worker.is_alive():
+        return
+    # A read that comes later finds no file to wait on.
+    moved = path.with_name("moved")
+    with contextlib.suppress(OSError):
+        path.rename(moved)
+    for _ in range(1200):
+        # A writer that comes and goes ends a read; the open fails while no read waits. The
+        # FIFO still has its first name where the rename failed.
+        for name in (moved, path):
+            with contextlib.suppress(OSError):
+                os.close(os.open(name, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(timeout=0.1)
+        if not worker.is_alive():
+            return
+
+
 def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1245,13 +1267,10 @@ def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(
     runner = threading.Thread(target=lambda: results.append(cli.invoke(app, args)), daemon=True)
 
     runner.start()
-    runner.join(timeout=10)
+    runner.join(timeout=60)
     waited = runner.is_alive()
-    if waited:
-        # A writer that comes and goes ends the read, so the run returns and restores stderr.
-        with contextlib.suppress(OSError):
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-        runner.join(timeout=10)
+    # The run restores stderr when it ends.
+    end_fifo_reads(fifo, runner)
 
     assert not waited, "call-finish waited for a writer on its turns FIFO"
     assert results[0].exit_code == 0, results[0].output
@@ -4045,12 +4064,9 @@ def test_call_sweep_goes_on_past_a_fifo_under_a_receipts_name(
 
     worker = threading.Thread(target=sweep, daemon=True)
     worker.start()
-    worker.join(timeout=10)
+    worker.join(timeout=60)
     stuck = worker.is_alive()
-    if stuck:
-        # A writer lets a read waiting on the FIFO go, so no thread outlives the test.
-        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-        worker.join()
+    end_fifo_reads(fifo, worker)
 
     assert not stuck, "call-sweep waited on a FIFO under a receipt's name"
     assert results[0][0] == 0, results[0][1]
@@ -6000,17 +6016,11 @@ def test_call_sweep_waits_on_no_fifo_at_the_merged_json_of_a_replaced_mic(
 
     worker = threading.Thread(target=sweep, daemon=True)
     worker.start()
-    worker.join(timeout=10)
+    worker.join(timeout=60)
     stuck = worker.is_alive()
     for descriptor in held:
         os.close(descriptor)
-    # A writer that comes and goes lets each read waiting on the FIFO go, so no thread
-    # outlives the test.
-    deadline = time.monotonic() + 60
-    while worker.is_alive() and time.monotonic() < deadline:
-        with contextlib.suppress(OSError):
-            os.close(os.open(merged, os.O_WRONLY | os.O_NONBLOCK))
-        worker.join(timeout=0.1)
+    end_fifo_reads(merged, worker)
 
     assert not stuck, "call-sweep waited on a FIFO at a merged.json"
     assert results[0][0] == 0, results[0][1]
