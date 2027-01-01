@@ -416,9 +416,11 @@ def _outside(token: str) -> str:
     return "".join(kept)
 
 
-def _called(token: str) -> str:
-    """Return `token`, or only its name if it is a call written with its arguments."""
-    call = _CALL.match(token)
+def _called(raw: str) -> str:
+    """Return `raw` trimmed, or only its name if it is a call written with its arguments."""
+    token = _trim(raw)
+    # Not in `token`: the trim takes arguments of punctuation alone, such as (".").
+    call = _CALL.match(raw.lstrip(_LEAD))
     # A "/" outside the "(...)" is a path's, as in "docs(old)/notes.md", which is no call.
     if call is None or "/" in _outside(token):
         return token
@@ -430,7 +432,7 @@ def extract_terms(text: str) -> list[str]:
     """Return the identifier-shaped terms of `text`, in order, repeats included."""
     terms: list[str] = []
     for raw in _LINK_SPLIT.split(text):
-        token = _called(_trim(raw))
+        token = _called(raw)
         if "://" in token or token.lower().startswith("www."):
             continue
         cited = token

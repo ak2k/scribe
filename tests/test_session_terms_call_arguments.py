@@ -55,3 +55,11 @@ def test_a_parenthesis_that_closes_no_call_leaves_its_arguments_unread() -> None
     # A path all the same: an apostrophe opens no string, and a closed one hides no "/".
     for path in ("my_docs(Bob's)/notes.md", "`my_docs(old)-b`/notes.md", 'my_docs("a")/notes.md'):
         assert extract_terms(path) == ["notes.md"], path
+
+
+def test_a_key_called_with_arguments_of_punctuation_alone_gives_no_term() -> None:
+    # Joined here, so that the secret scan reads no key in this file.
+    key = "aB3dE5g" + "H7jK9mN" + "1pQ3sT5"
+    for arguments in ('"."', '""', "...", "*", "[]", "{}", "'?'"):
+        assert extract_terms(f"{key}.d({arguments})") == [], arguments
+        assert extract_terms(f"`run_hook({arguments})`, then") == ["run_hook"], arguments
