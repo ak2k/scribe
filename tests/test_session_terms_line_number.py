@@ -166,7 +166,7 @@ def test_the_readme_says_a_mark_after_a_label_hides_no_key() -> None:
     text = " ".join(readme.read_text(encoding="utf-8").split())
 
     assert (
-        "A `.`, `~` or `+` between a `:` or `@` and a letter or digit, as in "
+        "A `.`, `~` or `+` between a `:` or `@` and a letter, digit, `_` or `-`, as in "
         "`web1:.config/Projects2/Makefile`, does not hide such a key: what follows the mark is "
         "tested as if the mark were not there."
     ) in text
