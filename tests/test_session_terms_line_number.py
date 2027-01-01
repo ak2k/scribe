@@ -137,3 +137,36 @@ def test_a_cut_key_with_its_one_digit_last_stays_refused_once_the_number_is_off(
         f"`~/{half}/{half}7`:12",
     ):
         assert not any(half in term and "/" in term for term in extract_terms(cited)), cited
+
+
+def test_a_mark_between_a_label_and_a_key_does_not_hide_the_key() -> None:
+    # Joined from pieces, so that no scanner takes this file to hold a key.
+    key = "uIqVne" + "/jhktjabLe+" + "Dczv4"
+    for label in ("prod-config.local.toml:", "web1@"):
+        for mark in (".", "~", "+", ".~+"):
+            for number in ("", ":123456"):
+                cited = f"{label}{mark}{key}/{number}"
+                assert extract_terms(cited) == [], cited
+    # The cost: after a host, a dot directory that joined up looks like a key goes too.
+    assert extract_terms("web1:.config/Projects2/Makefile") == []
+
+
+def test_a_path_start_after_a_label_is_not_taken_off() -> None:
+    # Without "./", "../" or "~/", each of these joined up would look like a mixed-case key.
+    for path in (
+        "web1:~/Projects/Scribe2/src/cli",
+        "web1:./Projects/Scribe2/src/cli",
+        "web1:../Projects/Scribe2/src/cli",
+    ):
+        assert path in extract_terms(path), path
+
+
+def test_the_readme_says_a_mark_after_a_label_hides_no_key() -> None:
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    text = " ".join(readme.read_text(encoding="utf-8").split())
+
+    assert (
+        "A `.`, `~` or `+` between a `:` or `@` and a letter or digit, as in "
+        "`web1:.config/Projects2/Makefile`, does not hide such a key: what follows the mark is "
+        "tested as if the mark were not there."
+    ) in text
