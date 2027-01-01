@@ -72,6 +72,16 @@ _POSSESSIVE = re.compile(r"['\u2019]s$")
 # An identifier or path alphabet: code fragments, shell syntax, and the "=>" and
 # leading "#" a terms file reads as an alias or a comment all fall outside it.
 _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
+# A call written with its arguments, such as "run_hook(payload": the name before the "(".
+# Matched at the start of a token only, so that it stays linear.
+_CALL = re.compile(r"([A-Za-z_](?:[A-Za-z0-9_.]*[A-Za-z0-9_])?)\((?=[^\s():])")
+# An escape, a word with its apostrophe, a quoted text that hides no bracket, a short year such
+# as '24 or the 's of B's that no later quote closes, or one character. Any other "'" after a
+# string's prefix, such as the r of r'a', is a quote, as is one with an f-string's "{" after it.
+_PART = re.compile(
+    r"""\\.|(?![bfrtuBFRTU]{1,2}')\w+'?|(["'`])(?:(?!\1)[^()\[\]{}\\])*\1(?!\1)"""
+    r"""|(?:(?<!\w)'\d\ds?|(?<=\w)'s)(?!\w)(?![^'{]*(?:\{|'(?!\w)))|."""
+)
 _DIGIT_LED = re.compile(r"[~$]?\d")
 # Abbreviations of ordinary prose, lower-cased, without their last point. A closed list:
 # a pattern for letters joined by points would refuse file names such as "a.c" or "x.h".
@@ -393,14 +403,68 @@ def _trim(raw: str) -> str:
     return token.removesuffix("(")
 
 
+def _outside(text: str) -> str:
+    """Return `text` without what stands in its "(...)" and "[...]", or "" if a string does.
+
+    The string may hold a ")" that closes nothing, so what follows it may be an argument.
+    """
+    kept: list[str] = []
+    opened: list[str] = []
+    for part in _PART.finditer(text):
+        read = part.group()
+        if opened and read in {'"', "'", "`"}:
+            return ""
+        if not opened:
+            kept.append(read)
+        if read in {"(", "["}:
+            opened.append(read)
+        elif opened and opened[-1] + read in {"()", "[]"}:
+            opened.pop()
+    return "".join(kept)
+
+
+def _called(raw: str, target: str) -> str:
+    """Return `raw` trimmed, or only its name if it is a call written with its arguments.
+
+    `target` is that of the link whose text `raw` ends, or "".
+    """
+    token = _trim(raw)
+    # Not `token`: the trim takes arguments of punctuation alone, such as ("."), and last quotes.
+    shown = raw.lstrip(_LEAD)
+    call = _CALL.match(shown)
+    if call is None:
+        return token
+    outside = _outside(shown[call.end(1) :])
+    # A "/" outside the "(...)" is a path's, as in "docs(old)/notes.md", which is no call.
+    # An extension after it is a file's only with a line number, as in "data(1).csv:12":
+    # "data(1).csv" alone may be a call and its attribute.
+    end = _trim(outside.rpartition("(")[2])
+    if "/" in outside or (_LINE_NUMBER.search(end) and _EXTENSION.search(end)):
+        return token
+    # So is a link's text that its target holds or, as with a "%28" there, only ends as.
+    path = target.partition("#")[0].rstrip(_TRAIL)
+    if ("(" in token and token in path) or ("." in end and path.endswith(end)):
+        return token
+    # "<key>.d" passes the credential test, which reads the name as a whole.
+    return "" if _may_hold_key(call[1]) else call[1]
+
+
+def _tokens(text: str) -> Iterator[str]:
+    """Yield the tokens of `text`, trimmed, a call written with its arguments as its name."""
+    for word in _SPLIT.split(text):
+        first, *rest = _LINK_SPLIT.split(word)
+        yield _called(first, rest[0] if rest else "")
+        # After a "](" stands a link's target or a part of a call's arguments, never a call.
+        yield from map(_trim, rest)
+
+
 def extract_terms(text: str) -> list[str]:
     """Return the identifier-shaped terms of `text`, in order, repeats included."""
     terms: list[str] = []
-    for raw in _LINK_SPLIT.split(text):
-        token = _trim(raw)
+    for cited in _tokens(text):
+        token = cited
         if "://" in token or token.lower().startswith("www."):
             continue
-        cited = token
         bare, numbered = _LINE_NUMBER.subn("", token)
         if numbered and ("/" in bare or _EXTENSION.search(bare)):
             # What stood before the number now ends the token, and a "." there would hide a key.

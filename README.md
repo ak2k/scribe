@@ -156,6 +156,8 @@ functions, commands, the repo and branch), so dictation into that session can
 pass them to xAI as keyterms. A file cited with its line number, as in
 `src/scribe/cli.py:120`, is kept without the number. A markdown link to a
 file, such as `[notes](docs/notes.md)`, is read as its text and its target.
+A call written with its arguments, such as `run_hook(payload)`, is kept as its
+name.
 The abbreviations
 "e.g.", "i.e.", "a.m.", "p.m." and "and/or" are never terms, in any letter
 case. It leaves out a term that holds a run of 20 or more lower-case letters
