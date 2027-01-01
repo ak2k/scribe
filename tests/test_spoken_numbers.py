@@ -11,6 +11,8 @@ from scribe.schema import Turn
 from scribe.spoken_numbers import digitize
 from tests.cleanup_fakes import FakeBackend
 
+_README = Path(__file__).resolve().parent.parent / "README.md"
+
 _ONES = [
     "",
     "one",
@@ -355,6 +357,319 @@ def test_a_stuttered_repeat_is_one_number(before: str, after: str, expected: Num
     assert verify_numbers(before, after) == expected
 
 
+def test_a_number_changed_to_the_value_beside_it_is_reported() -> None:
+    said = "The rates were 0.5%, 1.5%, 1.5%, and 2%."
+    spelled = "The rates were 0.5%, 1.5%, one and a half percent, and 2%."
+    changed = "The rates were 0.5%, 0.5%, 1.5%, and 2%."
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        (said, changed): ([], ["1.5%"], ["0.5%"]),
+        (spelled, changed): ([], ["1.5%"], ["0.5%"]),
+        (said, "The rates were 0.5%, 1.5%, 2%, and 2%."): ([], ["1.5%"], ["2%"]),
+        # Each copy over what was said is listed.
+        (said, "The rates were 0.5%, 0.5%, 0.5%, and 2%."): (["1.5%"], [], ["0.5%", "0.5%"]),
+        # A stutter removed elsewhere leaves fewer numbers, and the new copy is still added.
+        (f"six, six. {said}", f"six. {changed}"): ([], [], ["0.5%"]),
+        # A stutter that cleanup removes is still no difference.
+        ("six, six, six", "six"): ([], [], []),
+        (said, "The rates were 0.5%, 1.5%, and 2%."): ([], [], []),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+def test_readme_says_a_number_changed_beside_a_repeat_is_listed() -> None:
+    text = " ".join(_README.read_text(encoding="utf-8").split())
+
+    assert (
+        "A number that the cleaned text has more often than the input, each repeat counted, "
+        "is listed as added. Where both texts have equally many numbers, no stutter is taken "
+        "as removed, and a number that the cleaned text has less often is listed too."
+    ) in text
+
+
+def test_an_amount_with_no_zero_changed_beside_itself_still_drifts() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("They were $.50, $.50 and $1.", "They were $.50, 50 and $1."): ([], ["$0.5"], ["50"]),
+        ("They were $.50, $.50 and 50.", "They were $.50, 50 and 50."): ([], ["$0.5"], ["50"]),
+        ("It was fifty cents, $.50.", "It was 50, fifty cents."): (["$0.5"], [], ["50"]),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+    assert all(diff.drifted for diff in diffs.values())
+
+
+def test_readme_says_a_false_start_is_not_listed_as_lost() -> None:
+    text = " ".join(_README.read_text(encoding="utf-8").split())
+
+    assert (
+        'listed too. The exception is a false start of the number said next, as the "86" in '
+        '"86, 86,400": it is no number of its own, so it is not listed when it is gone.'
+    ) in text
+    diff = verify_numbers("We had 86, 86,400.", "We had 86,400, 86,400.")
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], ["86400"])
+
+
+def test_cents_written_as_an_amount_beside_a_repeat_are_no_change() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("It was 50, fifty cents, $.50.", "It was 50, $.50, $.50."): ([], [], []),
+        ("It was 50, $0.50, $0.50.", "It was 50, fifty cents, $0.50."): ([], [], []),
+        ("It was 50, fifty pence, £.50.", "It was 50, £.50, £.50."): ([], [], []),
+        ("Its 50, fifty-cent, $.50 and 7, no, 7.", "Its 50, $.50, $.50 and 7."): ([], ["7"], []),
+        # A 50 of something else is no number of cents, so a change of one is listed.
+        ("50, 50, 50, $0.50, $0.50", "50, 50, fifty cents, fifty cents, $0.50"): (
+            [],
+            ["$0.5"],
+            ["50"],
+        ),
+        ("It was $0.50, $0.50, $.50.", "It was $0.50, 50, fifty cents."): ([], ["$0.5"], ["50"]),
+        ("It was 50, 50, fifty cents, $.50.", "It was 50, $.50, $.50, $.50."): (
+            [],
+            ["50"],
+            ["$0.5"],
+        ),
+        ("It was 50, 50, $.50.", "It was 50, $.50, $.50."): ([], ["50"], ["$0.5"]),
+        ("150, 150 cents, $0.15", "150, $0.15, $0.15"): ([], ["150"], ["$0.15"]),
+        # Read as bare numbers, these only merge a restated 50.
+        ("fifty cents, fifty cents and $0.50", "$0.50, $.50"): ([], ["50"], []),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+    assert (
+        'These two rules do not count "fifty cents" written as "$0.50", or the reverse, '
+        "as a change."
+    ) in " ".join(_README.read_text(encoding="utf-8").split())
+
+
+def test_a_number_after_an_ellipsis_is_no_number_of_cents() -> None:
+    changed = verify_numbers("We had 50, then...50, $0.50.", "We had 50, then $0.50, $0.50.")
+    assert (changed.missing, changed.reduced, changed.added) == ([], ["50"], ["$0.5"])
+    # The 50 of a "$ .50" is one, so it does not hide the $0.50 changed to 50.
+    changed = verify_numbers("It was $0.50, $0.50, $ .50.", "It was $0.50, 50, fifty cents.")
+    assert (changed.missing, changed.reduced, changed.added) == ([], ["$0.5"], ["50"])
+
+
+def test_a_stutter_removed_beside_cents_written_as_an_amount_is_no_change() -> None:
+    said = "We had 50, 50 people. It was 50, fifty cents, $.50."
+    assert not verify_numbers(said, "We had 50 people. It was 50, $.50, $.50.").drifted
+    assert not verify_numbers(said, "We had 50 people. It was 50, fifty cents, $0.50.").drifted
+    # With no stutter removed, a 50 written as an amount is still a change.
+    changed = verify_numbers(said, "We had 50, $.50 people. It was 50, $.50, $.50.")
+    assert (changed.missing, changed.reduced, changed.added) == ([], ["50"], ["$0.5"])
+
+
+def test_pence_written_as_an_amount_in_another_currency_are_a_change() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("It was 50, 50 pence, $0.50.", "It was 50, $0.50, $0.50."): ([], ["50"], ["$0.5"]),
+        ("It was 50, 50 cents, £0.50.", "It was 50, £0.50, £0.50."): ([], ["50"], ["£0.5"]),
+        ("It was £.50, 50.", "It was $0.50, 50."): (["£0.5"], [], ["$0.5"]),
+        # The pence are the second £0.50, so the second $0.50 is the one added.
+        (
+            "It was 50, fifty pence, £0.50 and $0.50.",
+            "It was 50, £0.50, £0.50 and $0.50, $0.50.",
+        ): ([], [], ["$0.5"]),
+        # Cents are of a dollar or of a euro.
+        (
+            "It was 50, fifty cents, €0.50, then 50, fifty cents, $0.50.",
+            "It was 50, €0.50, €0.50, then 50, $0.50, $0.50.",
+        ): ([], [], []),
+        ("It was 5, five cents, $0.05.", "It was 5, $0.05, $0.05."): ([], [], []),
+        # Each is the same amount in its own currency.
+        (
+            "It was 50, fifty pence, £0.50, $0.50, $0.50.",
+            "It was 50, fifty cents, £0.50, £0.50, $0.50.",
+        ): ([], [], []),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+def test_an_amount_with_one_decimal_digit_is_no_number_of_cents() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("They were $0.05, $.5, 5 cents.", "They were $0.05, $0.05, 5 cents."): (
+            ["$0.5"],
+            [],
+            ["$0.05"],
+        ),
+        ("They were $0.50, $ .5.", "They were $ .5, 5."): ([], ["$0.5"], ["5"]),
+        ("They were $.5 and $.05.", "They were $0.50 and $0.05."): ([], [], []),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+def test_a_dropped_false_start_is_not_lost_beside_an_equal_number() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("We had 86. Then 86, 86,400.", "We had 86. Then 86,400, 86,400."): ([], [], ["86400"]),
+        # A false start can be said twice running.
+        ("We had 86. Then 86, 86, 86,400.", "We had 86. Then 86,400, 86,400, 86,400."): (
+            [],
+            [],
+            ["86400", "86400"],
+        ),
+        # The size in a measure repeats a number and starts none.
+        ("The 10 10-year loans had 6%, 7%, 7%.", "The 10 10-year loans had 6%, 6%, 7%."): (
+            [],
+            ["7%"],
+            ["6%"],
+        ),
+        # The 86 changed to 87 is no false start.
+        ("We had 86, 86. Then 86, 86,400.", "We had 86, 87. Then 86, 86,400."): (
+            [],
+            ["86"],
+            ["87"],
+        ),
+        ("We had 86, 86. Then 86, 86,400.", "We had 86, 87. Then 86,400, 86,400."): (
+            [],
+            ["86"],
+            ["87", "86400"],
+        ),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+def test_an_amount_with_one_decimal_digit_does_not_hide_a_changed_currency() -> None:
+    said = "It was fifty pence. Then it was $0.5."
+    diff = verify_numbers(said, "It was €.50. Then it was $.5.")
+    assert (diff.missing, diff.reduced, diff.added) == (["50"], [], ["€0.5"])
+
+
+def test_a_number_added_beside_cents_and_pence_written_as_amounts_still_drifts() -> None:
+    said = "It was 50, fifty cents, $0.50, then 50, fifty pence, £0.50."
+    assert not verify_numbers(said, "It was 50, $0.50, $0.50, then 50, £0.50, £0.50.").drifted
+    assert verify_numbers(said, "It was 50, $0.50, $0.50, then 50, 50, £0.50, £0.50.").drifted
+
+
+def test_opposite_rewritings_of_cents_in_two_turns_are_no_change() -> None:
+    said = "It was 50, fifty cents, $0.50.\n\nIt was 50, €0.50, €0.50."
+    kept = "It was 50, $0.50, $0.50.\n\nIt was 50, fifty cents, €0.50."
+    assert not verify_numbers(said, kept).drifted
+    assert not verify_numbers(f"We sold six, six. {said}", f"We sold six. {kept}").drifted
+    # So is a rewriting beside cents that both texts have.
+    cents = "It was 50, fifty cents, $0.50. It was fifty cents."
+    assert not verify_numbers(cents, cents.replace("50, fifty cents", "50, $0.50")).drifted
+    # So is one after a turn that is gone, with a new paragraph.
+    said_later, kept_first = (
+        "Um.\n\nIt was 50, fifty cents, $0.50. Yes.",
+        "It was 50, $0.50, $0.50.",
+    )
+    assert not verify_numbers(said_later, f"{kept_first}\n\nYes.").drifted
+    # A second dollar amount said as euros is a change.
+    diff = verify_numbers(said, kept.replace("cents, €0.50", "cents, $0.50"))
+    assert (diff.missing, diff.reduced, diff.added) == (["€0.5"], [], ["$0.5"])
+
+
+def test_a_currency_changed_beside_cents_written_as_an_amount_is_reported() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        (
+            "I paid ten cents.\n\nThe rates were $.50, $.50, £.50.",
+            "I paid $.10.\n\nThe rates were $.50, £.50, £.50.",
+        ): ([], ["$0.5"], ["£0.5"]),
+        ("It was fifty pence.", "It was $.50."): (["50"], [], ["$0.5"]),
+        # Also beside a restated number that cleanup merged.
+        (
+            "I paid ten cents for 7, no, 7. The rates were $.50, $.50, £.50.",
+            "I paid $.10 for 7. The rates were $.50, £.50, £.50 and £.50.",
+        ): ([], ["7", "$0.5"], ["50", "£0.5"]),
+        # Cents that both texts have do not hide it.
+        (
+            "It was fifty cents, $0.50, $0.50, €0.50.",
+            "It was fifty cents, $0.50, €0.50, €0.50.",
+        ): ([], ["$0.5"], ["€0.5"]),
+        # Nor in a paragraph of their own.
+        (
+            "It was $0.50, $0.50, €0.50, fifty cents.",
+            "It was $0.50, €0.50, €0.50.\n\nFifty cents.",
+        ): ([], ["$0.5"], ["€0.5"]),
+        # Nor does an hour, which is no form of an amount.
+        ("It was 10, £0.10, £0.10, £0.10.", "It was 10, ten pence, £0.10 and 10 a.m."): (
+            [],
+            ["£0.1"],
+            ["10"],
+        ),
+        # The pound amount is only written in words.
+        (
+            "It was fifty cents, $0.50, $0.50 and 50, £0.50, £0.50.",
+            "It was fifty cents, $0.50, 7 and 50, fifty pence, £0.50.",
+        ): ([], ["$0.5"], ["7"]),
+        # A number that is listed as a bare one is not listed again as an amount.
+        ("It was ten cents and twenty cents.", "It was $.10, $.20, $.50, $.25 and 7."): (
+            [],
+            [],
+            ["50", "25", "7"],
+        ),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+def test_negative_cents_written_as_an_amount_beside_a_repeat_are_no_change() -> None:
+    said = "We sold six, six. It was -50, negative fifty cents, -$0.50."
+    assert not verify_numbers(said, "We sold six. It was -50, -$0.50, -$0.50.").drifted
+    # An amount that lost its sign is a change.
+    diff = verify_numbers(said, "We sold six. It was -50, $0.50, -$0.50.")
+    assert (diff.missing, diff.reduced, diff.added) == ([], [], ["$0.5"])
+
+
+@pytest.mark.parametrize("gap", [", uh, ", " um, uh ", " c- ", "-", ", you know, "])
+def test_what_cleanup_drops_before_cents_does_not_make_them_a_change(gap: str) -> None:
+    said = f"We sold six, six. It was 50, fifty{gap}cents, $0.50."
+    assert not verify_numbers(said, "We sold six. It was 50, $0.50, $0.50.").drifted
+    # The cents of another turn are none of this number.
+    said = said.replace(gap, f"{gap.rstrip()}\n\n")
+    assert verify_numbers(said, "We sold six. It was 50, $0.50.\n\ncents, $0.50.").drifted
+
+
+def test_one_cent_written_as_an_amount_beside_a_repeat_is_no_change() -> None:
+    rows: dict[tuple[str, str], tuple[list[str], list[str], list[str]]] = {
+        ("Six, six. It was one cent, $0.01.", "Six. It was $0.01, $0.01."): ([], [], []),
+        ("Six, six. It was a cent, $0.01.", "Six. It was $0.01, $0.01."): ([], [], []),
+        ("Six, six. It was 1, 1 cent.", "Six. It was 1, one cent."): ([], [], []),
+        ("It was -1, negative one cent.", "It was -1, -1 cent."): ([], [], []),
+        # With no stutter removed, a rate changed to the one beside it is lost too.
+        (
+            "It was one cent, $0.01. The rates were 5%, 6%, 6%.",
+            "It was $0.01, $0.01. The rates were 5%, 5%, 6%.",
+        ): ([], ["6%"], ["5%"]),
+        # One cent stands for one amount.
+        ("It was one cent, $0.01.", "It was $0.01, $0.01, $0.01."): ([], [], ["$0.01"]),
+    }
+    diffs = {row: verify_numbers(*row) for row in rows}
+    assert {row: (diff.missing, diff.reduced, diff.added) for row, diff in diffs.items()} == rows
+
+
+def test_amounts_in_words_that_share_a_form_hide_no_changed_rate() -> None:
+    said = "It was 100 and 1%, 1%. It was a dollar, 100, $1, 100 cents."
+    kept = "It was 100 and 1%, 1%. It was a dollar, 100, $1, $1."
+    assert not verify_numbers(said, kept).drifted
+    diff = verify_numbers(said, kept.replace("1%, 1%", "100, 1%"))
+    assert (diff.missing, diff.reduced, diff.added) == ([], ["1%"], ["$1"])
+
+
+@pytest.mark.parametrize(
+    ("number", "words", "digits", "other"),
+    [
+        ("5", "five euros", "€5", "£5"),
+        ("5", "five pounds", "£5", "€5"),
+        ("150", "150 cents", "$1.50", "$0.15"),
+        ("150", "150 pence", "£1.50", "$1.50"),
+        ("2.5", "2.5 cents", "$0.025", "$0.25"),
+        ("10", "ten o'clock", "10:00", "$10"),
+        ("10", "10 a.m.", "10:00", "10%"),
+        ("2", "a dollar", "$1", "$2"),
+    ],
+)
+def test_a_unit_in_words_written_in_digits_beside_a_repeat_is_no_change(
+    number: str, words: str, digits: str, other: str
+) -> None:
+    said = f"It was {number}, {words}, {digits} and {other}."
+    assert not verify_numbers(said, f"It was {number}, {digits}, {digits} and {other}.").drifted
+    assert verify_numbers(said, f"It was {number}, {digits} and {other}, {other}.").drifted
+    assert (
+        'The same goes for "five euros" and "€5", and for "ten o\'clock" and "10:00".'
+    ) in " ".join(_README.read_text(encoding="utf-8").split())
+
+
 @pytest.mark.parametrize(
     ("before", "after"),
     [
@@ -624,6 +939,210 @@ def test_a_break_before_and_half_percent_is_read_with_the_count_before_it() -> N
         for diff in [verify_numbers(before, after)]
     ]
     assert found == cases
+
+
+def test_a_turn_that_opens_with_and_half_percent_can_get_a_period_or_a_capital() -> None:
+    said = "We hired two\n\nand half percent"
+    two = "up two\n\nand half percent, down three\n\nand half percent"
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        (said, "We hired two.\n\nAnd half percent.", [], []),
+        (said, "We hired 2.\n\nand half percent", [], []),
+        ("up two\n\nand half percent", "up two\n\nAnd half percent", [], []),
+        (
+            "We saw a few\n\nand a half percent",
+            "We saw a few.\n\nAnd a half percent.",
+            [],
+            [],
+        ),
+        # Of two places, one that is an amount already is passed over.
+        (
+            f"on inflation\n\nand half percent, {said}",
+            "On inflation\n\nand half percent, we hired two.\n\nAnd half percent.",
+            [],
+            [],
+        ),
+        (two, "Up two.\n\nAnd half percent, down three\n\nand half percent", [], []),
+        # A half written in digits, or one that was not said, is still added.
+        (two, "Up two\n\nand half percent, down three.\n\nAnd 0.5%.", [], ["0.5%"]),
+        (said, f"{said}.\n\nAnd half percent.", [], ["0.5%"]),
+        ("We hired two", "We hired two.\n\nAnd half percent.", [], ["0.5%"]),
+        (said, "We hired two and half percent.\n\nAnd half percent.", [], ["0.5%"]),
+        # "and half of them" is no half percent left to a count.
+        (
+            f"{said}. Half of them stayed",
+            "We hired two.\n\nAnd half percent. And half of them stayed.",
+            [],
+            [],
+        ),
+        # A dropped "half a percent" is still missing.
+        (f"{said}. Down half a percent.", f"{said}. Down.", ["0.5%"], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+
+
+def test_an_unsaid_half_percent_is_added_however_cleanup_spells_the_counted_one() -> None:
+    said = "We hired two\n\nand half percent"
+    spellings = (
+        "and half",
+        "and half\npercent",
+        "and half \u2014 percent",
+        "and half of percent",
+        "and \u00bd percent",
+    )
+    cases = [(said, f"We hired two {half}.\n\nAnd half percent.") for half in spellings]
+    # A dropped "half of them" is not the counted half.
+    cases.append(
+        (f"{said}. Half of them stayed", "We hired two and half percent.\n\nAnd half percent.")
+    )
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
+def test_an_unsaid_half_percent_is_added_whatever_else_cleanup_does_to_a_half() -> None:
+    said = "We hired two\n\nand half percent"
+    cases: list[tuple[str, str, list[str]]] = [
+        (
+            f"{said} for renewals\n\nHalf half of us agreed",
+            "We hired two and \u00bd percent for renewals.\n\nAnd half percent. Half of us agreed.",
+            ["0.5%"],
+        ),
+        (
+            f"{said} for renewals\n\nWe are half way",
+            "We hired two and \u00bd percent for renewals.\n\nAnd half percent. We are halfway.",
+            ["0.5%"],
+        ),
+        (f"{said}. Half of them stayed", "We hired two and half.\n\nAnd half percent.", ["0.5%"]),
+        # The same count stands before the unsaid half, but in another place.
+        (
+            f"{said}. We lost two, half of them new",
+            "We hired two and \u00bd percent. We lost two.\n\nAnd half percent.",
+            ["0.5%"],
+        ),
+        # An unsaid half does not make up for another one that is no longer read as 0.5.
+        (
+            f"{said}, then on inflation\n\nand half percent",
+            "We hired two.\n\nAnd half percent, then on inflation and half\npercent."
+            "\n\nAnd half percent.",
+            ["0.5%"],
+        ),
+        (said, "We hired two.\n\nAnd half percent. We left.\n\nAnd half percent.", ["0.5%"]),
+        # Without its count the half is another amount.
+        (said, "We hired.\n\nAnd half percent.", ["0.5%"]),
+        # A half that was only parted stays silent, whatever is added or dropped elsewhere.
+        (f"{said} at halftime", "We hired two.\n\nAnd half percent at half-time.", []),
+        ("few\n\nand a half percent", "Few.\n\nAnd a half percent.", []),
+        (f"{said}. " * 40, "We hired two.\n\nAnd half percent. " * 40, []),
+        ("We hired two, uh, two\n\nand half percent", "We hired two.\n\nAnd half percent.", []),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after, _ in cases]
+    assert found == cases
+
+
+def test_a_half_in_digits_is_added_beside_a_half_percent_that_cleanup_moves_to_a_new_line() -> None:
+    said = "We quoted two\n\nand half percent for renewals"
+    digits = "We quoted two.\n\nAnd 0.5% for renewals"
+    cases = [
+        (
+            f"{said}\n\nAnd half a percent for new accounts",
+            f"{digits}.\n\nAnd a half percent for new accounts.",
+        ),
+        (
+            f"{said}\n\nOne for loans and half percent for new accounts",
+            f"{digits}.\n\nOne for loans\n\nand half percent for new accounts.",
+        ),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
+def test_an_unsaid_half_percent_is_added_near_the_counted_one() -> None:
+    said = "We quoted two\n\nand half percent for renewals"
+    cases = [
+        (said, f"We quoted two.\n\nAnd half percent for a few{rest} for renewals")
+        for rest in ("\n\nand half percent", " and half percent", "\n\nand half", " \u00bd percent")
+    ]
+    cases += [
+        (
+            f"{said}, a few, half of them new",
+            "We quoted two.\n\nAnd half percent for renewals, a few\n\nand half percent of new.",
+        ),
+        # A half after a period in the same line is an amount of its own.
+        (f"{said}, a few\n\nand half percent", f"{said}, a few. Half a percent."),
+        # The same count stands before the unsaid half, but cleanup added it too.
+        ("We hired a few\n\nand half percent", "We hired a few, a few.\n\nAnd half percent."),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
+def test_an_unsaid_half_percent_is_added_where_another_is_no_longer_an_amount() -> None:
+    said = "We quoted two\n\nand half percent for renewals\n\nand half percent for new accounts"
+    parted = "We quoted two.\n\nAnd half percent for renewals"
+    more = "Rates fell on loans. "
+    cases = [
+        (said, f"{parted}.\n\nAnd {lost} for new accounts.\n\nAnd {unsaid} for deposits.")
+        for lost in ("\u00bd percent", "half")
+        for unsaid in ("0.5%", "half percent", "half a percent")
+    ]
+    cases += [
+        (said, f"{parted} and \u00bd percent for new accounts, half a percent for deposits."),
+        # A half that cleanup drops is not the one that it adds past the next words.
+        *(
+            (
+                f"{said}. Loans fell half a percent {rest}",
+                f"{parted} and half percent for new accounts. Loans fell {rest}."
+                "\n\nAnd half percent for deposits.",
+            )
+            for rest in ("overall", "for renewals")
+        ),
+        (
+            f"{said}. {more * 20}Rates fell half a percent on loans. {more * 20}",
+            f"{parted} and half percent for new accounts. {more * 21}And half percent. {more * 19}",
+        ),
+        # The unsaid half stands where "half of them" or a respelled counted half was.
+        (
+            f"{said}. We lost ten, half of them old",
+            f"{parted} and \u00bd percent for new accounts. We lost ten.\n\nAnd half percent.",
+        ),
+        (
+            f"{said}. We lost ten\n\nand half percent, half of them old",
+            f"{parted} and \u00bd percent for new accounts. We lost ten and half."
+            "\n\nAnd half percent.",
+        ),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
+def test_a_half_percent_that_cleanup_parts_is_not_added_beside_one_that_it_keeps() -> None:
+    said = "We quoted two\n\nand half percent for deposits"
+    kept = [
+        ("And half of a percent for loans. ", "And half of a percent for loans. "),
+        ("Loan\n\nand half a percent. ", "Loans\n\nand a half percent. "),
+        ("It went up half a percent on it, uh, went up on loans. ", "It went up 0.5% on loans. "),
+        (
+            "Costs rose two, uh, costs rose two\n\nand half percent, costs of all kinds. ",
+            "Costs rose two.\n\nAnd half percent, costs. ",
+        ),
+        ("Half, uh, half a percent left at halftime. ", "Half a percent went at half-time. "),
+    ]
+    cases = [
+        (f"{before}{said}", f"{after}{parted} half percent for deposits")
+        for before, after in kept
+        for parted in ("We quoted two.\n\nand", "We quoted two\n\nAnd")
+    ]
+    assert [pair for pair in cases if verify_numbers(*pair).drifted] == []
+
+
+def test_a_dropped_half_percent_is_reduced_beside_one_that_cleanup_parts() -> None:
+    said = "We quoted two\n\nand half percent for deposits. Loans fell"
+    diff = verify_numbers(f"{said} half a percent.", said.replace("\n\nand", ".\n\nAnd"))
+    assert (diff.missing, diff.reduced, diff.added) == ([], ["0.5%"], [])
 
 
 def test_a_half_percent_after_a_sentence_or_a_pause_is_an_amount() -> None:

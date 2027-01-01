@@ -420,6 +420,13 @@ right side is compared.
 A number said twice running counts once, as a stutter, unless the second is the
 size in a measure: "ten ten-year loans" cleaned to "10-year loans" lists 10 there.
 A count right before an equal ordinal, as in "3 3rd-party loans", is no stutter either.
+A number that the cleaned text has more often than the input, each repeat counted, is
+listed as added. Where both texts have equally many numbers, no stutter is taken as
+removed, and a number that the cleaned text has less often is listed too.
+The exception is a false start of the number said next, as the "86" in "86, 86,400": it is
+no number of its own, so it is not listed when it is gone. These two rules do not count
+"fifty cents" written as "$0.50", or the reverse, as a change. The same goes for "five
+euros" and "€5", and for "ten o'clock" and "10:00".
 The measures the check knows are day, week, month, year, page, mile and foot: in "ten
 ten-minute calls" the repeat still counts once.
 A sentence end that cleanup puts between a count and its equal size adds no number
