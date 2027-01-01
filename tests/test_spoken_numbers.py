@@ -941,6 +941,210 @@ def test_a_break_before_and_half_percent_is_read_with_the_count_before_it() -> N
     assert found == cases
 
 
+def test_a_turn_that_opens_with_and_half_percent_can_get_a_period_or_a_capital() -> None:
+    said = "We hired two\n\nand half percent"
+    two = "up two\n\nand half percent, down three\n\nand half percent"
+    cases: list[tuple[str, str, list[str], list[str]]] = [
+        (said, "We hired two.\n\nAnd half percent.", [], []),
+        (said, "We hired 2.\n\nand half percent", [], []),
+        ("up two\n\nand half percent", "up two\n\nAnd half percent", [], []),
+        (
+            "We saw a few\n\nand a half percent",
+            "We saw a few.\n\nAnd a half percent.",
+            [],
+            [],
+        ),
+        # Of two places, one that is an amount already is passed over.
+        (
+            f"on inflation\n\nand half percent, {said}",
+            "On inflation\n\nand half percent, we hired two.\n\nAnd half percent.",
+            [],
+            [],
+        ),
+        (two, "Up two.\n\nAnd half percent, down three\n\nand half percent", [], []),
+        # A half written in digits, or one that was not said, is still added.
+        (two, "Up two\n\nand half percent, down three.\n\nAnd 0.5%.", [], ["0.5%"]),
+        (said, f"{said}.\n\nAnd half percent.", [], ["0.5%"]),
+        ("We hired two", "We hired two.\n\nAnd half percent.", [], ["0.5%"]),
+        (said, "We hired two and half percent.\n\nAnd half percent.", [], ["0.5%"]),
+        # "and half of them" is no half percent left to a count.
+        (
+            f"{said}. Half of them stayed",
+            "We hired two.\n\nAnd half percent. And half of them stayed.",
+            [],
+            [],
+        ),
+        # A dropped "half a percent" is still missing.
+        (f"{said}. Down half a percent.", f"{said}. Down.", ["0.5%"], []),
+    ]
+    found = [
+        (before, after, diff.missing, diff.added)
+        for before, after, _, _ in cases
+        for diff in [verify_numbers(before, after)]
+    ]
+    assert found == cases
+
+
+def test_an_unsaid_half_percent_is_added_however_cleanup_spells_the_counted_one() -> None:
+    said = "We hired two\n\nand half percent"
+    spellings = (
+        "and half",
+        "and half\npercent",
+        "and half \u2014 percent",
+        "and half of percent",
+        "and \u00bd percent",
+    )
+    cases = [(said, f"We hired two {half}.\n\nAnd half percent.") for half in spellings]
+    # A dropped "half of them" is not the counted half.
+    cases.append(
+        (f"{said}. Half of them stayed", "We hired two and half percent.\n\nAnd half percent.")
+    )
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
+def test_an_unsaid_half_percent_is_added_whatever_else_cleanup_does_to_a_half() -> None:
+    said = "We hired two\n\nand half percent"
+    cases: list[tuple[str, str, list[str]]] = [
+        (
+            f"{said} for renewals\n\nHalf half of us agreed",
+            "We hired two and \u00bd percent for renewals.\n\nAnd half percent. Half of us agreed.",
+            ["0.5%"],
+        ),
+        (
+            f"{said} for renewals\n\nWe are half way",
+            "We hired two and \u00bd percent for renewals.\n\nAnd half percent. We are halfway.",
+            ["0.5%"],
+        ),
+        (f"{said}. Half of them stayed", "We hired two and half.\n\nAnd half percent.", ["0.5%"]),
+        # The same count stands before the unsaid half, but in another place.
+        (
+            f"{said}. We lost two, half of them new",
+            "We hired two and \u00bd percent. We lost two.\n\nAnd half percent.",
+            ["0.5%"],
+        ),
+        # An unsaid half does not make up for another one that is no longer read as 0.5.
+        (
+            f"{said}, then on inflation\n\nand half percent",
+            "We hired two.\n\nAnd half percent, then on inflation and half\npercent."
+            "\n\nAnd half percent.",
+            ["0.5%"],
+        ),
+        (said, "We hired two.\n\nAnd half percent. We left.\n\nAnd half percent.", ["0.5%"]),
+        # Without its count the half is another amount.
+        (said, "We hired.\n\nAnd half percent.", ["0.5%"]),
+        # A half that was only parted stays silent, whatever is added or dropped elsewhere.
+        (f"{said} at halftime", "We hired two.\n\nAnd half percent at half-time.", []),
+        ("few\n\nand a half percent", "Few.\n\nAnd a half percent.", []),
+        (f"{said}. " * 40, "We hired two.\n\nAnd half percent. " * 40, []),
+        ("We hired two, uh, two\n\nand half percent", "We hired two.\n\nAnd half percent.", []),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after, _ in cases]
+    assert found == cases
+
+
+def test_a_half_in_digits_is_added_beside_a_half_percent_that_cleanup_moves_to_a_new_line() -> None:
+    said = "We quoted two\n\nand half percent for renewals"
+    digits = "We quoted two.\n\nAnd 0.5% for renewals"
+    cases = [
+        (
+            f"{said}\n\nAnd half a percent for new accounts",
+            f"{digits}.\n\nAnd a half percent for new accounts.",
+        ),
+        (
+            f"{said}\n\nOne for loans and half percent for new accounts",
+            f"{digits}.\n\nOne for loans\n\nand half percent for new accounts.",
+        ),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
+def test_an_unsaid_half_percent_is_added_near_the_counted_one() -> None:
+    said = "We quoted two\n\nand half percent for renewals"
+    cases = [
+        (said, f"We quoted two.\n\nAnd half percent for a few{rest} for renewals")
+        for rest in ("\n\nand half percent", " and half percent", "\n\nand half", " \u00bd percent")
+    ]
+    cases += [
+        (
+            f"{said}, a few, half of them new",
+            "We quoted two.\n\nAnd half percent for renewals, a few\n\nand half percent of new.",
+        ),
+        # A half after a period in the same line is an amount of its own.
+        (f"{said}, a few\n\nand half percent", f"{said}, a few. Half a percent."),
+        # The same count stands before the unsaid half, but cleanup added it too.
+        ("We hired a few\n\nand half percent", "We hired a few, a few.\n\nAnd half percent."),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
+def test_an_unsaid_half_percent_is_added_where_another_is_no_longer_an_amount() -> None:
+    said = "We quoted two\n\nand half percent for renewals\n\nand half percent for new accounts"
+    parted = "We quoted two.\n\nAnd half percent for renewals"
+    more = "Rates fell on loans. "
+    cases = [
+        (said, f"{parted}.\n\nAnd {lost} for new accounts.\n\nAnd {unsaid} for deposits.")
+        for lost in ("\u00bd percent", "half")
+        for unsaid in ("0.5%", "half percent", "half a percent")
+    ]
+    cases += [
+        (said, f"{parted} and \u00bd percent for new accounts, half a percent for deposits."),
+        # A half that cleanup drops is not the one that it adds past the next words.
+        *(
+            (
+                f"{said}. Loans fell half a percent {rest}",
+                f"{parted} and half percent for new accounts. Loans fell {rest}."
+                "\n\nAnd half percent for deposits.",
+            )
+            for rest in ("overall", "for renewals")
+        ),
+        (
+            f"{said}. {more * 20}Rates fell half a percent on loans. {more * 20}",
+            f"{parted} and half percent for new accounts. {more * 21}And half percent. {more * 19}",
+        ),
+        # The unsaid half stands where "half of them" or a respelled counted half was.
+        (
+            f"{said}. We lost ten, half of them old",
+            f"{parted} and \u00bd percent for new accounts. We lost ten.\n\nAnd half percent.",
+        ),
+        (
+            f"{said}. We lost ten\n\nand half percent, half of them old",
+            f"{parted} and \u00bd percent for new accounts. We lost ten and half."
+            "\n\nAnd half percent.",
+        ),
+    ]
+    found = [(before, after, verify_numbers(before, after).added) for before, after in cases]
+    assert found == [(before, after, ["0.5%"]) for before, after in cases]
+
+
+def test_a_half_percent_that_cleanup_parts_is_not_added_beside_one_that_it_keeps() -> None:
+    said = "We quoted two\n\nand half percent for deposits"
+    kept = [
+        ("And half of a percent for loans. ", "And half of a percent for loans. "),
+        ("Loan\n\nand half a percent. ", "Loans\n\nand a half percent. "),
+        ("It went up half a percent on it, uh, went up on loans. ", "It went up 0.5% on loans. "),
+        (
+            "Costs rose two, uh, costs rose two\n\nand half percent, costs of all kinds. ",
+            "Costs rose two.\n\nAnd half percent, costs. ",
+        ),
+        ("Half, uh, half a percent left at halftime. ", "Half a percent went at half-time. "),
+    ]
+    cases = [
+        (f"{before}{said}", f"{after}{parted} half percent for deposits")
+        for before, after in kept
+        for parted in ("We quoted two.\n\nand", "We quoted two\n\nAnd")
+    ]
+    assert [pair for pair in cases if verify_numbers(*pair).drifted] == []
+
+
+def test_a_dropped_half_percent_is_reduced_beside_one_that_cleanup_parts() -> None:
+    said = "We quoted two\n\nand half percent for deposits. Loans fell"
+    diff = verify_numbers(f"{said} half a percent.", said.replace("\n\nand", ".\n\nAnd"))
+    assert (diff.missing, diff.reduced, diff.added) == ([], ["0.5%"], [])
+
+
 def test_a_half_percent_after_a_sentence_or_a_pause_is_an_amount() -> None:
     forms = ("half percent", "a half percent", "half a percent", "0.5%")
     found = [

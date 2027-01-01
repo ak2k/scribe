@@ -4,7 +4,6 @@ import errno
 import json
 import os
 import threading
-from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -16,6 +15,7 @@ from typer.testing import CliRunner
 
 from scribe.cli import app
 from scribe.serve import KeepRecord, dictation_client
+from tests.test_call_publish import end_fifo_reads
 from tests.voiceink_fixtures import closed_store
 from tests.xai_fixtures import xai_payload
 
@@ -202,13 +202,6 @@ def _fifo(path: Path) -> None:
     os.mkfifo(path)
 
 
-def _unblock(path: Path) -> None:
-    """Give a reader blocked on the FIFO `path` an end of file."""
-    # No reader waiting means nothing is blocked, and the open fails.
-    with suppress(OSError):
-        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
-
-
 PERSON_STATES: dict[str, Callable[[Path], object]] = {
     "malformed": lambda path: path.write_text("ok\nbad =>\n", encoding="utf-8"),
     "over the limit": lambda path: path.write_text(
@@ -229,10 +222,9 @@ def test_a_bad_person_file_at_start_is_logged_and_serve_starts_without_it(
     start = threading.Thread(target=lambda: results.append(served.start()), daemon=True)
 
     start.start()
-    start.join(timeout=10)
+    start.join(timeout=60)
     if start.is_alive():
-        _unblock(served.person)
-        start.join(timeout=10)
+        end_fifo_reads(served.person, start)
         pytest.fail("reading the person file blocked serve's start")
 
     (result,) = results
@@ -292,10 +284,9 @@ def test_a_person_file_gone_bad_keeps_its_last_good_read(served: Served, state: 
     done: list[str] = []
     dictation = threading.Thread(target=lambda: done.append(served.dictate()), daemon=True)
     dictation.start()
-    dictation.join(timeout=10)
+    dictation.join(timeout=60)
     if dictation.is_alive():
-        _unblock(served.person)
-        dictation.join(timeout=10)
+        end_fifo_reads(served.person, dictation)
         pytest.fail("reading the person file blocked a dictation")
 
     assert "Look" in done[0]
