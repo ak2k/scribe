@@ -164,7 +164,7 @@ with no such run stays, even when its path holds one.
 But a path is left out with its file name if one part of it, or all of it
 without the slashes, looks like a mixed-case key, as in
 `/nix/store/<hash>-source/Makefile`.
-A `.`, `~` or `+` between a `:` or `@` and a letter or digit, as in
+A `.`, `~` or `+` between a `:` or `@` and a letter, digit, `_` or `-`, as in
 `web1:.config/Projects2/Makefile`, does not hide such a key: what follows the
 mark is tested as if the mark were not there.
 It writes under `$XDG_STATE_HOME/scribe`, else `~/.local/state/scribe`:

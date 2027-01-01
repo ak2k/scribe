@@ -106,7 +106,7 @@ _OPAQUE = re.compile(r"[A-Za-z0-9_-]{20,}")
 _CAPITALS_KEY = re.compile(r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z\d]{16,}")
 _JOINS = re.compile(r"[:@]")
 # Marks between a label and what follows it. "./", "../" and "~/" start a path, and stay.
-_LABEL_MARKS = re.compile(r"(?<=[:@])[.~+]+(?=[A-Za-z\d])")
+_LABEL_MARKS = re.compile(r"(?<=[:@])[.~+]+(?=[A-Za-z\d_-])")
 _BLOCK_HEADER = re.compile(
     r"# session (?P<id>\S+) ranked (?P<ranked>\S+) expires (?P<expires>\S+) (?P<about>\{.*\})"
 )
