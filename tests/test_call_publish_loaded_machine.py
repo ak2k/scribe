@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import inspect
+import os
 import threading
 import time
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
@@ -15,7 +19,6 @@ from tests import test_call_publish, test_override_terms
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
 RUN_SECONDS = 30  # above the 19.26 s measured under load, below the 60 s limit
 HANG_SECONDS = 60  # the longest one join waits for a run that has started
@@ -173,9 +176,10 @@ FIFO_TESTS: dict[str, Check] = {
 
 
 def read_twice(fifo: Path) -> None:
-    """Read `fifo` as a command that takes it for a file does."""
-    fifo.read_bytes()
-    fifo.read_bytes()
+    """Read `fifo` as a command that takes it for a file does, and end where it is gone."""
+    with contextlib.suppress(FileNotFoundError):
+        fifo.read_bytes()
+        fifo.read_bytes()
 
 
 def left_running(
@@ -233,11 +237,52 @@ def test_a_run_that_reads_its_fifo_as_the_clean_up_ends_has_ended_with_its_fifo_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     left: list[tuple[float, str]] = []
-    # The clean-up loop opens the FIFO last at 119.8 s and 119.9 s of join time, then replaces it.
-    for seconds in (119.85, 119.95, 150):
+    # The clean-up goes on until 180 s of join time.
+    for seconds in (119.85, 119.95, 170):
         monkeypatch.setitem(globals(), "RUN_SECONDS", seconds)
         for name in FIFO_TESTS:
             if left_running(name, tmp_path / f"{name} {seconds}", monkeypatch, reads=True):
                 left.append((seconds, name))
 
     assert left == []
+
+
+def test_a_run_that_reads_its_fifo_after_the_clean_up_waits_for_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs: list[SlowThread] = []
+
+    def start(run: SlowThread) -> None:
+        runs.append(run)
+
+    monkeypatch.setattr(SlowThread, "start", start)
+    monkeypatch.setitem(globals(), "RUN_SECONDS", 200)
+    for name in FIFO_TESTS:
+        assert left_running(name, tmp_path / name, monkeypatch, reads=True)
+    for run in runs:
+        run.join(200)
+
+    assert [run.is_alive() for run in runs] == [False] * len(FIFO_TESTS)
+
+
+@pytest.mark.parametrize("name", FIFO_TESTS)
+def test_a_fifo_test_that_cannot_move_its_fifo_ends_its_run_and_fails_on_its_own_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    def full(*_: object) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    def start(_: SlowThread) -> None:
+        # The test has made its files by now.
+        monkeypatch.setattr(Path, "rename", full)
+        monkeypatch.setattr(Path, "replace", full)
+
+    monkeypatch.setattr(SlowThread, "start", start)
+    monkeypatch.setitem(globals(), "RUN_SECONDS", 119.95)
+    left: bool | OSError
+    try:
+        left = left_running(name, tmp_path / "run", monkeypatch, reads=True)
+    except OSError as exc:
+        left = exc
+
+    assert left is False

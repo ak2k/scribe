@@ -1227,26 +1227,26 @@ def test_the_voices_step_leaves_exit_0_in_a_process_whose_stderr_is_gone(
     assert child.returncode == 0
 
 
-def end_fifo_reads(fifo: Path, worker: threading.Thread) -> None:
-    """Give each read `worker` waits for on `fifo` an end of file, so that the run can end.
+def end_fifo_reads(path: Path, worker: threading.Thread) -> None:
+    """End each read `worker` waits for on `path`, a FIFO or not, and give the run 120 s to end.
 
-    The FIFO is replaced after 60 s, and the run then has 60 s more.
+    It raises no OSError, so that its caller fails on its own message.
     """
-    for _ in range(600):
+    if not worker.is_alive():
+        return
+    # A read that comes later finds no file to wait on.
+    moved = path.with_name("moved")
+    with contextlib.suppress(OSError):
+        path.rename(moved)
+    for _ in range(1200):
+        # A writer that comes and goes ends a read; the open fails while no read waits. The
+        # FIFO still has its first name where the rename failed.
+        for name in (moved, path):
+            with contextlib.suppress(OSError):
+                os.close(os.open(name, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(timeout=0.1)
         if not worker.is_alive():
             return
-        # A writer that comes and goes ends the read; the open fails while no read waits.
-        with contextlib.suppress(OSError):
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-        worker.join(timeout=0.1)
-    # A read that comes later finds an empty file; the close ends one that waits by now.
-    empty = fifo.with_name("empty")
-    empty.touch()
-    with contextlib.suppress(FileNotFoundError):
-        writer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
-        empty.replace(fifo)
-        os.close(writer)
-    worker.join(timeout=60)
 
 
 def test_call_finish_runs_no_voices_step_on_turns_written_to_a_fifo(
