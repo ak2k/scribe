@@ -111,3 +111,11 @@ def test_a_string_that_holds_quotes_keeps_the_arguments_unread() -> None:
         "my_docs(r'a')/notes.md",
     ):
         assert extract_terms(path) == ["notes.md"], path
+
+
+def test_a_folder_named_after_a_short_year_leaves_the_token_a_path() -> None:
+    for path in ("my_docs('24)/notes.md:12", "my_docs('90s)-b/notes.md"):
+        assert extract_terms(path) == ["notes.md"], path
+    # A string: a later quote closes it, or its prefix stands before it.
+    for argument in ("'24)/notes.md'", "r'24)/notes.md b'"):
+        assert extract_terms(f"re.compile({argument})") == ["re.compile"], argument

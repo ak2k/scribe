@@ -75,9 +75,13 @@ _TERM = re.compile(r"[A-Za-z0-9_.\-/~@+:]+")
 # A call written with its arguments, such as "run_hook(payload": the name before the "(".
 # Matched at the start of a token only, so that it stays linear.
 _CALL = re.compile(r"([A-Za-z_](?:[A-Za-z0-9_.]*[A-Za-z0-9_])?)\((?=[^\s():])")
-# An escape, a word with its apostrophe, a quoted text that hides no bracket, or one character.
-# A "'" after a string's prefix, such as the r of r'a', is a quote and no apostrophe.
-_PART = re.compile(r"""\\.|(?![bfrtuBFRTU]{1,2}')\w+'?|(["'`])(?:(?!\1)[^()\[\]{}\\])*\1(?!\1)|.""")
+# An escape, a word with its apostrophe, a quoted text that hides no bracket, a short year such
+# as '24 that no later quote closes, or one character. A "'" after a string's prefix, such as the
+# r of r'a', is a quote and no apostrophe.
+_PART = re.compile(
+    r"""\\.|(?![bfrtuBFRTU]{1,2}')\w+'?|(["'`])(?:(?!\1)[^()\[\]{}\\])*\1(?!\1)"""
+    r"""|(?<!\w)'\d\ds?(?!\w)(?![^']*'(?!\w))|."""
+)
 _DIGIT_LED = re.compile(r"[~$]?\d")
 # Abbreviations of ordinary prose, lower-cased, without their last point. A closed list:
 # a pattern for letters joined by points would refuse file names such as "a.c" or "x.h".
@@ -399,22 +403,22 @@ def _trim(raw: str) -> str:
     return token.removesuffix("(")
 
 
-def _outside(token: str) -> str:
-    """Return `token` without what stands in its "(...)" and "[...]", or "" if a string does.
+def _outside(text: str) -> str:
+    """Return `text` without what stands in its "(...)" and "[...]", or "" if a string does.
 
     The string may hold a ")" that closes nothing, so what follows it may be an argument.
     """
     kept: list[str] = []
     opened: list[str] = []
-    for part in _PART.finditer(token):
-        text = part.group()
-        if opened and text in {'"', "'", "`"}:
+    for part in _PART.finditer(text):
+        read = part.group()
+        if opened and read in {'"', "'", "`"}:
             return ""
         if not opened:
-            kept.append(text)
-        if text in {"(", "["}:
-            opened.append(text)
-        elif opened and opened[-1] + text in {"()", "[]"}:
+            kept.append(read)
+        if read in {"(", "["}:
+            opened.append(read)
+        elif opened and opened[-1] + read in {"()", "[]"}:
             opened.pop()
     return "".join(kept)
 
@@ -422,15 +426,16 @@ def _outside(token: str) -> str:
 def _called(raw: str) -> str:
     """Return `raw` trimmed, or only its name if it is a call written with its arguments."""
     token = _trim(raw)
-    # Not in `token`: the trim takes arguments of punctuation alone, such as (".").
-    call = _CALL.match(raw.lstrip(_LEAD))
+    # Not `token`: the trim takes arguments of punctuation alone, such as ("."), and last quotes.
+    shown = raw.lstrip(_LEAD)
+    call = _CALL.match(shown)
     if call is None:
         return token
-    outside = _outside(token[call.end(1) :])
+    outside = _outside(shown[call.end(1) :])
     # A "/" outside the "(...)" is a path's, as in "docs(old)/notes.md", which is no call.
     # An extension after it is a file's only with a line number, as in "data(1).csv:12":
     # "data(1).csv" alone may be a call and its attribute.
-    end = outside.rpartition("(")[2]
+    end = _trim(outside.rpartition("(")[2])
     if "/" in outside or (_LINE_NUMBER.search(end) and _EXTENSION.search(end)):
         return token
     # "<key>.d" passes the credential test, which reads the name as a whole.
