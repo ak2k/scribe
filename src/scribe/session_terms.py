@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from importlib import resources
-from itertools import chain
+from itertools import accumulate, chain
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -399,7 +399,9 @@ def _trim(raw: str) -> str:
 def _called(token: str) -> str:
     """Return `token`, or only its name if it is a call written with its arguments."""
     call = _CALL.match(token)
-    if call is None:
+    depths = accumulate((char == "(") - (char == ")") for char in token)
+    # A "/" outside the "(...)" is a path's, as in "docs(old)/notes.md", which is no call.
+    if call is None or any(c == "/" and d < 1 for c, d in zip(token, depths, strict=True)):
         return token
     # "<key>.d" passes the credential test, which reads the name as a whole.
     return "" if _may_hold_key(call[1]) else call[1]

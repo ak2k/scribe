@@ -31,3 +31,10 @@ def test_the_readme_says_a_call_is_kept_as_its_name() -> None:
         "A call written with its arguments, such as `run_hook(payload)`, is kept as its name."
         in " ".join(readme.split())
     )
+
+
+def test_a_path_with_a_parenthesis_in_a_folder_name_is_no_call() -> None:
+    text = "docs(old)/notes.md (see my_docs(v(1)))-b/src/main.py:12 my_docs(old)/"
+    assert extract_terms(text) == ["notes.md", "main.py"]
+    # A "/" in the arguments, at any depth, leaves it a call.
+    assert extract_terms("f_n(g(x)/my_var) run_me(x).load(docs/b.py)") == ["f_n", "run_me"]
