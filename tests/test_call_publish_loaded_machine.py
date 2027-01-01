@@ -53,19 +53,49 @@ class SlowThread:
 def test_a_join_waits_for_a_run_that_an_earlier_join_started(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ended: list[bool] = []
+    release = threading.Event()
+    limits: list[float | None] = []
+    thread = SlowThread(target=release.wait, daemon=True)
+    join = thread.thread.join
 
-    def run() -> None:
-        time.sleep(0.5)
-        ended.append(True)
+    def release_and_join(timeout: float | None = None) -> None:
+        limits.append(timeout)
+        release.set()
+        join(timeout)
 
-    thread = SlowThread(target=run, daemon=True)
     with monkeypatch.context() as patch:
         patch.setitem(globals(), "HANG_SECONDS", 0)
         thread.join(RUN_SECONDS)
-    thread.join(60)
+    # The run goes on until a later join reaches the real thread, however late that is.
+    monkeypatch.setattr(thread.thread, "join", release_and_join)
+    try:
+        thread.join(60)
 
-    assert ended == [True]
+        assert limits == [60]
+        assert not thread.is_alive()
+    finally:
+        release.set()
+
+
+def test_the_later_join_check_fails_on_a_join_that_does_not_wait_however_late_it_comes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    join = SlowThread.join
+
+    def first_only(thread: SlowThread, timeout: float | None = None) -> None:
+        if thread.thread.ident is None:
+            join(thread, timeout)
+        else:
+            time.sleep(1)  # the pause a loaded machine can make before the later join
+
+    monkeypatch.setattr(SlowThread, "join", first_only)
+    failed = False
+    try:
+        test_a_join_waits_for_a_run_that_an_earlier_join_started(monkeypatch)
+    except AssertionError:
+        failed = True
+
+    assert failed
 
 
 def test_the_fifo_tests_do_not_fail_where_a_run_takes_30_seconds(
