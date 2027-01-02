@@ -86,6 +86,7 @@ from scribe.pick import (
     recorded_diarized,
     replay_readings,
 )
+from scribe.platform_io import materialize_dataless_files
 from scribe.recheck import SPAN_DEADLINE_S
 from scribe.recheck import recheck as recheck_spans
 from scribe.schema import Engine, Source, Transcript, from_xai_response
@@ -235,6 +236,14 @@ app = typer.Typer(
     rich_markup_mode=None,
 )
 main = app
+
+
+@app.callback()
+def before_every_command() -> None:
+    """Set what the whole process needs before any command runs."""
+    materialize_dataless_files()
+
+
 terms_app = typer.Typer(
     help="Keep the vocabulary of Claude Code sessions for dictation.",
     no_args_is_help=True,
