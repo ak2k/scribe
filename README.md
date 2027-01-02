@@ -13,6 +13,11 @@ scribe transcribe talk.wav         # writes talk.transcript.json beside the inpu
 scribe turns talk.transcript.json  # renders the speaker turns as markdown
 ```
 
+On macOS every `scribe` command first turns on materialization of dataless
+files for its own process, so a `scribe` that launchd started (a pueue task, a
+LaunchAgent) can read an online-only Google Drive file and does not fail with
+`Resource deadlock avoided`.
+
 Batch transcription costs $0.10 per audio hour. `--out` picks the path,
 `--language ""` drops number formatting, `--no-diarize` drops speaker ids.
 `--vad-threshold` sets xAI's voice-activity gate from 0 to 1; the default, 0,
