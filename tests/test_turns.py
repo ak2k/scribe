@@ -270,6 +270,26 @@ def test_the_left_sentence_end_wins_a_tie() -> None:
     ]
 
 
+def test_an_abbreviation_before_a_name_or_a_reason_ends_no_sentence() -> None:
+    # The sentence runs on past the point, so the switch goes to its real end.
+    for short in ("Dr.", "Mr.", "mrs.", "Ms.", "Prof.", "(Dr.", "vs.", "e.g.", "i.e."):
+        words = _said((7, f"we should ask {short} Smith"), (4, "about it. sure"), seconds=SLOW)
+        assert _spoken(words) == [
+            ("Speaker 1", f"we should ask {short} Smith about it."),
+            ("Speaker 2", "sure"),
+        ]
+    # Written in capitals, or closed by a quote mark, it can be the sentence's last word.
+    for last in ("DR.", "MS.", '"Dr."', "no.", "p.m."):
+        words = _said((7, f"that one is {last} and"), (4, "then the next item"), seconds=SLOW)
+        assert _spoken(words) == [
+            ("Speaker 1", f"that one is {last}"),
+            ("Speaker 2", "and then the next item"),
+        ]
+    # Every caller asks `ends_sentence`, and each opening mark can come before the title.
+    for opened in ("Dr.", '"Dr.', "'Dr.", "(Dr.", "[Dr.", "\u2018Dr.", "\u201cDr."):
+        assert not ends_sentence(Word(text=opened, start=0.0, end=0.3))
+
+
 def test_a_switch_never_snaps_across_another_switch() -> None:
     # The id-4 switch's only sentence end lies past the id-5 switch, so it
     # stays put; the id-5 switch then snaps right onto that end.
