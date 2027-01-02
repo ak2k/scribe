@@ -50,11 +50,24 @@ def _is_micro(turn: _RawTurn, min_seconds: float, min_words: int) -> bool:
 _SENTENCE_ENDS = (".", "?", "!")
 # A closing quote or bracket can follow the mark that ends a sentence.
 _CLOSERS = "\"')]\u2019\u201d"
+_OPENERS = "\"'([\u2018\u201c"
+# The sentence runs on past each of these. The list stops here because "No.",
+# "p.m.", "U.S.", "Inc.", "Jr.", "St." and initials are often a sentence's last word.
+_RUNS_ON = frozenset({"mr.", "mrs.", "ms.", "dr.", "prof.", "vs.", "e.g.", "i.e."})
 
 
 def ends_sentence(word: Word) -> bool:
-    """Whether a word closes a sentence, by its punctuation."""
-    return word.text.rstrip().rstrip(_CLOSERS).endswith(_SENTENCE_ENDS)
+    """Whether a word closes a sentence, by its punctuation.
+
+    A title or abbreviation in `_RUNS_ON` closes none, even after an opening
+    quote or bracket. It still closes one when a closing quote or bracket
+    follows it, or when it is all capitals ("MS." can be the state).
+    """
+    text = word.text.strip()
+    bare = text.lstrip(_OPENERS)
+    if bare.lower() in _RUNS_ON and not bare.isupper():
+        return False
+    return text.rstrip(_CLOSERS).endswith(_SENTENCE_ENDS)
 
 
 def _merge_adjacent(turns: list[_RawTurn]) -> list[_RawTurn]:
